@@ -14,6 +14,7 @@ Video vision mixer with DSK overlay support.
 |---|---|---|
 | `num_inputs` | string (integer) | any integer `"2"`–`"16"` (Strom `MIN_NUM_INPUTS`/`MAX_NUM_INPUTS`, strom#488) — **non-live**, set at creation |
 | `num_dsk_inputs` | string (enum) | `"0"`, `"1"`, `"2"` — number of downstream keyer inputs, **non-live** |
+| `dsk_N_alpha_mode` | string (enum) | `"straight"` (default), `"premultiplied"` — alpha of the source on `dsk_in_N`, **non-live**. Open Live sets `"premultiplied"` for every DSK input fed by `cefsrc`. Eyevinn/strom#809, merged after v0.9.0 and not in a Strom release yet; older Strom ignores it |
 | `pgm_resolution` | string (enum) | `"3840x2160"`, `"1920x1080"`, `"1280x720"`, `"720x576"`, `"720x480"` |
 | `multiview_resolution` | string (enum) | same values as `pgm_resolution` |
 | `multiview_layout` | string (enum) | `"standard"` (default), `"fill"` — multiview tile size, **non-live** (Eyevinn/strom#1967, PR strom#1970; not in a Strom release yet). Open Live sets `"fill"` only for a production with `values.multiview_layout: "large"` on a Strom that offers it (OL-121); Standard sets nothing. The grid it builds is reported as `multiview_grid { rows, columns, inputs, pips }` on `GET /api/flows/{flow}/blocks/{block}/state` (absent on older Strom). |
