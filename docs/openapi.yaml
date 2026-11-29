@@ -3348,8 +3348,10 @@ paths:
         '409':
           description: >-
             `production.mode: replace` on a production that is activating or active, a `replace` of a
-            source or output (including a recording) that an activating or active production uses, an
-            SRT port or relay id clash, or an item changed while importing. Nothing changed.
+            source or output (including a recording) that an activating or active production uses, a
+            `replace` of a clip source that an activating or active production has playing (in any
+            slot, assigned or not; as `PATCH /sources/{id}` refuses), an SRT port or relay id clash, or
+            an item changed while importing. Nothing changed.
           content:
             application/json:
               schema:

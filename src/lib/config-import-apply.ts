@@ -247,13 +247,20 @@ function check(what: string, fn: () => void): void {
 interface BuildOptions {
   now?: Date;
   newId?: (prefix: string) => string;
+  /**
+   * Whether a clip source is `playing` in a production (the in-memory clip-state
+   * registry; the route passes `isClipPlaying`). Injected so the build stays pure.
+   * Default: nothing is playing.
+   */
+  isClipPlaying?: (productionId: string, sourceId: string) => boolean;
 }
 
 /**
  * Decide everything an apply does and the writes that do it. Pure: reads only
- * `data`. Refuses (400) a file the plan finds invalid, an invalid request, or an
- * item the create routes would refuse; refuses (409) a replace of an
- * activating/active production, or of a source or output one uses.
+ * `data` (and `opts.isClipPlaying`). Refuses (400) a file the plan finds invalid,
+ * an invalid request, or an item the create routes would refuse; refuses (409) a
+ * replace of an activating/active production, of a source or output one uses, or
+ * of a clip source one has playing.
  */
 export function buildConfigImport(body: unknown, data: PlanData, opts: BuildOptions = {}): BuildResult {
   const req = ApplyRequestSchema.safeParse(body);
@@ -295,12 +302,16 @@ export function buildConfigImport(body: unknown, data: PlanData, opts: BuildOpti
 
   // ---- A replace of I/O an on-air production uses ------------------------
   // The PATCH routes refuse (409) changing an output's RTMP destination or a
-  // source's auth while an active production uses it; a replace rewrites the
-  // whole item, so it is refused for any source or output in use on air.
+  // source's auth while an active production uses it, and a clip source's
+  // address while one has it playing; a replace rewrites the whole item, so it
+  // is refused for any source or output in use on air. Like the PATCH guards,
+  // this checks the snapshot read before writing (`_rev` does not cover a
+  // production going on air in between).
+  const isClipPlaying = opts.isClipPlaying ?? (() => false);
   for (const a of analysis.items) {
     const { line } = a;
     if (line.status !== 'conflict' || resolutions[line.ref] !== 'replace' || !line.existingId) continue;
-    const onAir = onAirProductionUsing(line.kind, line.existingId, data.productions);
+    const onAir = onAirProductionUsing(line.kind, line.existingId, data.productions, isClipPlaying);
     if (onAir) {
       return {
         ok: false,
@@ -319,13 +330,19 @@ export function buildConfigImport(body: unknown, data: PlanData, opts: BuildOpti
 }
 
 /**
- * The activating/active production that uses this source (an assignment) or
- * output/recording (an output assignment), if any — the same "in use" the
- * sources/outputs PATCH guards check. Other kinds are never on air this way.
+ * The activating/active production that uses this source (an assignment, or a
+ * clip it has playing in any slot, assigned or not) or output/recording (an
+ * output assignment), if any — the same "in use" the sources/outputs PATCH
+ * guards check. Other kinds are never on air this way.
  */
-function onAirProductionUsing(kind: PlanItemKind, id: string, productions: ProductionDoc[]): ProductionDoc | undefined {
+function onAirProductionUsing(
+  kind: PlanItemKind,
+  id: string,
+  productions: ProductionDoc[],
+  isClipPlaying: (productionId: string, sourceId: string) => boolean,
+): ProductionDoc | undefined {
   const uses = (p: ProductionDoc) =>
-    kind === 'source' ? (p.sources ?? []).some((s) => s.sourceId === id)
+    kind === 'source' ? (p.sources ?? []).some((s) => s.sourceId === id) || isClipPlaying(p._id, id)
     : kind === 'output' || kind === 'recording' ? (p.outputAssignments ?? []).some((o) => o.outputId === id)
     : false;
   return productions.find((p) => (p.status === 'active' || p.status === 'activating') && uses(p));

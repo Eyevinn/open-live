@@ -18,6 +18,7 @@ import type { ProductionDoc } from '../db/types.js';
 import { planConfigImport, type PlanData } from '../lib/config-import-plan.js';
 import { buildConfigImport, executeConfigImport } from '../lib/config-import-apply.js';
 import { findAll, loadConfigData } from './config-export.js';
+import { isClipPlaying } from '../services/clip-state.service.js';
 
 async function loadPlanData(): Promise<PlanData> {
   const [config, productions] = await Promise.all([loadConfigData(), findAll<ProductionDoc>(getDb(), 'production')]);
@@ -46,7 +47,7 @@ const configImportRoutes: FastifyPluginAsync = async (fastify) => {
       fastify.log.warn({ err }, 'POST /api/v1/config/import/apply — DB read failed');
       return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
     }
-    const built = buildConfigImport(req.body, data);
+    const built = buildConfigImport(req.body, data, { isClipPlaying });
     if (!built.ok) return reply.status(built.statusCode).send({ error: built.error, statusCode: built.statusCode });
     const done = await executeConfigImport(built.writes, req.log);
     if (!done.ok) return reply.status(done.statusCode).send({ error: done.error, statusCode: done.statusCode });

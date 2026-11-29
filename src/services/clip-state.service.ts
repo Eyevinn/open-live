@@ -26,6 +26,15 @@ export function getAllClipStates(productionId: string): ClipState[] {
   return byInput ? Array.from(byInput.values()) : [];
 }
 
+/**
+ * Whether the clip source `clipId` is currently `playing` in any slot of the
+ * production (the registry tracks the loaded source id as `clipId`). A clip may
+ * be cued into any slot, not only one it is assigned to.
+ */
+export function isClipPlaying(productionId: string, clipId: string): boolean {
+  return getAllClipStates(productionId).some((c) => c.state === 'playing' && c.clipId === clipId);
+}
+
 /** Records/updates the clip state for a mixer input. */
 export function setClipStateEntry(productionId: string, state: ClipState): void {
   let byInput = clipStateByProduction.get(productionId);

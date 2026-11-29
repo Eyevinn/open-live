@@ -16,7 +16,7 @@ import { config } from '../config.js';
 import { StromClient } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { discoverAudioStreams } from '../services/audio-stream-discovery.js';
-import { getAllClipStates } from '../services/clip-state.service.js';
+import { isClipPlaying } from '../services/clip-state.service.js';
 
 /**
  * Token-header name allowlist for a Design-B auth header (issue #314,
@@ -244,7 +244,7 @@ async function clipSourcePlayingIn(sourceId: string): Promise<string | null> {
     fields: ['_id', 'name'],
   });
   for (const p of active.docs as unknown as Array<Pick<ProductionDoc, '_id' | 'name'>>) {
-    if (getAllClipStates(p._id).some((c) => c.state === 'playing' && c.clipId === sourceId)) return p.name;
+    if (isClipPlaying(p._id, sourceId)) return p.name;
   }
   return null;
 }

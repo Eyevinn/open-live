@@ -346,6 +346,35 @@ describe('POST /api/v1/config/import/apply', () => {
       expect(JSON.stringify(stores)).toBe(snapshot);
     });
 
+    it('replace of a clip source an active production has playing (cued by clipId, not assigned) returns 409 and changes nothing', async () => {
+      // As PATCH /sources/:id refuses (clipSourcePlayingIn): a clip can play in any slot, not only one it is assigned to.
+      const { setClipStateEntry, clearClipState } = await import('../services/clip-state.service.js');
+      const prod = byId('production', 'prod-show')!;
+      prod['sources'] = (prod['sources'] as Array<{ sourceId: string }>).filter((s) => s.sourceId !== 'src-clip');
+      const file = await exportIo();
+      const clip = (file['sources'] as Array<Record<string, unknown>>).find((o) => o['ref'] === 'src-clip')!;
+      clip['clip'] = { ...(clip['clip'] as object), key: 'other.mp4' };
+      const before = byId('source', 'src-clip')!['address'];
+      setClipStateEntry('prod-show', { mixerInput: 'video_in_0', state: 'playing', clipId: 'src-clip' });
+      try {
+        const snapshot = JSON.stringify(stores);
+        const res = await apply({ file, resolutions: { 'src-clip': 'replace' } });
+        expect(res.statusCode).toBe(409);
+        expect(res.json().error).toContain('Evening show');
+        expect(insert).not.toHaveBeenCalled();
+        expect(JSON.stringify(stores)).toBe(snapshot);
+        expect(byId('source', 'src-clip')!['address']).toBe(before);
+
+        // Merely cued (not playing): the replace goes through, as the PATCH allows.
+        setClipStateEntry('prod-show', { mixerInput: 'video_in_0', state: 'cued', clipId: 'src-clip' });
+        const ok = await apply({ file, resolutions: { 'src-clip': 'replace' } });
+        expect(ok.statusCode).toBe(200);
+        expect(JSON.parse(byId('source', 'src-clip')!['address'] as string)).toMatchObject({ key: 'other.mp4' });
+      } finally {
+        clearClipState('prod-show');
+      }
+    });
+
     it('keepBoth creates "<name> (restored)" with its own listener port', async () => {
       resetPorts({ status: 'reserved', reservation: RESERVATION });
       const file = await conflictingFile();
