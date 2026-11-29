@@ -5,7 +5,8 @@
  * and says, per item, what an import would do with it on this instance:
  * `new`, `identical`, `conflict` (with `differingFields`) or `invalid` (with a
  * `reason`). It is pure: it reads the stored documents it is handed and writes
- * nothing. The apply step (OL-78c, #639) builds on the same matching.
+ * nothing. The apply step (OL-78c, #639, `config-import-apply.ts`) acts on
+ * `analyseConfigImport()`, the same analysis with the file items attached.
  *
  * Matching ("the same item") by type, as in #636:
  *  - source: stream type + address with the passphrase removed; a clip source
@@ -94,6 +95,17 @@ export interface PlanData extends ConfigData {
 }
 
 export type PlanResult = { ok: true; plan: ConfigImportPlan } | { ok: false; error: string };
+
+/** One plan line with the checked, normalised file item behind it (absent for an `invalid` line). */
+export interface AnalysedItem {
+  line: PlanItem;
+  item?: unknown;
+}
+
+/** The plan plus what apply (OL-78c) needs to act on it: the file items and the production. */
+export type ImportAnalysis =
+  | { ok: true; plan: ConfigImportPlan; items: AnalysedItem[]; production?: ProductionItem }
+  | { ok: false; error: string };
 
 // ---------------------------------------------------------------------------
 // File-level validation
@@ -309,7 +321,8 @@ const gatewayKey = (item: GatewayItem): string => key(item.name);
 // Secrets
 // ---------------------------------------------------------------------------
 
-function needsSecret(kind: PlanItemKind, item: unknown): string[] {
+/** The secret fields an item says are set (file shape: `secretSet`, `passphraseSet`, `whipKeySet`). */
+export function needsSecret(kind: PlanItemKind, item: unknown): string[] {
   const fields: string[] = [];
   switch (kind) {
     case 'source': {
@@ -447,6 +460,16 @@ function semanticError(kind: PlanItemKind, item: unknown): string | undefined {
 }
 
 export function planConfigImport(raw: unknown, data: PlanData): PlanResult {
+  const analysis = analyseConfigImport(raw, data);
+  return analysis.ok ? { ok: true, plan: analysis.plan } : analysis;
+}
+
+/**
+ * The plan, plus the checked file items and the production it was made from.
+ * Apply re-runs this on the server and acts on the result, so the plan and
+ * apply always agree on matching.
+ */
+export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysis {
   const envelopeError = checkEnvelope(raw);
   if (envelopeError) return { ok: false, error: envelopeError };
   const file = raw as Record<string, unknown>;
@@ -520,8 +543,8 @@ export function planConfigImport(raw: unknown, data: PlanData): PlanResult {
 
   // ---- The production ----------------------------------------------------
   let production: PlanProduction | undefined;
-  if (isProduction) {
-    const prod = (envelope.data as { production: ProductionItem }).production;
+  const prod = isProduction ? (envelope.data as { production: ProductionItem }).production : undefined;
+  if (prod) {
     const dangling = danglingProductionRefs(prod, allRefsByKind);
     if (dangling.length > 0) {
       return { ok: false, error: `Invalid config file: the production points at items not in the file: ${dangling.join(', ')}` };
@@ -656,5 +679,10 @@ export function planConfigImport(raw: unknown, data: PlanData): PlanResult {
 
   const plan: ConfigImportPlan = { warnings, items: parsed.map((p) => p.line) };
   if (production) plan.production = production;
-  return { ok: true, plan };
+  return {
+    ok: true,
+    plan,
+    items: parsed.map((p) => (p.item === undefined ? { line: p.line } : { line: p.line, item: p.item })),
+    ...(prod ? { production: prod } : {}),
+  };
 }

@@ -76,7 +76,7 @@ function dbUnavailable(reply: FastifyReply) {
  *
  * @throws {IntercomConnectionInputError}
  */
-function validateTarget(rawUrl: string, mode: IntercomAuthMode | undefined) {
+export function validateTarget(rawUrl: string, mode: IntercomAuthMode | undefined) {
   const n = normalizeIntercomManagerUrl(rawUrl);
   assertIntercomHostAllowed(n.hostname, config.trustedIntercomHosts);
   const effective = mode ?? inferIntercomAuthMode(n.hostname);
@@ -94,7 +94,7 @@ function validateTarget(rawUrl: string, mode: IntercomAuthMode | undefined) {
 }
 
 /** A stored secret is only carried over when the manager origin is unchanged — never sent to a new host. */
-function keepSecret(existing: IntercomConnectionDoc | undefined, origin: string, field: 'tokenEnc' | 'whipKeyEnc') {
+export function keepSecret(existing: IntercomConnectionDoc | undefined, origin: string, field: 'tokenEnc' | 'whipKeyEnc') {
   if (!existing?.[field] || existing.mode !== 'direct') return undefined;
   try {
     return new URL(existing.url).origin === origin ? existing[field] : undefined;

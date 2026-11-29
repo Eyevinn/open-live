@@ -757,3 +757,27 @@ item it created has them false, and diffing them would make a re-restored instan
 `conflict` forever. They are skipped in the diff and a missing one goes to `needsSecret`. The file
 item is also normalised first (`passphrase=` stripped from SRT addresses/URLs), because the stored
 side's projection is already stripped.
+
+## Config import apply: decide every write first, then write with undo
+
+Apply (`src/lib/config-import-apply.ts`, OL-78c #639) is all or nothing without CouchDB
+transactions. `buildConfigImport()` is pure: it re-runs the plan (`analyseConfigImport()`, the same
+analysis `/import/plan` returns), picks every new id up front so `refMap` is complete before
+anything is written, validates each item with the same checks its create route uses (an import must
+not store what the API refuses — SSRF, SRT/HTML/clip address checks), and returns a list of writes.
+Only then does `executeConfigImport()` write, in order, keeping each write's `_rev`; on the first
+failure it destroys what it created and writes the earlier version back over what it replaced,
+newest first. Anything that can be refused (400/404/409, including `mode: "replace"` on an active
+production) must be refused in the build step, never mid-write. Three traps: a replaced item keeps
+a stored secret only when it is still sent to the same place (storage endpoint + access key, RTMP
+destination, HTML/intercom origin) — the same rule as `PUT /intercom-connection`'s `keepSecret`; a
+gateway's source identity (gateway name + input) lives in the gateway's heartbeat `inputs`, so a
+restored gateway is written with its inputs, or a second apply plans its sources as `conflict`; and
+SRT listener ports / relay ids go through `writeWithSrtAddress` like the routes, falling back to a
+server-chosen one when the file's is taken or outside this instance's reserved ports.
+`writeWithSrtAddress` stores the document and then reads the bindings again (and may undo and
+retry), so it can throw *after* the insert: `perform()` tracks the write that is in the database
+(`inFlight`) and the caller rolls it back with the earlier ones. A `replace` of a source or output an
+active/activating production uses is refused (409) in the build step, like the PATCH guards. Tests:
+the route test's in-memory CouchDB enforces `_rev`, can fail the Nth `insert`, and can fail a `find`
+(`beforeFind`); keep it that way.
