@@ -1167,6 +1167,7 @@ components:
                 type: string
               name:
                 type: string
+                description: The item's name (intercom, which has none, its URL).
               status:
                 type: string
                 enum: [new, identical, conflict, invalid]
@@ -1189,8 +1190,9 @@ components:
               needsSecret:
                 type: array
                 description: >-
-                  Secret fields to enter after the item is created, for items
-                  whose `secretSet` / `passphraseSet` is true. E.g.
+                  `new` only. Secret fields to enter after the item is created,
+                  for items whose `secretSet` / `passphraseSet` / `whipKeySet`
+                  is true. E.g.
                   `passphrase`, `auth.header.value`, `secretKey`,
                   `rtmp.streamKey`, `apiKey`, `whipKey`.
                 items:
@@ -3237,12 +3239,16 @@ paths:
     post:
       summary: Plan a config file import (dry run)
       description: |
-        Contract for OL-78b (issue #638); not served until that ships. Changes nothing. Items match
-        existing ones by type: source by stream type + address with the passphrase removed (clip:
-        storage connection + object reference; gateway-registered: gateway name + input); output
-        by type + URL with the passphrase removed (RTMP: platform + ingest URL); graphic by URL;
-        storage connection by endpoint + access key + default bucket; intercom is always the
-        single connection; gateway by name.
+        OL-78b (issue #638). Changes nothing. Items match existing ones by type: source by stream
+        type + address with the passphrase removed (clip: storage connection + object reference;
+        gateway-registered: gateway name + input); output by type + URL with the passphrase
+        removed (RTMP: platform + ingest URL); graphic by URL; storage connection by endpoint +
+        access key + default bucket; intercom is always the single connection; gateway by name. An
+        item with an empty identity value (a WHIP source's empty address, a WHEP or recording
+        output with no URL) matches by type + name. Settings are compared on the file item shape,
+        so `differingFields` uses its field names (`url`, `rtmp.ingestUrl`, `clip.timerange`,
+        `secretSet`, …); a reference (`gatewayRef`, `storageRef`, `clip.storageRef`) differs when
+        it resolves to another item on this instance.
       operationId: planConfigImport
       tags: [Config files]
       requestBody:
@@ -3259,7 +3265,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/ConfigImportPlan'
         '400':
-          description: Not an `open-live-config` file, or a `schemaVersion` above the server's (the message names both)
+          description: >-
+            Not an `open-live-config` file, a `schemaVersion` above the server's (the message names
+            both), an envelope, section array or `production` that does not parse, or a production
+            that points at a `ref` not in the file. Individual I/O items that fail validation are
+            not a 400: they plan as `invalid`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
           content:
             application/json:
               schema:

@@ -741,3 +741,14 @@ parameter is removed from the *stored* address/URL without decrypting it, so the
 with no credential key and writes neither ciphertext nor plaintext. When adding a field to
 `SourceDoc`/`OutputDoc`/… that belongs in a saved setup, add it to the item schema and
 projection there and to `docs/openapi.yaml` (`Config*Item`).
+
+## Config import plan: compare file shape to file shape
+
+The import plan (`src/lib/config-import-plan.ts`, OL-78b #638) never compares a file item to a
+stored document directly. It projects every stored document with the export's own `to*Item()`
+functions and diffs the two items, so a file exported from an instance plans as all `identical`
+with no per-field mapping to maintain, and `differingFields` uses file field names. Two traps:
+references (`gatewayRef`, `storageRef`, `clip.storageRef`) hold ids from the exporting instance
+and must be resolved (file storage ref → matched existing connection) before comparing; and zod
+silently strips unknown keys, so the plan's "unknown field" warnings come from walking the raw
+body alongside the schema (`unknownFields()`), not from the parse result.

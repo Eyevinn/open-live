@@ -6,7 +6,7 @@
  *
  * Both sit behind the shared `API_KEY` gate like the rest of `/api/v1`. The
  * file is built by `src/lib/config-file.ts`, which never writes a secret or a
- * runtime field. Import (plan/apply) is OL-78b/c.
+ * runtime field. The import plan is in `config-import.ts` (OL-78b); apply is OL-78c.
  */
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
@@ -31,14 +31,15 @@ import {
 } from '../lib/config-file.js';
 
 /** Upper bound per document type; far above any real instance. */
-const EXPORT_FIND_LIMIT = 10_000;
+export const EXPORT_FIND_LIMIT = 10_000;
 
-async function findAll<T>(scope: { find: (q: { selector: { type: string }; limit: number }) => Promise<{ docs: unknown }> }, type: string): Promise<T[]> {
+export async function findAll<T>(scope: { find: (q: { selector: { type: string }; limit: number }) => Promise<{ docs: unknown }> }, type: string): Promise<T[]> {
   const result = await scope.find({ selector: { type }, limit: EXPORT_FIND_LIMIT });
   return Array.isArray(result?.docs) ? (result.docs as T[]) : [];
 }
 
-async function loadConfigData(): Promise<ConfigData> {
+/** Every stored document a config file is built from or compared against. Reads only. */
+export async function loadConfigData(): Promise<ConfigData> {
   const [sources, gateways, storage, intercom, graphics, outputs] = await Promise.all([
     findAll<ConfigData['sources'][number]>(getSourcesDb(), 'source'),
     findAll<ConfigData['gateways'][number]>(getGatewaysDb(), 'gateway'),
