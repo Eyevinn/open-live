@@ -671,6 +671,642 @@ components:
         values:
           $ref: '#/components/schemas/ConfigValues'
 
+    # ── Config files (OL-78, issues #636–#639) ─────────────────────────────────
+
+    ConfigFileEnvelope:
+      type: object
+      description: >-
+        Fields every Open Live config file starts with (OL-78, #636). A file
+        never holds a secret: each secret field is written as `secretSet`
+        (`whipKeySet` for the intercom connection's WHIP key), and the SRT
+        `passphrase=` parameter is removed from a source's `address` and an SRT
+        output's `url`, which get `passphraseSet` instead. Runtime state is not
+        written (status, tally, Strom flow and block ids, WHEP/WHIP/SRT output
+        URLs, active recordings, activation warnings, intercom production id,
+        health and heartbeat data), nor recordings, GPU usage, guest invites
+        and sessions, or encryption keys. Each item keeps its exported id as
+        `ref`; every reference inside a file points at a `ref` in the same
+        file. Ids are not reused on restore.
+      required: [format, schemaVersion, kind, exportedAt, openLiveVersion, sections]
+      properties:
+        format:
+          type: string
+          const: open-live-config
+        schemaVersion:
+          type: integer
+          description: File schema version. This server writes and reads `1`; a higher version is refused on import.
+          example: 1
+        kind:
+          type: string
+          enum: [io, production]
+        exportedAt:
+          type: string
+          format: date-time
+        openLiveVersion:
+          type: string
+          description: Version of the server that wrote the file.
+
+    ConfigSection:
+      type: string
+      enum: [sources, gateways, storage, intercom, graphics, outputs, recordings]
+
+    ConfigClipItem:
+      type: object
+      description: >-
+        A clip source's reference (see `ClipReference`) with the storage
+        connection id replaced by `storageRef`.
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [url, s3, tams]
+        url:
+          type: string
+          description: '`url` only.'
+        bucket:
+          type: string
+          description: '`s3` only.'
+        key:
+          type: string
+          description: '`s3` only.'
+        storageRef:
+          type: string
+          description: '`s3` only: `ref` of a storage connection in the file. Absent = the default (env) storage.'
+        store:
+          type: string
+          description: '`tams` only.'
+        flowId:
+          type: string
+          description: '`tams` only.'
+        timerange:
+          type: string
+
+    ConfigSourceItem:
+      type: object
+      required: [ref, name, streamType]
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        streamType:
+          $ref: '#/components/schemas/StreamType'
+        address:
+          type: string
+          description: Absent for a clip source (see `clip`). SRT/EFP addresses have the `passphrase=` parameter removed.
+        clip:
+          $ref: '#/components/schemas/ConfigClipItem'
+        passphraseSet:
+          type: boolean
+          description: SRT/EFP only. Whether the source has a passphrase, which must be entered again after a restore.
+        liveCamera:
+          type: boolean
+        latency:
+          type: integer
+        audioStreamIndex:
+          type: integer
+          minimum: 0
+        auth:
+          type: object
+          description: HTML sources only. The header value is never written (see `secretSet`); a profile's id and status are not written.
+          required: [mode]
+          properties:
+            mode:
+              type: string
+              enum: [header, profile]
+            header:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+        secretSet:
+          type: boolean
+          description: HTML header-auth sources only. Whether a header value is stored.
+        gatewayRef:
+          type: string
+          description: Gateway-registered sources only. `ref` of the gateway in the file.
+        gatewayInput:
+          type: string
+          description: Gateway-registered sources only. The gateway input the source came from, when known.
+
+    ConfigGatewayItem:
+      type: object
+      description: The per-gateway token is not written; a restored gateway is issued a new one.
+      required: [ref, name]
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+
+    ConfigStorageItem:
+      type: object
+      required: [ref, name, endpoint, useSsl, region, accessKey, role, secretSet]
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        endpoint:
+          type: string
+        useSsl:
+          type: boolean
+        region:
+          type: string
+        accessKey:
+          type: string
+        defaultBucket:
+          type: string
+        role:
+          type: string
+          enum: [clip, recording, both]
+        secretSet:
+          type: boolean
+          description: Whether a secret key is stored.
+
+    ConfigIntercomItem:
+      type: object
+      description: The stored intercom connection. A connection set only through `INTERCOM_MANAGER_*` env vars is not written.
+      required: [ref, url, mode, modeOverridden, secretSet, whipKeySet]
+      properties:
+        ref:
+          type: string
+        url:
+          type: string
+        mode:
+          type: string
+          enum: [osc, direct]
+        modeOverridden:
+          type: boolean
+        secretSet:
+          type: boolean
+          description: Whether a manager API key is stored.
+        whipKeySet:
+          type: boolean
+          description: Whether a manager WHIP/WHEP key is stored.
+
+    ConfigGraphicItem:
+      type: object
+      required: [ref, name, url]
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        url:
+          type: string
+
+    ConfigOutputItem:
+      type: object
+      required: [ref, name, outputType]
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        outputType:
+          $ref: '#/components/schemas/OutputType'
+        url:
+          type: string
+          description: SRT outputs have the `passphrase=` parameter removed.
+        passphraseSet:
+          type: boolean
+          description: SRT outputs only. Whether the output has a passphrase.
+        rtmp:
+          type: object
+          description: RTMP outputs only. The stream key is never written (see `secretSet`).
+          required: [platform, ingestUrl]
+          properties:
+            platform:
+              type: string
+              enum: [youtube, twitch, facebook, custom]
+            ingestUrl:
+              type: string
+        secretSet:
+          type: boolean
+          description: RTMP outputs only. Whether a stream key is stored.
+        storageRef:
+          type: string
+          description: Recording outputs only. `ref` of the storage connection in the file; absent = the default (env) storage.
+
+    ConfigSourceTarget:
+      type: object
+      description: >-
+        Points at a source: `sourceRef` (a source in the file) or
+        `builtinSource` (`Whip`, `__test1__`, `__test2__`: built-in sources
+        with no document, kept by id).
+      properties:
+        sourceRef:
+          type: string
+        builtinSource:
+          type: string
+
+    ConfigProductionItem:
+      type: object
+      required: [ref, name, sources, graphicAssignments, graphics, outputAssignments, pipConfigs, macros]
+      description: >-
+        One production's settings. A reference to a source, graphic or output
+        that no longer exists is left out, as activation leaves it out.
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        values:
+          $ref: '#/components/schemas/ConfigValues'
+        sources:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/ConfigSourceTarget'
+              - type: object
+                required: [mixerInput]
+                properties:
+                  mixerInput:
+                    type: string
+                    example: video_in_0
+                  returnFeed:
+                    type: object
+                    properties:
+                      synced:
+                        type: string
+                        enum: [program, program-minus]
+                      lowLatency:
+                        type: boolean
+                  commentatorPreview:
+                    type: boolean
+                  record:
+                    type: string
+                    enum: ['off', transcode]
+        graphicAssignments:
+          type: array
+          items:
+            type: object
+            required: [graphicRef, dskInput]
+            properties:
+              graphicRef:
+                type: string
+              dskInput:
+                type: string
+                example: dsk_in_0
+        graphics:
+          type: array
+          description: The production's own overlays. `active` is not written; overlays restore as off.
+          items:
+            type: object
+            required: [ref, name, template, params]
+            properties:
+              ref:
+                type: string
+              name:
+                type: string
+              template:
+                type: string
+              params:
+                type: object
+                additionalProperties: true
+        outputAssignments:
+          type: array
+          items:
+            type: object
+            required: [outputRef]
+            properties:
+              outputRef:
+                type: string
+        pipConfigs:
+          type: array
+          description: As stored. Zones and transforms use mixer input numbers from the template, not ids.
+          items:
+            type: object
+            required: [bg, zones]
+            properties:
+              bg:
+                type: [integer, 'null']
+              zones:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+              transforms:
+                type: object
+                additionalProperties: true
+        macros:
+          type: array
+          items:
+            type: object
+            required: [ref, slot, label, color, actions]
+            properties:
+              ref:
+                type: string
+              slot:
+                type: integer
+                minimum: 0
+                maximum: 7
+              label:
+                type: string
+              color:
+                type: string
+              actions:
+                type: array
+                items:
+                  allOf:
+                    - $ref: '#/components/schemas/ConfigSourceTarget'
+                    - type: object
+                      required: [type]
+                      properties:
+                        type:
+                          $ref: '#/components/schemas/MacroActionType'
+                        transitionType:
+                          type: string
+                        durationMs:
+                          type: integer
+                        overlayRef:
+                          type: string
+                          description: '`ref` of an overlay in this production''s `graphics`.'
+                        layer:
+                          type: integer
+                        visible:
+                          type: boolean
+        audioProcessing:
+          $ref: '#/components/schemas/AudioProcessing'
+
+    ConfigIoFile:
+      allOf:
+        - $ref: '#/components/schemas/ConfigFileEnvelope'
+        - type: object
+          description: >-
+            `kind: io`. One array per section in `sections`. `outputs` holds
+            every output except recording outputs, which are in `recordings`.
+            `gateways` and `storage` are also written, holding only those
+            items, when a section that is not ticked holds items an exported
+            item points at (a source's gateway; a clip source's or recording
+            output's storage connection). `intercom` has 0 or 1 item.
+          properties:
+            kind:
+              const: io
+            sections:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigSection'
+            sources:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigSourceItem'
+            gateways:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigGatewayItem'
+            storage:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigStorageItem'
+            intercom:
+              type: array
+              maxItems: 1
+              items:
+                $ref: '#/components/schemas/ConfigIntercomItem'
+            graphics:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigGraphicItem'
+            outputs:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigOutputItem'
+            recordings:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigOutputItem'
+
+    ConfigProductionFile:
+      allOf:
+        - $ref: '#/components/schemas/ConfigFileEnvelope'
+        - type: object
+          description: >-
+            `kind: production`. `dependencies` holds a copy, in the I/O file
+            item shapes, of every source (assigned or used by a macro),
+            graphic, output and storage connection the production uses, and
+            the gateways its gateway-registered sources came from. `sections`
+            lists the dependency arrays.
+          required: [production, dependencies]
+          properties:
+            kind:
+              const: production
+            sections:
+              type: array
+              items:
+                type: string
+                enum: [sources, gateways, storage, graphics, outputs, recordings]
+            production:
+              $ref: '#/components/schemas/ConfigProductionItem'
+            dependencies:
+              type: object
+              required: [sources, gateways, storage, graphics, outputs, recordings]
+              properties:
+                sources:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConfigSourceItem'
+                gateways:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConfigGatewayItem'
+                storage:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConfigStorageItem'
+                graphics:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConfigGraphicItem'
+                outputs:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConfigOutputItem'
+                recordings:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ConfigOutputItem'
+
+    ConfigFile:
+      oneOf:
+        - $ref: '#/components/schemas/ConfigIoFile'
+        - $ref: '#/components/schemas/ConfigProductionFile'
+      discriminator:
+        propertyName: kind
+        mapping:
+          io: '#/components/schemas/ConfigIoFile'
+          production: '#/components/schemas/ConfigProductionFile'
+
+    ConfigItemKind:
+      type: string
+      enum: [source, gateway, storage, intercom, graphic, output, recording]
+
+    ConfigImportPlan:
+      type: object
+      description: >-
+        Dry run of an import (OL-78b, #638). Changes nothing. One line per item
+        in the file.
+      required: [warnings, items]
+      properties:
+        warnings:
+          type: array
+          description: E.g. unknown fields in the file, which are ignored.
+          items:
+            type: string
+        items:
+          type: array
+          items:
+            type: object
+            required: [kind, ref, name, status]
+            properties:
+              kind:
+                $ref: '#/components/schemas/ConfigItemKind'
+              ref:
+                type: string
+              name:
+                type: string
+              status:
+                type: string
+                enum: [new, identical, conflict, invalid]
+                description: >-
+                  `identical`: the same item with the same settings exists and
+                  is reused. `conflict`: the same item with other settings, or
+                  another item with the same name. `invalid`: fails validation
+                  or points at a `ref` that is not in the file. `new`: no match.
+              existingId:
+                type: string
+                description: '`identical` / `conflict`: id of the matching item on this instance.'
+              differingFields:
+                type: array
+                description: '`conflict` only.'
+                items:
+                  type: string
+              reason:
+                type: string
+                description: '`invalid` only.'
+              needsSecret:
+                type: array
+                description: >-
+                  Secret fields to enter after the item is created, for items
+                  whose `secretSet` / `passphraseSet` is true. E.g.
+                  `passphrase`, `auth.header.value`, `secretKey`,
+                  `rtmp.streamKey`, `apiKey`, `whipKey`.
+                items:
+                  type: string
+        production:
+          type: object
+          description: Production files only.
+          required: [ref, name, nameTaken]
+          properties:
+            ref:
+              type: string
+            name:
+              type: string
+            nameTaken:
+              type: boolean
+            existingId:
+              type: string
+              description: The production with the same name, when `nameTaken`.
+            existingActive:
+              type: boolean
+              description: Whether that production is activating or active.
+
+    ConfigImportApplyRequest:
+      type: object
+      description: Apply an import (OL-78c, #639).
+      required: [file]
+      properties:
+        file:
+          $ref: '#/components/schemas/ConfigFile'
+        resolutions:
+          type: object
+          description: Choice per conflicting item, keyed by `ref`. Default `keepExisting`.
+          additionalProperties:
+            type: string
+            enum: [keepExisting, replace, keepBoth]
+        production:
+          type: object
+          description: Production files only.
+          properties:
+            mode:
+              type: string
+              enum: [new, replace]
+              default: new
+              description: >-
+                `new` creates a production (" (restored)" added when the name is
+                taken). `replace` replaces the settings of `targetId`; 409 while
+                that production is activating or active.
+            targetId:
+              type: string
+              description: 'Required with `mode: replace`.'
+
+    ConfigImportApplyEntry:
+      type: object
+      required: [kind, ref]
+      properties:
+        kind:
+          type: string
+          enum: [source, gateway, storage, intercom, graphic, output, recording, production]
+        ref:
+          type: string
+        id:
+          type: string
+          description: The id on this instance the `ref` now maps to.
+        name:
+          type: string
+          description: The item's name on this instance (for `renamed`, the new name).
+
+    ConfigImportApplyResult:
+      type: object
+      description: >-
+        Result of an apply (OL-78c, #639). All or nothing: on any failure the
+        apply is rolled back and an error is returned instead.
+      required: [created, reused, replaced, renamed, skipped, refMap, needsSecret]
+      properties:
+        created:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigImportApplyEntry'
+        reused:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigImportApplyEntry'
+        replaced:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigImportApplyEntry'
+        renamed:
+          type: array
+          description: Items created under a new name (`keepBoth`, or a taken production name).
+          items:
+            $ref: '#/components/schemas/ConfigImportApplyEntry'
+        skipped:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConfigImportApplyEntry'
+        refMap:
+          type: object
+          description: The id on this instance for every `ref` in the file.
+          additionalProperties:
+            type: string
+        needsSecret:
+          type: array
+          description: Items created without their secrets; set them through the item's existing PATCH/PUT endpoint.
+          items:
+            type: object
+            required: [kind, id, fields]
+            properties:
+              kind:
+                $ref: '#/components/schemas/ConfigItemKind'
+              id:
+                type: string
+              fields:
+                type: array
+                items:
+                  type: string
+
     # ── Macro ────────────────────────────────────────────────────────────────────
 
     MacroAction:
@@ -2522,6 +3158,147 @@ paths:
           description: Deleted
         '404':
           description: Not found
+
+  # ── Config files (OL-78) ─────────────────────────────────────────────────────
+
+  /api/v1/config/export:
+    get:
+      summary: Export the I/O setup as a config file
+      description: |
+        Returns an I/O config file (`kind: io`) with one array per requested section. Secrets are
+        never written (`secretSet` / `passphraseSet` instead) and runtime state is left out; see
+        `ConfigFileEnvelope`. OL-78a, issue #637.
+      operationId: exportIoConfig
+      tags: [Config files]
+      parameters:
+        - name: sections
+          in: query
+          required: false
+          description: Comma-separated sections (may also be repeated). All sections when missing.
+          schema:
+            type: string
+            example: sources,outputs
+      responses:
+        '200':
+          description: The I/O config file
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigIoFile'
+        '400':
+          description: An unknown section, or an empty list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/productions/{id}/config/export:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Export a production as a config file
+      description: |
+        Returns a production config file (`kind: production`): the production's settings plus a copy
+        of every source, graphic, output and storage connection it uses in `dependencies`. Every
+        reference resolves to a `ref` in the same file. OL-78a, issue #637.
+      operationId: exportProductionConfig
+      tags: [Config files]
+      responses:
+        '200':
+          description: The production config file
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigProductionFile'
+        '404':
+          description: Production not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/config/import/plan:
+    post:
+      summary: Plan a config file import (dry run)
+      description: |
+        Contract for OL-78b (issue #638); not served until that ships. Changes nothing. Items match
+        existing ones by type: source by stream type + address with the passphrase removed (clip:
+        storage connection + object reference; gateway-registered: gateway name + input); output
+        by type + URL with the passphrase removed (RTMP: platform + ingest URL); graphic by URL;
+        storage connection by endpoint + access key + default bucket; intercom is always the
+        single connection; gateway by name.
+      operationId: planConfigImport
+      tags: [Config files]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigFile'
+      responses:
+        '200':
+          description: The plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigImportPlan'
+        '400':
+          description: Not an `open-live-config` file, or a `schemaVersion` above the server's (the message names both)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/config/import/apply:
+    post:
+      summary: Apply a config file import
+      description: |
+        Contract for OL-78c (issue #639); not served until that ships. Re-runs the plan and refuses
+        (400) if any item is `invalid`. Secrets are not taken: items are created without them and
+        listed in `needsSecret`. All or nothing: a failed write rolls the apply back.
+      operationId: applyConfigImport
+      tags: [Config files]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfigImportApplyRequest'
+      responses:
+        '200':
+          description: What was applied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigImportApplyResult'
+        '400':
+          description: Invalid file, an `invalid` item, or a higher `schemaVersion`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`production.mode: replace` on a production that is activating or active; nothing changed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   # ── Productions ──────────────────────────────────────────────────────────────
 

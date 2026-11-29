@@ -1,0 +1,109 @@
+/**
+ * Config file export (OL-78a, issue #637; format in #636).
+ *
+ *   GET /api/v1/config/export?sections=sources,outputs,...   I/O file
+ *   GET /api/v1/productions/:id/config/export                production file
+ *
+ * Both sit behind the shared `API_KEY` gate like the rest of `/api/v1`. The
+ * file is built by `src/lib/config-file.ts`, which never writes a secret or a
+ * runtime field. Import (plan/apply) is OL-78b/c.
+ */
+
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
+import {
+  getDb,
+  getGatewaysDb,
+  getGraphicsDb,
+  getOutputsDb,
+  getSourcesDb,
+  getStorageConnectionsDb,
+} from '../db/index.js';
+import type { ProductionDoc } from '../db/types.js';
+import { isDocNotFoundError } from '../lib/db-errors.js';
+import { readStoredIntercomConnection } from '../lib/intercom-connection.js';
+import {
+  IO_SECTIONS,
+  buildIoConfigFile,
+  buildProductionConfigFile,
+  isIoSection,
+  type ConfigData,
+  type IoSection,
+} from '../lib/config-file.js';
+
+/** Upper bound per document type; far above any real instance. */
+const EXPORT_FIND_LIMIT = 10_000;
+
+async function findAll<T>(scope: { find: (q: { selector: { type: string }; limit: number }) => Promise<{ docs: unknown }> }, type: string): Promise<T[]> {
+  const result = await scope.find({ selector: { type }, limit: EXPORT_FIND_LIMIT });
+  return Array.isArray(result?.docs) ? (result.docs as T[]) : [];
+}
+
+async function loadConfigData(): Promise<ConfigData> {
+  const [sources, gateways, storage, intercom, graphics, outputs] = await Promise.all([
+    findAll<ConfigData['sources'][number]>(getSourcesDb(), 'source'),
+    findAll<ConfigData['gateways'][number]>(getGatewaysDb(), 'gateway'),
+    findAll<ConfigData['storage'][number]>(getStorageConnectionsDb(), 'storage-connection'),
+    readStoredIntercomConnection(),
+    findAll<ConfigData['graphics'][number]>(getGraphicsDb(), 'graphic'),
+    findAll<ConfigData['outputs'][number]>(getOutputsDb(), 'output'),
+  ]);
+  return { sources, gateways, storage, intercom, graphics, outputs };
+}
+
+/**
+ * Parse `?sections=` (comma-separated; may be repeated). Missing → every
+ * section. Returns an error message for an empty list or an unknown name.
+ */
+export function parseSections(raw: unknown): { sections: IoSection[] } | { error: string } {
+  if (raw === undefined) return { sections: [...IO_SECTIONS] };
+  const values = (Array.isArray(raw) ? raw : [raw]).flatMap((v) => String(v).split(','));
+  const names = values.map((v) => v.trim()).filter((v) => v.length > 0);
+  if (names.length === 0) {
+    return { error: `sections must name at least one of: ${IO_SECTIONS.join(', ')}` };
+  }
+  const unknown = names.filter((n) => !isIoSection(n));
+  if (unknown.length > 0) {
+    return { error: `Unknown section(s): ${unknown.join(', ')}. Valid sections: ${IO_SECTIONS.join(', ')}` };
+  }
+  return { sections: IO_SECTIONS.filter((s) => names.includes(s)) };
+}
+
+function dbUnavailable(reply: FastifyReply) {
+  return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+}
+
+const configExportRoutes: FastifyPluginAsync = async (fastify) => {
+  fastify.get<{ Querystring: { sections?: string | string[] } }>('/api/v1/config/export', async (req, reply) => {
+    const parsed = parseSections(req.query?.sections);
+    if ('error' in parsed) return reply.status(400).send({ error: parsed.error, statusCode: 400 });
+    let data: ConfigData;
+    try {
+      data = await loadConfigData();
+    } catch (err) {
+      fastify.log.warn({ err }, 'GET /api/v1/config/export — DB read failed');
+      return dbUnavailable(reply);
+    }
+    return reply.send(buildIoConfigFile(data, parsed.sections));
+  });
+
+  fastify.get<{ Params: { id: string } }>('/api/v1/productions/:id/config/export', async (req, reply) => {
+    let prod: ProductionDoc;
+    try {
+      prod = await getDb().get(req.params.id);
+    } catch (err) {
+      if (isDocNotFoundError(err)) return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+      fastify.log.warn({ err }, 'GET /api/v1/productions/:id/config/export — DB read failed');
+      return dbUnavailable(reply);
+    }
+    let data: ConfigData;
+    try {
+      data = await loadConfigData();
+    } catch (err) {
+      fastify.log.warn({ err }, 'GET /api/v1/productions/:id/config/export — DB read failed');
+      return dbUnavailable(reply);
+    }
+    return reply.send(buildProductionConfigFile(prod, data));
+  });
+};
+
+export default configExportRoutes;
