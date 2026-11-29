@@ -774,5 +774,10 @@ destination, HTML/intercom origin) — the same rule as `PUT /intercom-connectio
 gateway's source identity (gateway name + input) lives in the gateway's heartbeat `inputs`, so a
 restored gateway is written with its inputs, or a second apply plans its sources as `conflict`; and
 SRT listener ports / relay ids go through `writeWithSrtAddress` like the routes, falling back to a
-server-chosen one when the file's is taken or outside this instance's reserved ports. Tests: the
-route test's in-memory CouchDB enforces `_rev` and can fail the Nth `insert`; keep it that way.
+server-chosen one when the file's is taken or outside this instance's reserved ports.
+`writeWithSrtAddress` stores the document and then reads the bindings again (and may undo and
+retry), so it can throw *after* the insert: `perform()` tracks the write that is in the database
+(`inFlight`) and the caller rolls it back with the earlier ones. A `replace` of a source or output an
+active/activating production uses is refused (409) in the build step, like the PATCH guards. Tests:
+the route test's in-memory CouchDB enforces `_rev`, can fail the Nth `insert`, and can fail a `find`
+(`beforeFind`); keep it that way.

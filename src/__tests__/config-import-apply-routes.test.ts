@@ -34,6 +34,8 @@ const stores = Object.fromEntries(TYPES.map((t) => [t, [] as Doc[]])) as Record<
 let revCounter = 0;
 let insertCount = 0;
 let failInsertAt: number | null = null;
+/** When set, called before every `find`; throwing from it fails that read. */
+let beforeFind: ((type: DocType) => void) | null = null;
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const conflict = () => Object.assign(new Error('conflict'), { statusCode: 409 });
@@ -74,6 +76,7 @@ function scope(type: DocType) {
     }),
     find: vi.fn(async (q: { selector: { type: string } }) => {
       expect(q.selector.type).toBe(type);
+      beforeFind?.(type);
       return { docs: clone(stores[type]) };
     }),
     findTrusted: vi.fn(async () => ({ docs: [] })),
@@ -146,6 +149,7 @@ beforeEach(() => {
   destroy.mockClear();
   insertCount = 0;
   failInsertAt = null;
+  beforeFind = null;
   resetPorts({ status: 'disabled' });
   seed();
 });
@@ -289,6 +293,7 @@ describe('POST /api/v1/config/import/apply', () => {
 
     it('replace updates it in place, keeps its id and its passphrase, and productions still list it', async () => {
       const file = await conflictingFile();
+      byId('production', 'prod-show')!['status'] = 'inactive';
       const res = await apply({ file, resolutions: { 'output-srt': 'replace' } });
       expect(res.statusCode).toBe(200);
       const r = res.json() as Result;
@@ -301,6 +306,44 @@ describe('POST /api/v1/config/import/apply', () => {
       const prod = byId('production', 'prod-show')!;
       expect(prod['outputAssignments']).toContainEqual({ outputId: 'output-srt' });
       expect(insert).toHaveBeenCalledTimes(1);
+    });
+
+    it('replace of an output an active production uses returns 409 and changes nothing', async () => {
+      // output-rtmp is assigned to the active prod-show: a new destination must not reach it on air.
+      const file = await exportIo();
+      const rtmp = (file['outputs'] as Array<Record<string, unknown>>).find((o) => o['ref'] === 'output-rtmp')!;
+      rtmp['rtmp'] = { ...(rtmp['rtmp'] as object), platform: 'custom', ingestUrl: 'rtmp://ingest.example.com/live' };
+      const snapshot = JSON.stringify(stores);
+      for (const status of ['active', 'activating']) {
+        byId('production', 'prod-show')!['status'] = status;
+        const snap = JSON.stringify(stores);
+        const res = await apply({ file, resolutions: { 'output-rtmp': 'replace' } });
+        expect(res.statusCode, status).toBe(409);
+        expect(res.json().error).toContain('Evening show');
+        expect(JSON.stringify(stores)).toBe(snap);
+      }
+      expect(insert).not.toHaveBeenCalled();
+      expect(destroy).not.toHaveBeenCalled();
+      byId('production', 'prod-show')!['status'] = 'active';
+      expect(JSON.stringify(stores)).toBe(snapshot);
+
+      // Not on air: the same replace goes through.
+      byId('production', 'prod-show')!['status'] = 'inactive';
+      const ok = await apply({ file, resolutions: { 'output-rtmp': 'replace' } });
+      expect(ok.statusCode).toBe(200);
+      expect((byId('output', 'output-rtmp')!['rtmp'] as { ingestUrl: string }).ingestUrl).toBe('rtmp://ingest.example.com/live');
+    });
+
+    it('replace of a source an active production uses returns 409 and changes nothing', async () => {
+      const file = await exportIo();
+      const src = (file['sources'] as Array<Record<string, unknown>>).find((o) => o['ref'] === 'src-srt')!;
+      src['latency'] = 400;
+      const snapshot = JSON.stringify(stores);
+      const res = await apply({ file, resolutions: { 'src-srt': 'replace' } });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toContain('Evening show');
+      expect(insert).not.toHaveBeenCalled();
+      expect(JSON.stringify(stores)).toBe(snapshot);
     });
 
     it('keepBoth creates "<name> (restored)" with its own listener port', async () => {
@@ -463,8 +506,47 @@ describe('POST /api/v1/config/import/apply', () => {
     it('a failure after a replace writes the replaced item back', async () => {
       const file = await exportProduction();
       byId('output', 'output-srt')!['url'] = 'srt://:9777?mode=listener';
+      byId('production', 'prod-show')!['status'] = 'inactive';
       const before = withoutRevs(stores);
       failInsertAt = 2; // 1: the output replace, 2: the production create
+      const res = await apply({ file, resolutions: { 'output-srt': 'replace' } });
+      expect(res.statusCode).toBe(503);
+      expect(byId('output', 'output-srt')!['url']).toBe('srt://:9777?mode=listener');
+      expect(withoutRevs(stores)).toBe(before);
+    });
+
+    it('an SRT write whose post-write binding read fails is rolled back too', async () => {
+      const file = await exportIo();
+      empty();
+      // Fail the read that follows the insert of the srt://:9001 listener source.
+      beforeFind = (type) => {
+        if (type === 'source' && stores.source.some((d) => String(d['address']).startsWith('srt://:'))) {
+          throw Object.assign(new Error('injected read failure'), { statusCode: 500 });
+        }
+      };
+      const res = await apply({ file });
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error).toContain('nothing was changed');
+      for (const t of TYPES) expect(stores[t], t).toEqual([]);
+    });
+
+    it('a replaced SRT item whose post-write binding read fails is written back', async () => {
+      const file = await exportIo();
+      byId('output', 'output-srt')!['url'] = 'srt://:9777?mode=listener';
+      byId('production', 'prod-show')!['status'] = 'inactive';
+      const before = withoutRevs(stores);
+      let inserted = false;
+      insert.mockImplementationOnce(async (doc: Doc) => {
+        inserted = true;
+        const list = stores[doc.type as DocType];
+        const i = list.findIndex((d) => d._id === doc._id);
+        const rev = `${++revCounter}-mock`;
+        list[i] = clone({ ...doc, _rev: rev });
+        return { ok: true, id: doc._id, rev };
+      });
+      beforeFind = () => {
+        if (inserted) throw Object.assign(new Error('injected read failure'), { statusCode: 500 });
+      };
       const res = await apply({ file, resolutions: { 'output-srt': 'replace' } });
       expect(res.statusCode).toBe(503);
       expect(byId('output', 'output-srt')!['url']).toBe('srt://:9777?mode=listener');

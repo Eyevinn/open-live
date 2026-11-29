@@ -90,6 +90,7 @@ describe('buildConfigImport', () => {
     rtmp.name = 'YouTube old';
     const storage = data.storage.find((s) => s._id === 'stconn-clips')!;
     storage.region = 'us-west-2';
+    data.productions[0]!.status = 'inactive'; // output-rtmp is assigned to it
     const built = buildConfigImport({ file, resolutions: { 'output-rtmp': 'replace', 'stconn-clips': 'replace' } }, data, opts);
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -112,6 +113,36 @@ describe('buildConfigImport', () => {
     expect(write.op).toBe('replace');
     expect((write.doc as { secretKeyEnc: string }).secretKeyEnc).toBe('');
     expect(built.result.needsSecret).toContainEqual({ kind: 'storage', id: 'stconn-other', fields: ['secretKey'] });
+  });
+
+  it('a reused item asks for no secret the existing item already holds', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, [...IO_SECTIONS]);
+    const built = buildConfigImport({ file }, data, opts);
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.result.reused.length).toBeGreaterThan(0);
+    expect(built.result.created).toEqual([]);
+    expect(built.result.needsSecret).toEqual([]);
+
+    // The same item without its stored secret does ask for it.
+    data.storage.find((s) => s._id === 'stconn-clips')!.secretKeyEnc = '';
+    const again = buildConfigImport({ file }, data, opts);
+    expect(again.ok && again.result.needsSecret).toEqual([{ kind: 'storage', id: 'stconn-clips', fields: ['secretKey'] }]);
+  });
+
+  it('refuses a replace of a source or output an active production uses with 409', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, [...IO_SECTIONS]);
+    data.sources.find((s) => s._id === 'src-srt')!.latency = 400;
+    data.outputs.find((o) => o._id === 'output-srt')!.url = 'srt://:9777?mode=listener';
+    for (const ref of ['src-srt', 'output-srt']) {
+      expect(buildConfigImport({ file, resolutions: { [ref]: 'replace' } }, data, opts), ref).toMatchObject({ ok: false, statusCode: 409 });
+      // keepExisting and keepBoth do not touch the item on air.
+      expect(buildConfigImport({ file, resolutions: { [ref]: 'keepBoth' } }, data, opts).ok, ref).toBe(true);
+    }
+    data.productions[0]!.status = 'inactive';
+    expect(buildConfigImport({ file, resolutions: { 'src-srt': 'replace', 'output-srt': 'replace' } }, data, opts).ok).toBe(true);
   });
 
   it('refuses mode replace on an activating production with 409', () => {

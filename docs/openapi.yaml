@@ -3347,8 +3347,19 @@ paths:
                 $ref: '#/components/schemas/Error'
         '409':
           description: >-
-            `production.mode: replace` on a production that is activating or active, an SRT port or
-            relay id clash, or an item changed while importing. Nothing changed.
+            `production.mode: replace` on a production that is activating or active, a `replace` of a
+            source or output (including a recording) that an activating or active production uses, an
+            SRT port or relay id clash, or an item changed while importing. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: >-
+            A `replace` of an SRT source or output names a listener port this instance has not
+            reserved, or a relay id/relay Strom cannot serve (the same refusal `PATCH /sources/{id}`
+            and `PATCH /outputs/{id}` give). A created item gets a server-chosen port or relay id
+            instead. Nothing changed.
           content:
             application/json:
               schema:

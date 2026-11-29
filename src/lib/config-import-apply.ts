@@ -5,9 +5,10 @@
  *
  *  1. `buildConfigImport(body, data)` — pure. Re-runs the plan on the stored
  *     documents (`analyseConfigImport`, the same analysis `/import/plan`
- *     returns), refuses a file with an `invalid` item (400) or a
+ *     returns), refuses a file with an `invalid` item (400), a
  *     `production.mode: "replace"` on a production that is activating or
- *     active (409), and turns every decision into a list of document writes:
+ *     active, or a `replace` of a source or output such a production uses
+ *     (409), and turns every decision into a list of document writes:
  *       - `new` → create it; `identical` → reuse it (no write);
  *       - `conflict` → the resolution for its `ref`, `keepExisting` by default:
  *         keepExisting points references at the existing item, replace
@@ -252,7 +253,7 @@ interface BuildOptions {
  * Decide everything an apply does and the writes that do it. Pure: reads only
  * `data`. Refuses (400) a file the plan finds invalid, an invalid request, or an
  * item the create routes would refuse; refuses (409) a replace of an
- * activating/active production.
+ * activating/active production, or of a source or output one uses.
  */
 export function buildConfigImport(body: unknown, data: PlanData, opts: BuildOptions = {}): BuildResult {
   const req = ApplyRequestSchema.safeParse(body);
@@ -292,12 +293,42 @@ export function buildConfigImport(body: unknown, data: PlanData, opts: BuildOpti
     }
   }
 
+  // ---- A replace of I/O an on-air production uses ------------------------
+  // The PATCH routes refuse (409) changing an output's RTMP destination or a
+  // source's auth while an active production uses it; a replace rewrites the
+  // whole item, so it is refused for any source or output in use on air.
+  for (const a of analysis.items) {
+    const { line } = a;
+    if (line.status !== 'conflict' || resolutions[line.ref] !== 'replace' || !line.existingId) continue;
+    const onAir = onAirProductionUsing(line.kind, line.existingId, data.productions);
+    if (onAir) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: `${line.kind} "${line.name}" is used by ${onAir.status} production "${onAir.name}"; deactivate it before replacing the ${line.kind}`,
+      };
+    }
+  }
+
   try {
     return { ok: true, ...new ImportBuilder(data, resolutions, opts).build(analysis.items, analysis.production, target) };
   } catch (err) {
     if (err instanceof ImportInputError) return { ok: false, statusCode: 400, error: err.message };
     throw err;
   }
+}
+
+/**
+ * The activating/active production that uses this source (an assignment) or
+ * output/recording (an output assignment), if any — the same "in use" the
+ * sources/outputs PATCH guards check. Other kinds are never on air this way.
+ */
+function onAirProductionUsing(kind: PlanItemKind, id: string, productions: ProductionDoc[]): ProductionDoc | undefined {
+  const uses = (p: ProductionDoc) =>
+    kind === 'source' ? (p.sources ?? []).some((s) => s.sourceId === id)
+    : kind === 'output' || kind === 'recording' ? (p.outputAssignments ?? []).some((o) => o.outputId === id)
+    : false;
+  return productions.find((p) => (p.status === 'active' || p.status === 'activating') && uses(p));
 }
 
 class ImportBuilder {
@@ -387,6 +418,7 @@ class ImportBuilder {
       : kind === 'gateway' ? this.data.gateways
       : kind === 'storage' ? this.data.storage
       : kind === 'graphic' ? this.data.graphics
+      // The intercom connection has no name; callers fall back to the file's name (its URL).
       : kind === 'intercom' ? []
       : this.data.outputs;
     return docs.find((d) => d._id === id)?.name;
@@ -795,8 +827,15 @@ async function undo(done: Done): Promise<string | undefined> {
   return insert(write.kind, { ...previous, _rev: rev } as AnyDoc);
 }
 
-/** Write one document; an SRT address is resolved on the shared Strom first, as the create/update routes do. */
-async function perform(write: ImportWrite, log: FastifyBaseLogger): Promise<Done> {
+/**
+ * Write one document; an SRT address is resolved on the shared Strom first, as
+ * the create/update routes do. `inFlight.current` holds the write that is in
+ * the database while `perform` runs: `writeWithSrtAddress` stores the document
+ * and then reads the bindings again (and may undo and retry), so it can throw
+ * after the document is stored. The caller rolls `inFlight.current` back with
+ * the earlier writes when `perform` throws.
+ */
+async function perform(write: ImportWrite, log: FastifyBaseLogger, inFlight: { current?: Done }): Promise<Done> {
   const srt = write.srt;
   if (!srt) return { write, rev: await insert(write.kind, write.doc) };
 
@@ -816,7 +855,15 @@ async function perform(write: ImportWrite, log: FastifyBaseLogger): Promise<Done
         const doc = { ...base, [field]: withParam(resolved, srt.passphraseParam), ...(rev ? { _rev: rev } : {}) } as AnyDoc;
         rev = await insert(write.kind, doc);
         const value: Done = { write: { ...write, doc }, rev };
-        return { value, undo: async () => { rev = await undo(value); } };
+        inFlight.current = value;
+        return {
+          value,
+          undo: async () => {
+            rev = await undo(value);
+            // Undone: a create is deleted, a replace holds its earlier version again.
+            inFlight.current = undefined;
+          },
+        };
       },
     });
   let result = await attempt(srt.address);
@@ -842,10 +889,13 @@ async function perform(write: ImportWrite, log: FastifyBaseLogger): Promise<Done
 export async function executeConfigImport(writes: ImportWrite[], log: FastifyBaseLogger): Promise<ExecuteResult> {
   const done: Done[] = [];
   for (const write of writes) {
+    const inFlight: { current?: Done } = {};
     try {
-      done.push(await perform(write, log));
+      done.push(await perform(write, log, inFlight));
     } catch (err) {
       log.warn({ err, kind: write.kind, id: write.doc._id }, 'config import: write failed, rolling back');
+      // A write stored before the failure (an SRT write whose post-write check threw) is undone too.
+      if (inFlight.current) done.push(inFlight.current);
       const rollbackFailed: string[] = [];
       for (const d of [...done].reverse()) {
         try {
