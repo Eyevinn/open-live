@@ -40,6 +40,7 @@ import guestsRoutes from './routes/guests.js';
 import guestPageRoutes from './routes/guest-page.js';
 import returnsRoutes from './routes/returns.js';
 import usageRoutes from './routes/usage.js';
+import configExportRoutes from './routes/config-export.js';
 import controllerWs from './ws/controller.js';
 import gatewayHeartbeatWs from './ws/gateway-heartbeat.js';
 
@@ -578,6 +579,7 @@ export async function buildServer(opts: BuildServerOptions = {}) {
   await fastify.register(guestPageRoutes);
   await fastify.register(returnsRoutes);
   await fastify.register(usageRoutes);
+  await fastify.register(configExportRoutes);
   await fastify.register(controllerWs);
   await fastify.register(gatewayHeartbeatWs);
 

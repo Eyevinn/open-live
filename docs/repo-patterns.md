@@ -722,3 +722,22 @@ to it, including the reverse-PiP TAKE (PiP on PGM, the unmapped input on PVW), a
 `hasNoLivePad` check in `src/ws/controller.ts`, so a new take path must use it too. SET_PVW to it is
 still accepted and ACKed (tally PVW names it) but sends no preview select to Strom. SET_EFFECT sends
 nothing and returns an `FX:` error, and PiP backgrounds/zone sources drop it. Only a production with no `mixerInputMap` at all still uses the stored index.
+
+## CouchDB `find()` returns at most 25 documents unless you pass `limit`
+
+Mango `_find` has a default `limit` of 25. A list query written as
+`db.find({ selector: { type: 'source' } })` silently stops at 25 documents — no error, no
+paging hint. Several existing list routes (`GET /api/v1/sources`, `/outputs`, `/graphics`,
+`/gateways`, `/productions`) are written that way. Anything that must see every document passes
+an explicit `limit`: the config export (`src/routes/config-export.ts`, OL-78a) uses 10 000 per
+document type, `storage-connections.ts` uses 500/1000.
+
+## Config files: project, never spread, and strip the passphrase from the stored form
+
+The config export (`src/lib/config-file.ts`, OL-78a #637) builds every item as an explicit
+whitelist projection of the stored doc, so new runtime or secret fields on a doc never reach a
+file by default (the opposite of the `toApi()` spread hazard above). The SRT `passphrase=`
+parameter is removed from the *stored* address/URL without decrypting it, so the export works
+with no credential key and writes neither ciphertext nor plaintext. When adding a field to
+`SourceDoc`/`OutputDoc`/… that belongs in a saved setup, add it to the item schema and
+projection there and to `docs/openapi.yaml` (`Config*Item`).
