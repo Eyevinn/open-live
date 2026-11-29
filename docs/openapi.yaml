@@ -1190,9 +1190,11 @@ components:
               needsSecret:
                 type: array
                 description: >-
-                  `new` only. Secret fields to enter after the item is created,
-                  for items whose `secretSet` / `passphraseSet` / `whipKeySet`
-                  is true. E.g.
+                  Items to create, or matched items (`identical` / `conflict`)
+                  missing that secret. Secret fields to enter after apply, for
+                  items whose `secretSet` / `passphraseSet` / `whipKeySet` is
+                  true in the file and, for a matched item, false on this
+                  instance. E.g.
                   `passphrase`, `auth.header.value`, `secretKey`,
                   `rtmp.streamKey`, `apiKey`, `whipKey`.
                 items:
@@ -3245,10 +3247,14 @@ paths:
         removed (RTMP: platform + ingest URL); graphic by URL; storage connection by endpoint +
         access key + default bucket; intercom is always the single connection; gateway by name. An
         item with an empty identity value (a WHIP source's empty address, a WHEP or recording
-        output with no URL) matches by type + name. Settings are compared on the file item shape,
-        so `differingFields` uses its field names (`url`, `rtmp.ingestUrl`, `clip.timerange`,
-        `secretSet`, …); a reference (`gatewayRef`, `storageRef`, `clip.storageRef`) differs when
-        it resolves to another item on this instance.
+        output with no URL) matches by type + name. A `passphrase=` left in a file's SRT address
+        or URL is removed before matching and comparing, and counts as `passphraseSet`. Settings
+        are compared on the file item shape, so `differingFields` uses its field names (`url`,
+        `rtmp.ingestUrl`, `clip.timerange`, …); a reference (`gatewayRef`, `storageRef`,
+        `clip.storageRef`) differs when it resolves to another item on this instance. The secret
+        markers (`secretSet`, `passphraseSet`, `whipKeySet`) are not settings: they never make an
+        item a `conflict`, and a secret the file has but the matched item lacks is listed in
+        `needsSecret`.
       operationId: planConfigImport
       tags: [Config files]
       requestBody:

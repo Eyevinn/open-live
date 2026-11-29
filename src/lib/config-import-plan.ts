@@ -229,7 +229,16 @@ function diffFields(a: unknown, b: unknown, skip: ReadonlySet<string>, prefix = 
   return out;
 }
 
-const SKIP_ALWAYS = new Set(['ref', 'gatewayRef', 'gatewayInput', 'storageRef', 'clip.storageRef']);
+/**
+ * Left out of `differingFields` and of the `identical` decision: references
+ * (compared through the ref maps) and the secret markers. A secret is not a
+ * setting: the file never carries its value and apply does not take one, so
+ * a missing secret on a matched item is reported in `needsSecret` instead.
+ */
+const SKIP_ALWAYS = new Set([
+  'ref', 'gatewayRef', 'gatewayInput', 'storageRef', 'clip.storageRef',
+  'secretSet', 'passphraseSet', 'whipKeySet',
+]);
 
 const SRT_STREAM_TYPES = new Set(['srt', 'efp']);
 const SRT_OUTPUT_TYPES = new Set(['mpegtssrt', 'efpsrt']);
@@ -329,6 +338,30 @@ function needsSecret(kind: PlanItemKind, item: unknown): string[] {
       break;
   }
   return fields;
+}
+
+/**
+ * The file item as the server would store it: an SRT/EFP address or URL that
+ * still has a `passphrase=` parameter (a hand-edited or third-party file) has
+ * it removed, and `passphraseSet` records that it was there. Matching and the
+ * settings diff then never see the passphrase.
+ */
+function normaliseFileItem(kind: PlanItemKind, item: unknown): unknown {
+  if (kind === 'source') {
+    const s = item as SourceItem;
+    if (!SRT_STREAM_TYPES.has(s.streamType) || s.address === undefined) return item;
+    const stripped = stripSrtPassphrase(s.address);
+    if (stripped.address === s.address) return item;
+    return { ...s, address: stripped.address, passphraseSet: !!s.passphraseSet || stripped.passphraseSet };
+  }
+  if (kind === 'output' || kind === 'recording') {
+    const o = item as OutputItem;
+    if (!SRT_OUTPUT_TYPES.has(o.outputType) || o.url === undefined) return item;
+    const stripped = stripSrtPassphrase(o.url);
+    if (stripped.address === o.url) return item;
+    return { ...o, url: stripped.address, passphraseSet: !!o.passphraseSet || stripped.passphraseSet };
+  }
+  return item;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,7 +479,7 @@ export function planConfigImport(raw: unknown, data: PlanData): PlanResult {
       } else {
         const semantic = semanticError(kind, result.data);
         if (semantic) entry.line = { kind, ref, name, status: 'invalid', reason: semantic };
-        else entry.item = result.data;
+        else entry.item = normaliseFileItem(kind, result.data);
       }
       seenRefs.add(ref);
       parsed.push(entry);
@@ -559,11 +592,15 @@ export function planConfigImport(raw: unknown, data: PlanData): PlanResult {
       return undefined;
     }
     const fields = differing(p.kind, fileItem, match);
+    // Secrets the file says are set but the matched item does not hold.
+    const held = new Set(needsSecret(p.kind, match));
+    const missing = needsSecret(p.kind, p.item).filter((f) => !held.has(f));
+    const secrets = missing.length > 0 ? { needsSecret: missing } : {};
     if (byIdentity && fields.length === 0) {
-      p.line = { ...p.line, status: 'identical', existingId: match.ref };
+      p.line = { ...p.line, status: 'identical', existingId: match.ref, ...secrets };
     } else {
       // A different item with the same name always differs in at least its identity.
-      p.line = { ...p.line, status: 'conflict', existingId: match.ref, differingFields: fields.length > 0 ? fields : ['name'] };
+      p.line = { ...p.line, status: 'conflict', existingId: match.ref, differingFields: fields.length > 0 ? fields : ['name'], ...secrets };
     }
     return byIdentity;
   };

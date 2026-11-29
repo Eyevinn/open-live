@@ -203,6 +203,41 @@ describe('POST /api/v1/config/import/plan', () => {
     expectNoWrites();
   });
 
+  it('plans the AC5 file as all identical on an instance holding its items created without secrets (#636 AC2)', async () => {
+    const file = await exportIo();
+    // What apply leaves behind: the same items, with no secret entered yet.
+    const stripPass = (u: string) => u.replace(/([?&])passphrase=[^&]*&?/, '$1').replace(/[?&]$/, '');
+    for (const s of stores.source as Array<Record<string, unknown>>) {
+      if (typeof s['address'] === 'string') s['address'] = stripPass(s['address']);
+      delete s['authHeaderValueEnc'];
+    }
+    for (const c of stores['storage-connection'] as Array<Record<string, unknown>>) delete c['secretKeyEnc'];
+    for (const o of stores.output as Array<Record<string, unknown> & { rtmp?: Record<string, unknown> }>) {
+      if (typeof o['url'] === 'string') o['url'] = stripPass(o['url']);
+      if (o.rtmp) delete o.rtmp['streamKeyEnc'];
+    }
+    const ic = intercomDoc as Record<string, unknown>;
+    delete ic['tokenEnc'];
+    delete ic['whipKeyEnc'];
+
+    const res = await postPlan(file);
+    expect(res.statusCode).toBe(200);
+    const items = res.json().items as Line[];
+    for (const item of items) {
+      expect(item.status, item.ref).toBe('identical');
+      expect(item.differingFields, item.ref).toBeUndefined();
+    }
+    const secrets = Object.fromEntries(items.filter((i) => i.needsSecret).map((i) => [i.ref, i.needsSecret]));
+    expect(secrets).toMatchObject({
+      'src-srt': ['passphrase'],
+      'stconn-clips': ['secretKey'],
+      'intercom-connection': ['apiKey', 'whipKey'],
+      'output-rtmp': ['rtmp.streamKey'],
+      'output-srt': ['passphrase'],
+    });
+    expectNoWrites();
+  });
+
   it('reports the production with the same name and whether it is active', async () => {
     const exp = await app.inject({ method: 'GET', url: '/api/v1/productions/prod-show/config/export', headers: AUTH });
     expect(exp.statusCode).toBe(200);

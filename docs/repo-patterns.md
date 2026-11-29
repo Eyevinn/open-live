@@ -751,4 +751,9 @@ with no per-field mapping to maintain, and `differingFields` uses file field nam
 references (`gatewayRef`, `storageRef`, `clip.storageRef`) hold ids from the exporting instance
 and must be resolved (file storage ref → matched existing connection) before comparing; and zod
 silently strips unknown keys, so the plan's "unknown field" warnings come from walking the raw
-body alongside the schema (`unknownFields()`), not from the parse result.
+body alongside the schema (`unknownFields()`), not from the parse result. The secret markers
+(`secretSet`, `passphraseSet`, `whipKeySet`) are not settings: apply never takes a secret, so an
+item it created has them false, and diffing them would make a re-restored instance plan as
+`conflict` forever. They are skipped in the diff and a missing one goes to `needsSecret`. The file
+item is also normalised first (`passphrase=` stripped from SRT addresses/URLs), because the stored
+side's projection is already stripped.

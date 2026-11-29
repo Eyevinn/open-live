@@ -228,7 +228,9 @@ describe('planConfigImport — matching per item type', () => {
     const l = line(plan(file, data), 'output-srt');
     expect(l).toMatchObject({ status: 'conflict', existingId: 'output-other' });
     expect(l.differingFields).toContain('url');
-    expect(l.needsSecret).toBeUndefined();
+    expect(l.differingFields).not.toContain('passphraseSet');
+    // The matched output has no passphrase; the file's does.
+    expect(l.needsSecret).toEqual(['passphrase']);
   });
 
   it('recording: matched by name (no URL); a different storage connection is a conflict on storageRef', () => {
@@ -363,11 +365,57 @@ describe('planConfigImport — matching per item type', () => {
     expect(line(plan(file, data), 'stconn-clips')).toMatchObject({ status: 'new', needsSecret: ['secretKey'] });
   });
 
-  it('storage: a stored secret missing on the instance is a difference on secretSet', () => {
+  it('storage: a stored secret missing on the instance is identical and listed in needsSecret', () => {
     const data = seedData();
     const file = ioFile(data);
     data.storage.find((x) => x._id === 'stconn-clips')!.secretKeyEnc = '';
-    expect(line(plan(file, data), 'stconn-clips')).toMatchObject({ status: 'conflict', differingFields: ['secretSet'] });
+    const l = line(plan(file, data), 'stconn-clips');
+    expect(l).toMatchObject({ status: 'identical', existingId: 'stconn-clips', needsSecret: ['secretKey'] });
+    expect(l.differingFields).toBeUndefined();
+  });
+
+  it('secret markers never make a conflict; a matched conflict still lists the missing secret', () => {
+    const data = seedData();
+    const file = ioFile(data);
+    // The instance holds a secret the file says is not set: nothing to enter, still identical.
+    const fileStorage = file.storage!.find((x) => x.ref === 'stconn-clips')!;
+    fileStorage.secretSet = false;
+    expect(line(plan(file, data), 'stconn-clips')).toEqual({
+      kind: 'storage', ref: 'stconn-clips', name: fileStorage.name, status: 'identical', existingId: 'stconn-clips',
+    });
+    // A real setting differs and the secret is missing: conflict on the setting only, plus needsSecret.
+    const stored = data.storage.find((x) => x._id === 'stconn-clips')!;
+    fileStorage.secretSet = true;
+    stored.secretKeyEnc = '';
+    stored.region = 'eu-west-1';
+    expect(line(plan(file, data), 'stconn-clips')).toMatchObject({
+      status: 'conflict', differingFields: ['region'], needsSecret: ['secretKey'],
+    });
+    // Only the secrets the matched item lacks are listed.
+    data.intercom = { ...data.intercom!, whipKeyEnc: undefined };
+    expect(line(plan(file, data), 'intercom-connection')).toMatchObject({ status: 'identical', needsSecret: ['whipKey'] });
+    const srcSrt = data.sources.find((x) => x._id === 'src-srt')!;
+    srcSrt.address = 'srt://203.0.113.5:9000?latency=200&pbkeylen=16';
+    expect(line(plan(file, data), 'src-srt')).toMatchObject({ status: 'identical', needsSecret: ['passphrase'] });
+  });
+
+  it('a passphrase left in a file SRT address or URL is stripped before matching and diffing', () => {
+    const data = seedData();
+    const file = ioFile(data);
+    const src = file.sources!.find((x) => x.ref === 'src-srt')!;
+    src.address = 'srt://203.0.113.5:9000?latency=200&passphrase=fromfile&pbkeylen=16';
+    delete src.passphraseSet;
+    const out = file.outputs!.find((x) => x.ref === 'output-srt')!;
+    out.url = 'srt://:9500?mode=listener&passphrase=fromfile';
+    out.passphraseSet = false;
+    const p = plan(file, data);
+    expect(line(p, 'src-srt')).toEqual({ kind: 'source', ref: 'src-srt', name: src.name, status: 'identical', existingId: 'src-srt' });
+    expect(line(p, 'output-srt')).toEqual({ kind: 'output', ref: 'output-srt', name: out.name, status: 'identical', existingId: 'output-srt' });
+    expect(JSON.stringify(p)).not.toContain('fromfile');
+    // The stripped passphrase counts as passphraseSet: an item to create, or a matched one without it, needs it.
+    expect(line(plan(file, emptyData()), 'src-srt')).toMatchObject({ status: 'new', needsSecret: ['passphrase'] });
+    data.outputs.find((x) => x._id === 'output-srt')!.url = 'srt://:9500?mode=listener';
+    expect(line(plan(file, data), 'output-srt')).toMatchObject({ status: 'identical', needsSecret: ['passphrase'] });
   });
 
   it('intercom: always the single connection', () => {
