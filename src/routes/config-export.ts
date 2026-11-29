@@ -6,7 +6,7 @@
  *
  * Both sit behind the shared `API_KEY` gate like the rest of `/api/v1`. The
  * file is built by `src/lib/config-file.ts`, which never writes a secret or a
- * runtime field. The import plan is in `config-import.ts` (OL-78b); apply is OL-78c.
+ * runtime field. Import (plan and apply) is in `config-import.ts` (OL-78b/c).
  */
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';

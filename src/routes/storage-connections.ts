@@ -122,7 +122,7 @@ function defaultConnectionView(): Record<string, unknown> | null {
  * normalised `{ endpoint, useSsl }` or throws an Error whose message is safe to
  * surface in a 400 (SSRF rejection or bad bucket name).
  */
-function validateEndpoint(rawEndpoint: string, useSslHint: boolean | undefined): { endpoint: string; useSsl: boolean } {
+export function validateEndpoint(rawEndpoint: string, useSslHint: boolean | undefined): { endpoint: string; useSsl: boolean } {
   const { endpoint, useSsl } = normalizeS3Endpoint(rawEndpoint, useSslHint ?? true);
   // storageEndpointHost re-does the scheme strip on the raw value and throws on
   // a private/loopback/link-local host not in TRUSTED_STORAGE_HOSTS.

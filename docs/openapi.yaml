@@ -1271,6 +1271,7 @@ components:
       properties:
         created:
           type: array
+          description: Every item this apply created, including those also listed in `renamed`.
           items:
             $ref: '#/components/schemas/ConfigImportApplyEntry'
         reused:
@@ -1288,11 +1289,14 @@ components:
             $ref: '#/components/schemas/ConfigImportApplyEntry'
         skipped:
           type: array
+          description: Conflicts resolved `keepExisting`; the file's references point at the existing item.
           items:
             $ref: '#/components/schemas/ConfigImportApplyEntry'
         refMap:
           type: object
-          description: The id on this instance for every `ref` in the file.
+          description: >-
+            The id on this instance for every `ref` in the file, including the production, its
+            overlays and its macros.
           additionalProperties:
             type: string
         needsSecret:
@@ -3291,9 +3295,26 @@ paths:
     post:
       summary: Apply a config file import
       description: |
-        Contract for OL-78c (issue #639); not served until that ships. Re-runs the plan and refuses
-        (400) if any item is `invalid`. Secrets are not taken: items are created without them and
-        listed in `needsSecret`. All or nothing: a failed write rolls the apply back.
+        OL-78c (issue #639). Re-runs the plan on the server and refuses (400) if any item is
+        `invalid`, or if an item would be refused by its own create endpoint (SSRF and address
+        checks). Then, per item: `new` is created, `identical` is reused, a `conflict` follows its
+        resolution (`keepExisting` by default). Every reference in the file (production
+        assignments, a source's gateway, a clip source's or recording output's storage connection,
+        a macro's source and `overlayId`) is rewritten to the id on this instance (`refMap`).
+
+        Secrets are not taken: created items hold none and are listed in `needsSecret`; set them
+        through the item's existing endpoint. A restored gateway is issued a new token nobody has
+        seen: it is listed with `fields: [token]`; mint one with `POST /api/v1/gateways/{id}/rotate-token`.
+        A replaced item keeps a stored secret only when the file says it is set and the secret is
+        still sent to the same place (same storage endpoint and access key, same RTMP destination,
+        same HTML source / intercom manager origin); otherwise it is listed in `needsSecret`.
+
+        An SRT listener port or relay id that is taken on this instance, or (with reserved ports)
+        not one of this instance's, is replaced by one the server chooses, as `srt://:0` /
+        `srt+relay://auto` would be. A `keepBoth` copy always gets its own.
+
+        All or nothing: if a write fails, every item this apply created is deleted and every item it
+        replaced is written back, and an error is returned; nothing is reported as restored.
       operationId: applyConfigImport
       tags: [Config files]
       requestBody:
@@ -3310,13 +3331,36 @@ paths:
               schema:
                 $ref: '#/components/schemas/ConfigImportApplyResult'
         '400':
-          description: Invalid file, an `invalid` item, or a higher `schemaVersion`
+          description: >-
+            Invalid request or file, an `invalid` item, a higher `schemaVersion`, an item its create
+            endpoint would refuse, `keepBoth` for the intercom connection, or `production.mode: replace`
+            without `targetId`. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`production.targetId` names no production. Nothing changed.'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '409':
-          description: '`production.mode: replace` on a production that is activating or active; nothing changed'
+          description: >-
+            `production.mode: replace` on a production that is activating or active, an SRT port or
+            relay id clash, or an item changed while importing. Nothing changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: A write failed and the rollback could not restore every item; the error names them.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable, or a write failed and was rolled back. Nothing changed.
           content:
             application/json:
               schema:
