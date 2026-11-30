@@ -1,0 +1,318 @@
+# ADR-015: Open Live writes program and chosen inputs to TAMS with Strom's TAMS Output, with segment length as a per-production latency setting
+
+**Date**: 2026-11-30
+**Status**: Proposed
+
+> Phase 1 for Eyevinn/open-live#643 (OL-81). Full contract in `docs/specs/tams-capture.md`.
+> This ADR adopts the PM team's draft ADR in the issue body (proposal-reviewer APPROVE
+> 2026-11-30) and amends it where the code says otherwise. Every amendment is marked
+> **[A<n>]** and listed under "Amendments to the draft". The OSC auth approach (D7a) is the
+> architect's proposal that the PM (`svensson00`) asked for on 2026-11-30T19:42Z; the PM
+> confirms or adjusts it at spec review.
+>
+> Sources read for this ADR (2026-11-30): Eyevinn/strom `1654bec` (main, after #1315:
+> `backend/src/blocks/builtin/tams_output.rs`, `backend/src/tams/{auth,drain,segmenter,uploader,tai_mapping}.rs`,
+> `backend/src/osc/mod.rs`, `backend/src/api/osc.rs`, `types/src/events.rs`,
+> `backend/src/blocks/builtin/mediaplayer/replay/timeline.rs`, `docs/CHANGELOG.md`),
+> Eyevinn/tams-gateway README (`9699341`), the OSC catalog schema of `eyevinn-tams-gateway`,
+> Eyevinn/open-live `395629b` (`src/lib/flow-generator.ts`, `src/lib/default-flow.ts`,
+> `src/lib/input-recording.ts`, `src/lib/strom-token.ts`, `src/lib/intercom-connection.ts`,
+> `src/services/strom-capabilities.ts`, `src/services/strom-recorder-events.ts`, `src/config.ts`,
+> `src/db/types.ts`, ADR-009, ADR-011, ADR-013), and the state of Eyevinn/strom#937, #938, #965, #966.
+
+## Context
+
+Open Replay reads camera and program flows from a TAMS store and plays them in Strom timeline
+players (`tams+https://<gateway>/flows/<flow_id>`). It has no capture of its own by design ("Open
+Replay is a TAMS reader, not a recorder"). For Open Replay to work on an Open Live production,
+Open Live has to put its sources and its program output into TAMS while the production is live.
+
+What exists today:
+
+- **Open Live recordings** (ADR-011): program and up to `RECORDING_MAX_INPUTS` inputs are written
+  by `builtin.liverecorder` to fMP4 parts on the Strom host, cut every `RECORDING_SEGMENT_SECS`
+  (default 600 s), uploaded by open-live. Ten-minute parts are useless for near-live replay and
+  are not time-indexed. ISO inputs are tapped **before** `time_offset`
+  (`flow-generator.ts:1421-1426`).
+- **Strom `builtin.tams_output`** (strom main `1654bec`) writes pre-encoded video and audio to an
+  Eyevinn TAMS Gateway. It cuts segments itself on a TAI grid (own segmenter, appsinks with
+  `sync=false async=false`, `tams_output.rs:900-925`), uploads each as a media object, registers it
+  with its timerange and an `X-Idempotency-Key`, parks segments on disk when the gateway is down and
+  drains them with one server-wide drainer that never holds back the live edge
+  (`tams/drain.rs:1-56`). Exposed properties (`tams_output.rs:1878-2000`, `tams/auth.rs:107-150`):
+  `gateway_url`, `container` (`mpegts` default | `mp4`), `auth_mode` (`static` default | `osc`),
+  `api_token`, `osc_service_id`, `label`, `description`, `tags`, `num_video_tracks` (0/1),
+  `num_audio_tracks`, `audio_labels`, `audio_languages`, `segment_duration_ms` (default 2000,
+  min 200), `retention_s` (0 = keep all, else ≥ 30), `tams_key`, `tams_source_id`. Pads:
+  `video_in_0`, `audio_in_<k>`. Raw media is refused.
+- **TAMS ids are deterministic**: UUID v5 of `"<key>:<suffix>"` in a fixed namespace, where key is
+  `tams_key` or `<strom flow id>/<block id>` (`tams_output.rs:340-370`). Two **running** TAMS
+  Outputs whose ids collide on one gateway make the second flow **fail to build**
+  (`claim_tams_flows`, `tams_output.rs:410-450`).
+- **Strom emits** `TamsSegmentRegistered { flow_id, block_id, tams_flow_id, object_id, timerange }`
+  and `TamsError { flow_id, block_id, error }` on its event socket (`types/src/events.rs:339-358`),
+  which open-live already consumes for recorder events (`strom-recorder-events.ts`).
+- **Strom's OSC auth** (`osc/mod.rs`, `api/osc.rs`): in `auth_mode: osc` the block mints SATs from
+  the PAT registered under a **credential key equal to the Strom flow id**
+  (`PUT /api/osc/pat/{key}`, body `{ "pat": "..." }`, held in memory only), falling back to the
+  instance default PAT (`STROM_OSC_PAT` / `OSC_ACCESS_TOKEN`). A missing PAT does **not** fail the
+  build: the block warns and its segments park until a PAT arrives; `PUT` wakes the drainer
+  (`tams_output.rs:1168-1180`, `api/osc.rs:70`). A SAT is only sent to an HTTPS OSC host of the
+  service, or to a gateway in `STROM_TAMS_ALLOWED_GATEWAYS`; otherwise `auth_mode: osc` **fails
+  the build** (`tams/auth.rs:47-62`).
+- **On OSC the Strom is the platform-hosted shared Strom** (open-live `config.ts:550-570`), used by
+  many tenants. The per-flow credential key exists for exactly this tenant isolation.
+- **The OSC TAMS gateway** (`eyevinn-tams-gateway`) has no API-token option in its catalog
+  schema; it runs with `API_TOKEN` unset behind the OSC ingress gate, which accepts only a SAT
+  (tams-gateway README, "Which layer authenticates"). A static token therefore cannot be used
+  against an OSC-hosted gateway.
+- **Strom's replay reader** computes its live margin as edge step + 400 ms, clamped 800 to 3000 ms
+  (`timeline.rs:75-77`). Open Replay sends a fixed `REPLAY_LIVE_MARGIN_MS = 1500`.
+- **open-live already holds an OSC PAT** on OSC instances (`config.oscPat`, the platform-mapped
+  `OscAccessToken`, `config.ts:237-245`) and already exchanges it for other services' SATs
+  (`getOscServiceToken`, `strom-token.ts:65`; intercom `osc` mode, ADR-013).
+
+Release state: `segment_duration_ms`, sub-second segments, the TAI grid, `tams_key`, `retention_s`,
+audio labels, the server-wide drainer and idempotent registration are all under **[Unreleased]**
+in Strom's CHANGELOG. The latest release, v0.8.4 (2026-11-18), still has whole-second
+`segment_duration_secs`. This feature depends on the next Strom release reaching the OSC shared
+Strom.
+
+Strom issues named by the draft, checked against `1654bec` [A7]:
+
+| Issue | GitHub state | State in code at `1654bec` |
+| --- | --- | --- |
+| strom#937 (empty muxed track stalls the others) | open | Addressed by the new segmenter: a lagging track no longer holds a segment (`segmenter.rs:483`, "closing a segment without waiting for a lagging track"), and PIDs are fixed so a fragment that lacks a track does not move the others (`tams_output.rs:80-87`). Still open on GitHub; open-live also avoids it (D5: no audio track for an input without audio). |
+| strom#938 (late first data flips the flow to PAUSED) | open | Not reachable for TAMS Output: it no longer uses `splitmuxsink`; its appsinks neither sync nor preroll (`tams_output.rs:900-925`). Still applies to the Recorder. |
+| strom#965 (duplicate registration after a lost response) | open | Addressed: a retry reuses the allocated object and the same idempotency key (`uploader.rs:36, 483-520, 707-720`). |
+| strom#966 (segments stamped by arrival time) | open | Addressed for alignment within one pipeline: one TAI mapping per pipeline shared by every TAMS Output (`tai_mapping.rs:1-40`, cited at `tams_output.rs:1238`). Absolute wall-clock accuracy on a monotonic clock still drifts (tens of ppm). |
+
+None blocks this design; the acceptance tests (spec §11) exercise each.
+
+Constraints:
+
+- A TAMS problem must never take the program off air or back-pressure the mixer (ADR-011:
+  "a recording may drop, the program must not").
+- Strom refuses to start a flow that names a block it does not have; an unknown **property** is
+  silently ignored, so a v0.8.4 Strom would accept `tams_key` and `segment_duration_ms` and ignore
+  them. open-live's capability check is the only guard.
+- open-live creates a new Strom flow with new block ids on every activation; replay must keep the
+  earlier part of a production across re-activation.
+- TAMS Output accepts only encoded media.
+- Latency between Open Live and Open Replay must be tunable; segment length is the main lever.
+
+## Decision
+
+1. **The writer is Strom's `builtin.tams_output`, inside the production's own Strom flow.** No
+   second ingest service, no upload of finished files, no TAMS media client in open-live.
+   open-live generates the blocks and links, as it does for the Live Recorder. TAMS capture is a
+   separate output from file recording; both can run in one production, neither depends on the
+   other (capture does not need a `recording` output).
+
+2. **What is written.** One TAMS Output for program (`role=pgm`, on by default when capture is
+   enabled) and one per **source** the operator marks for capture (`role=iso`). Default container
+   `mpegts`: one muxed `format:multi` flow per source, which Open Replay lists as one stream and
+   Strom's replay reader plays. `mp4` is allowed per production.
+
+3. **Stable identity across activations.** `tams_key` = `<productionId>/pgm` for program and
+   `<productionId>/src/<sourceId>` for a source. A source assigned to two mixer inputs is captured
+   **once** [A6] (spec §4.3), so open-live never generates two blocks with the same key. Tags (ids
+   and numbers only, because Strom splits `tags` on `,` then on the first `=` with no escaping,
+   `tams_output.rs:207-225`): `openlive.production=<id>`, `openlive.role=pgm|iso`,
+   `openlive.source=<sourceId>` (iso only), `openlive.segment_ms=<n>`. Human-readable names go in
+   `label` (`<production name> – <source name>`, `<production name> – PGM`).
+
+4. **Where the taps are.** Inputs: **after** the input's `time_offset` blocks (`<offset>:out`,
+   `<audio offset>:out`), i.e. what the mixer sees, so a TAI instant shows the same moment on every
+   angle and on PGM. Program: the vision mixer's raw `pgm_out` and the audio mixer's `main_out`,
+   not `Enc PGM`.
+
+5. **Own encoders, GOP from the segment length, leaky queues.**
+   - Program gets a dedicated `builtin.videoenc` ("Enc TAMS PGM"); using `Enc PGM` would push a
+     keyframe per grid point into SRT, RTMP and file recording.
+   - Every captured input gets its **own** `builtin.videoenc`. It is **not** shared with the ISO
+     file recorder's encoder [A2]: ISO taps before the offset, TAMS after it, so they encode
+     different signals.
+   - `keyframe_interval` = `max(1, round(segmentMs × fps / 1000))` with fps from the production's
+     `pgm_framerate`; Strom's per-grid-point keyframe requests (always honoured since the
+     [Unreleased] videoenc change) are what guarantees the boundary.
+   - Audio via `builtin.audioenc` (`codec: aac`). Program writes the main mix only (`audio_labels:
+     PGM`); an input writes its own audio as one track. An input with no audio branch in the flow
+     gets `num_audio_tracks: 0` [A8], so no track is ever permanently empty (strom#937).
+   - Every TAMS branch starts with a leaky queue (`leaky: downstream`, 1 s), as ISO recording.
+
+6. **Latency configuration is per production, with instance defaults.**
+
+   | Setting | Strom property | Range | Default |
+   | --- | --- | --- | --- |
+   | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 1000 |
+   | Rolling buffer | `retention_s` | 0 (keep all) or 30 to 2 592 000 | `TAMS_RETENTION_S`, 0 [A9] |
+   | Container | `container` | `mpegts`, `mp4` | `mpegts` |
+   | Capture video bitrate | encoder `bitrate` (kbps) | 500 to 50 000 | `TAMS_VIDEO_BITRATE_KBPS`, 4000 |
+
+   `TAMS_MAX_INPUTS` (0 to 16, default 4) caps captured inputs like `RECORDING_MAX_INPUTS`.
+   Settings are read at activation; a change applies from the next activation. Studio shows the
+   expected replay delay next to the segment length (spec §8.3).
+
+7. **Where it is written: a `TamsConnection` resource (ADR-009 pattern).** CRUD under
+   `/api/v1/tams-connections` with a `/test` route. Fields: name, `gatewayUrl`, `authMode`
+   (`osc` | `static`), `oscServiceId` (default `eyevinn-tams-gateway`), and for `static` an optional
+   token stored `encv1:` in the **shared** credential-key family with its own override env var
+   `TAMS_CONNECTION_KEY` (ADR-009 D1), write-only (`tokenSet`). A private/loopback gateway host is
+   refused unless it matches `TRUSTED_TAMS_HOSTS` (the shared `TRUSTED_SRT_HOSTS` matcher,
+   ADR-009 D2). A production references one connection. Open Replay is configured with the same
+   gateway.
+
+   **7a. OSC auth: `auth_mode: osc` with open-live's own OSC PAT pushed per Strom flow; a static
+   token only for gateways outside OSC.** [A1] (architect proposal, PM confirms at spec review)
+   - Who registers the PAT: **open-live**, on every activation that captures, after
+     `flows.create` and before `flows.start`: `PUT /api/osc/pat/{stromFlowId}` with
+     `{ "pat": config.oscPat }`.
+   - Whose PAT: the **open-live instance's own** `OscAccessToken` (`config.oscPat`), i.e. the
+     tenant that owns the open-live instance. The TAMS gateway must be an instance in that same
+     tenant (the SAT is tenant-scoped). This is the same credential and the same rule that
+     intercom `osc` mode already uses (ADR-013), so no new secret is introduced.
+   - The block gets `auth_mode: osc`, `osc_service_id: <connection.oscServiceId>`, and no
+     `api_token`. The PAT never enters the flow JSON.
+   - Lifetime: the key stays registered while the flow runs and for `TAMS_PAT_RETAIN_S`
+     (default 86 400 s) after deactivate, so the server-wide drainer can still upload what was
+     parked (it looks the PAT up by the same flow id, `drain.rs:36-41`). A periodic sweep re-pushes
+     every key that should be registered but is missing from `GET /api/osc/pat` (Strom restarted:
+     PATs are memory-only) and deletes expired ones; production delete deletes its keys at once.
+   - `static`: the decrypted token goes in the block's `api_token`. Only for self-hosted gateways
+     that set `API_TOKEN`; refused for an OSC gateway host (its gate accepts only SATs).
+   - What it needs on OSC: nothing new to provision on the platform. It needs (1) the
+     `OscAccessToken` mapped into the open-live instance (already true for OSC-hosted open-live),
+     (2) an `eyevinn-tams-gateway` instance (plus its CouchDB and MinIO) in the **same tenant** as
+     the open-live instance, and (3) a shared Strom release after v0.8.4 (the per-key PAT API is
+     already released; the TAMS properties are not). The shared Strom already reaches the OSC token
+     service.
+
+8. **Capability detection, failing toward "on air without capture".** At activation open-live
+   reads Strom's block list (as ADR-011) and requires `builtin.tams_output` with **both**
+   `segment_duration_ms` and `tams_key` in `exposed_properties` [A3]; an unreadable block list
+   counts as missing. It resolves the connection (exists; `osc`: `config.oscPat` set and a SAT for
+   the gateway's service can be minted; `static`: token decrypts). If any check fails the
+   production activates **without** TAMS blocks and gets a `tams-capture-unavailable` activation
+   warning with a machine-readable `reason`. In addition [A4], if `flows.start` fails on a flow that
+   contains TAMS blocks, open-live deletes it and builds and starts it once more without them, with
+   the same warning (`reason: strom-refused`): this covers the `tams_key` claim conflict and any
+   TAMS-only build error. The program is never held back for TAMS.
+
+9. **Status from Strom events, not from the gateway** [A5]. open-live records which TAMS Outputs
+   the activation built (key, role, source, block id, segment length) and keeps per-block runtime
+   state from Strom's `TamsSegmentRegistered` (gives the TAMS flow id, last timerange and time) and
+   `TamsError` events on the shared Strom event socket. This is served at
+   `GET /api/v1/productions/:id/tams-capture` and summarised on the production resource; Studio
+   shows a capture indicator per captured source. open-live does not query the gateway for status
+   and does not reimplement Strom's id derivation.
+
+10. **Open Replay follow-up** [A10]: Open Replay should stop sending a fixed
+    `REPLAY_LIVE_MARGIN_MS` and send `live` without `margin_ms`, so Strom's margin (edge step +
+    400 ms, clamped 800 to 3000 ms) follows the segment length. The `openlive.segment_ms` tag stays
+    for consumers that need it. Filed by the orchestrator on Open Replay after this ADR is accepted.
+
+## Latency budget (estimates, measured in the final verification ticket)
+
+```
+segment length S            the segment must be complete before it is uploaded
++ upload + register         one PUT of S of media + one segment POST (≈ 100 to 300 ms)
++ reader poll               the replay reader polls at segment cadence: 0 to S
++ live margin M             Strom default: clamp(S + 400 ms, 800, 3000)
+```
+
+Expected delay behind live: **low = S + 100 + M, high = 2·S + 300 + M** (ms).
+
+| S | M | Rough replay delay |
+| --- | --- | --- |
+| 2000 ms (Strom default) | 2400 | 4.5 to 6.7 s |
+| 1000 ms (Open Live default) | 1400 | 2.5 to 3.7 s |
+| 500 ms | 900 | 1.5 to 2.2 s |
+| 200 ms (Strom minimum) | 800 | 1.1 to 1.5 s, margin floor dominates |
+
+Each segment is one object PUT and one index write per flow. Program + 4 inputs at 500 ms is
+10 segments/s, 36 000 objects and index rows per hour; that load on the gateway's CouchDB and S3
+is why the default is 1000 ms, not the minimum.
+
+## Consequences
+
+**Positive**
+
+- Open Replay works on an Open Live production with no capture of its own and no extra service.
+- Latency is a visible per-production operator choice with a known cost.
+- Re-activations continue the same TAMS flows, so replay keeps the production's history.
+- Gateway outages are absorbed by Strom (park on disk, drain without delaying live).
+- No new secret on OSC: the PAT open-live already holds is reused, scoped per flow on the shared
+  Strom; no token in the flow JSON in `osc` mode.
+
+**Negative**
+
+- One extra H.264 encode for program and one per captured input on the shared GPU, even when the
+  input is also ISO-recorded (A2). Capped by `TAMS_MAX_INPUTS`; GPU metering already counts flow
+  time, not encodes.
+- Depends on an unreleased Strom; nothing ships to users before the next Strom release is on the
+  OSC shared Strom.
+- Two parallel capture paths (files and TAMS) until a later decision makes TAMS the source of
+  recordings; out of scope.
+- The tenant PAT is handed to the platform-operated shared Strom (memory only, never returned,
+  per-flow key). That is a wider exposure than today, where open-live only exchanges it itself.
+- open-live owns a small PAT-key lifecycle (push, retain, re-push, delete).
+
+**Risks**
+
+- **Strom without the per-flow PAT** (restart lost it, sweep not yet run): segments park and drain
+  once the sweep re-pushes (≤ one sweep interval). If the shared Strom has a default PAT of another
+  tenant, SATs minted from it are refused by the customer's gateway gate (401/403) and segments park;
+  nothing is written to the wrong store. Detection: `TamsError` events → capture state `error`.
+- **`tams_key` collision** with a still-running older flow of the same production: Strom refuses
+  the whole flow. Mitigation: D8's retry without TAMS; detection: `reason: strom-refused` warning.
+- **Grid keyframes on browser (WHIP) guests**: their input is re-encoded, so the grid holds; a
+  frozen guest gives a gap in its flow. Detection: Open Replay shows a gap.
+- **Monotonic-clock drift** (strom#966 residual): angles stay aligned with each other; absolute TAI
+  drifts tens of ppm on a non-TAI/PTP pipeline clock. Mitigation: the production `clock` value.
+- **Tag injection**: only generated ids and integers go into `tags`; ids are validated to contain
+  no `,` or `=` before use.
+- **Gateway load at short segments**: documented sizing; default 1000 ms.
+
+## Alternatives considered
+
+- **Upload finished recording parts to TAMS from open-live.** Rejected: latency ≥ one part length
+  plus upload, and open-live would reimplement timeranges, idempotency and parking Strom has.
+- **Separate ingest workers (one Strom flow per input).** Rejected for the integrated case: double
+  ingest and a TAMS timeline that does not match the program's alignment. Stays the model for Open
+  Replay without Open Live.
+- **Feed TAMS from `Enc PGM`.** Rejected: grid keyframes leak into distribution outputs.
+- **Share the ISO recorder's encoder for a captured input** (the draft). Rejected [A2]: different
+  taps (pre- vs post-offset).
+- **Tap inputs before `time_offset`, like ISO files.** Rejected: Open Replay would have to re-learn
+  the operator's alignment.
+- **One global segment length per instance.** Rejected: latency needs differ per production.
+- **MP4 as default container.** Not chosen: two flows per source to group; kept as an option.
+- **OSC auth by a static token per TAMS connection.** Rejected for OSC: the OSC gateway has no
+  `API_TOKEN` option and its gate accepts only SATs. Kept for self-hosted gateways.
+- **open-live mints a SAT and passes it as `api_token`.** Rejected: SATs expire, `api_token` is
+  read at build and not live-updatable, and the drainer of a stopped flow would hold an expired
+  token.
+- **Rely on the shared Strom's default PAT (`STROM_OSC_PAT`).** Rejected: on a shared Strom that is
+  not the customer's tenant, and it gives no tenant isolation.
+- **Ask the customer to register a PAT with Strom themselves.** Rejected: a manual, per-activation
+  step (flow ids change every activation) that a machine can do.
+- **Read flow ids back from the gateway by tag** (the draft's D9). Rejected [A5]: needs a TAMS
+  read client and gateway auth in open-live for status only; Strom's events already carry the TAMS
+  flow id per block.
+
+## Amendments to the draft
+
+- **[A1]** OSC auth decided: open-live pushes its own `OscAccessToken` per Strom flow id; static
+  token only outside OSC (D7a).
+- **[A2]** Captured inputs never share the ISO recorder's encoder (draft D5 contradicted D4).
+- **[A3]** Capability = `segment_duration_ms` **and** `tams_key` present.
+- **[A4]** Correction: unresolved OSC auth does not fail the Strom build (it parks); what fails the
+  build is `auth_mode: osc` toward a non-OSC host, and a `tams_key` claim conflict. open-live
+  validates the host at connection create and retries start without TAMS blocks.
+- **[A5]** Status from Strom events, no gateway read-back.
+- **[A6]** "Same source on two mixer inputs" resolved: captured once (lowest stored pad).
+- **[A7]** Strom issue states recorded above.
+- **[A8]** No audio track for an input that has no audio branch.
+- **[A9]** Retention default 0 (keep all); see spec OQ4.
+- **[A10]** Open Replay: leave `margin_ms` unset rather than derive it from the tag.
