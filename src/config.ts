@@ -545,6 +545,21 @@ export const config = {
     .split(',')
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean),
+  // --- TAMS connections (OL-81, docs/specs/tams-capture.md §5.2/§9.1, ADR-015 D7) ---
+  /**
+   * SSRF allowlist for operator-supplied TAMS gateway URLs
+   * (`/api/v1/tams-connections`). Comma-separated private/loopback/link-local IP
+   * literals or CIDR ranges a gateway URL MAY point at, for a self-hosted gateway
+   * on a private LAN (e.g. "192.168.1.0/24"). A trusted host may also use `http:`.
+   * Empty by default: such URLs are refused. Matched by the shared
+   * `isTrustedHost` matcher (`src/lib/url-validation.ts`, ADR-009 D2).
+   * NEVER add 169.254.0.0/16 or 0.0.0.0/0. (`TAMS_CONNECTION_KEY` is read by
+   * `src/lib/tams-connection.ts` directly, like `STORAGE_CONNECTION_KEY`.)
+   */
+  trustedTamsHosts: (process.env['TRUSTED_TAMS_HOSTS'] ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
   // --- Shared-GPU usage metering (issue #500, docs/specs/shared-gpu-usage-metering.md, ADR-005) ---
   /**
    * Shared-GPU pool label (e.g. `se-sto01`) surfaced as the `gpu_pool` label /

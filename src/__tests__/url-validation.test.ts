@@ -6,6 +6,7 @@ import {
   isPrivateHost,
   effectivePort,
   assertSameStromOrigin,
+  tamsGatewayHost,
 } from '../lib/url-validation.js';
 
 describe('graphicUrl', () => {
@@ -345,5 +346,42 @@ describe('assertSameStromOrigin (WHEP/WHIP proxy SSRF guard — issue #55)', () 
     expect(() =>
       assertSameStromOrigin('https://strom.example.com/whep', 'https://strom.example.com:8443'),
     ).toThrow(/port does not match/);
+  });
+});
+
+describe('tamsGatewayHost (OL-81 TAMS connections, spec §5.2)', () => {
+  it('accepts a public https gateway and returns the lower-cased host', () => {
+    expect(tamsGatewayHost('https://TAMS.Example.com/api/')).toBe('tams.example.com');
+    expect(tamsGatewayHost('https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io')).toBe(
+      'acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io',
+    );
+  });
+
+  it('refuses http for an untrusted host, user info, other schemes and garbage', () => {
+    expect(() => tamsGatewayHost('http://tams.example.com')).toThrow(/https/);
+    expect(() => tamsGatewayHost('https://u:p@tams.example.com')).toThrow(/user info/);
+    expect(() => tamsGatewayHost('ftp://tams.example.com')).toThrow(/https/);
+    expect(() => tamsGatewayHost('tams.example.com')).toThrow(/valid absolute URL/);
+  });
+
+  it('refuses private, loopback, link-local, IPv4-mapped and internal names unless trusted', () => {
+    for (const url of [
+      'https://10.0.0.5',
+      'https://127.0.0.1:8000',
+      'https://169.254.169.254',
+      'https://[::1]',
+      'https://[::ffff:169.254.169.254]',
+      'https://localhost',
+      'https://metadata.google.internal',
+    ]) {
+      expect(() => tamsGatewayHost(url), url).toThrow(/TRUSTED_TAMS_HOSTS/);
+    }
+  });
+
+  it('allows a trusted private host, over http too; DNS names never match the allowlist', () => {
+    expect(tamsGatewayHost('http://192.168.1.50:8000', ['192.168.1.0/24'])).toBe('192.168.1.50');
+    expect(tamsGatewayHost('https://[fd00::5]', ['fd00::/8'])).toBe('fd00::5');
+    expect(() => tamsGatewayHost('http://localhost', ['127.0.0.1'])).toThrow(/TRUSTED_TAMS_HOSTS/);
+    expect(() => tamsGatewayHost('http://10.0.0.5', ['192.168.1.0/24'])).toThrow(/TRUSTED_TAMS_HOSTS/);
   });
 });

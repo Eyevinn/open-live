@@ -34,6 +34,7 @@ import recordingsRoutes from './routes/recordings.js';
 import authRoutes from './routes/auth.js';
 import gatewaysRoutes from './routes/gateways.js';
 import storageConnectionsRoutes from './routes/storage-connections.js';
+import tamsConnectionsRoutes from './routes/tams-connections.js';
 import intercomConnectionRoutes from './routes/intercom-connection.js';
 import clipsRoutes from './routes/clips.js';
 import guestsRoutes from './routes/guests.js';
@@ -265,6 +266,13 @@ export async function buildServer(opts: BuildServerOptions = {}) {
           '*.whipKey',
           '*.apiKey',
           '*.credential',
+          // TAMS connections (OL-81, issue #645): the stored ciphertext is
+          // `tokenEnc` (above); the write-only request field is `token` (the
+          // `token` paths) and the Strom block property carrying a static
+          // gateway token is `api_token`.
+          'api_token',
+          '*.api_token',
+          '*.properties.api_token',
           '*.srt_uri',
           '*.passphrase',
           '*.streamid',
@@ -575,6 +583,7 @@ export async function buildServer(opts: BuildServerOptions = {}) {
   await fastify.register(gatewaysRoutes);
   await fastify.register(storageConnectionsRoutes);
   await fastify.register(intercomConnectionRoutes);
+  await fastify.register(tamsConnectionsRoutes);
   await fastify.register(clipsRoutes);
   await fastify.register(guestsRoutes);
   await fastify.register(guestPageRoutes);

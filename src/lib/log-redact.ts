@@ -21,6 +21,12 @@
  * `credential` covers the resolved connection's Bearer source
  * (`ResolvedIntercomConnection.credential`).
  *
+ * TAMS connections (OL-81, issue #645) store `tokenEnc` and the TAMS Output
+ * block carries a static gateway token as `api_token`; both are matched by
+ * `token` already, and `api_?token` names the block property explicitly
+ * (`docs/specs/tams-capture.md` §4.5, §5.1) so a future narrowing of `token`
+ * cannot silently un-redact it.
+ *
  * `address` / `url` are redacted because an authenticated HTML source (Design D,
  * token-in-URL — `docs/specs/authenticated-html-sources.md`, ADR-003) carries a
  * signed/expiring access token inside the source `address`, which becomes the
@@ -30,7 +36,7 @@
  */
 
 const SENSITIVE_KEYS =
-  /srt_uri|passphrase|streamid|authorization|token|pat|secret|access_?key|auth_?key|whip_?key|api_?key|credential|address|url/i;
+  /srt_uri|passphrase|streamid|authorization|token|api_?token|pat|secret|access_?key|auth_?key|whip_?key|api_?key|credential|address|url/i;
 
 export function redactSensitive(obj: unknown): unknown {
   if (Array.isArray(obj)) {
