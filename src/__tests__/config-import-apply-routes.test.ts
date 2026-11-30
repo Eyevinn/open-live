@@ -20,6 +20,7 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
+  seedTams,
 } from './fixtures/config-export-seed.js';
 
 const TEST_KEY = 'test-secret-key';
@@ -27,7 +28,7 @@ process.env['API_KEY'] = TEST_KEY;
 
 type Doc = Record<string, unknown> & { _id: string; _rev?: string; type: string };
 
-const TYPES = ['source', 'gateway', 'storage-connection', 'graphic', 'output', 'production', 'intercom-connection'] as const;
+const TYPES = ['source', 'gateway', 'storage-connection', 'tams-connection', 'graphic', 'output', 'production', 'intercom-connection'] as const;
 type DocType = (typeof TYPES)[number];
 
 const stores = Object.fromEntries(TYPES.map((t) => [t, [] as Doc[]])) as Record<DocType, Doc[]>;
@@ -90,6 +91,7 @@ vi.mock('../db/index.js', () => ({
   getSourcesDb: () => scope('source'),
   getGatewaysDb: () => scope('gateway'),
   getStorageConnectionsDb: () => scope('storage-connection'),
+  getTamsConnectionsDb: () => scope('tams-connection'),
   getGraphicsDb: () => scope('graphic'),
   getOutputsDb: () => scope('output'),
   getIntercomConnectionDb: () => scope('intercom-connection'),
@@ -134,6 +136,7 @@ function seed(): void {
   stores.source = withRev(seedSources());
   stores.gateway = withRev(seedGateways());
   stores['storage-connection'] = withRev(seedStorage());
+  stores['tams-connection'] = withRev(seedTams());
   stores.graphic = withRev(seedGraphics());
   stores.output = withRev(seedOutputs());
   stores.production = withRev([seedProduction()]);
@@ -205,7 +208,8 @@ describe('POST /api/v1/config/import/apply', () => {
     expect(stores.output).toHaveLength(seedOutputs().length);
     expect(stores['intercom-connection']).toHaveLength(1);
     expect(r.reused).toEqual([]);
-    expect(r.created).toHaveLength(seedSources().length + 1 + 2 + 2 + seedOutputs().length + 1);
+    expect(stores['tams-connection']).toHaveLength(2);
+    expect(r.created).toHaveLength(seedSources().length + 1 + 2 + 2 + 2 + seedOutputs().length + 1);
 
     // Ids are not reused; references go through refMap.
     expect(r.refMap['src-srt']).toMatch(/^src-/);
@@ -229,7 +233,14 @@ describe('POST /api/v1/config/import/apply', () => {
       [ref('output-rtmp')]: ['rtmp.streamKey'],
       [ref('output-rtmp-enc')]: ['rtmp.streamKey'],
       [ref('gw-venue')]: ['token'],
+      [ref('tamsconn-static')]: ['token'],
     });
+    // TAMS connections (OL-81) are restored without their token, with the same target.
+    expect(byId('tams-connection', ref('tamsconn-static'))).toMatchObject({
+      type: 'tams-connection', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static', modeOverridden: true,
+    });
+    expect(byId('tams-connection', ref('tamsconn-static'))).not.toHaveProperty('tokenEnc');
+    expect(byId('tams-connection', ref('tamsconn-osc'))).toMatchObject({ authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway' });
 
     // Created without secrets: none of the seeded secret values or ciphertexts is stored.
     const dump = JSON.stringify(stores);
@@ -434,8 +445,13 @@ describe('POST /api/v1/config/import/apply', () => {
       { sourceId: m('src-srt'), mixerInput: 'video_in_0', record: 'transcode' },
       { sourceId: m('src-clip'), mixerInput: 'video_in_1', commentatorPreview: true },
       { sourceId: m('src-gw'), mixerInput: 'video_in_2', returnFeed: { synced: 'program-minus' } },
-      { sourceId: 'Whip', mixerInput: 'video_in_3' },
+      { sourceId: 'Whip', mixerInput: 'video_in_3', capture: true },
     ]);
+    // The file names TAMS connection "Venue TAMS", which this (empty) instance does not have:
+    // replay capture is imported switched off and without a connection (OL-81).
+    expect(prod['tamsCapture']).toEqual({ enabled: false, segmentMs: 500, container: 'mpegts' });
+    expect(prod['tamsCaptureRun']).toBeUndefined();
+    expect(prod['tamsCredentialKeys']).toBeUndefined();
     expect(prod['graphicAssignments']).toEqual([{ graphicId: m('gfx-score'), dskInput: 'dsk_in_0' }]);
     expect(prod['outputAssignments']).toEqual([{ outputId: m('output-srt') }, { outputId: m('output-rtmp') }, { outputId: m('output-rec') }]);
     expect(prod['pipConfigs']).toEqual(original.pipConfigs);

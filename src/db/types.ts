@@ -932,6 +932,13 @@ export interface ProductionSourceAssignment {
    * a change applies from the next activation.
    */
   record?: InputRecordMode;
+  /**
+   * Write this input to TAMS for Open Replay (OL-81, `docs/specs/tams-capture.md`
+   * §3.3, §5.1). Stored only when true, like `record`; absent = not captured.
+   * Read at activation, so a change applies from the next activation. Only
+   * honoured while the production's `tamsCapture.enabled` is true.
+   */
+  capture?: true;
 }
 
 /**
@@ -1025,7 +1032,76 @@ export type ActivationWarning =
       reason: AudioStreamNotAppliedReason;
       /** Human text (1-based stream numbers), also used for the WS ERROR toast. */
       message: string;
-    };
+    }
+  /**
+   * Replay capture (TAMS) was asked for but is not built for this broadcast
+   * (OL-81, `docs/specs/tams-capture.md` §4.4). The program is on air without it.
+   */
+  | { type: 'tams-capture-unavailable'; reason: TamsCaptureUnavailableReason; message: string }
+  /** Inputs flagged for capture that were left out (spec §4.3, §4.4). */
+  | { type: 'tams-capture-skipped'; reason: 'capped' | 'duplicate-source' | 'not-in-flow'; mixerInputs: string[]; message: string };
+
+/** Why replay capture is not built for a broadcast (`tams-capture-unavailable`, spec §4.4). */
+export type TamsCaptureUnavailableReason =
+  | 'strom-capability-missing'
+  | 'connection-missing'
+  | 'connection-invalid'
+  | 'credential-unavailable'
+  | 'strom-refused';
+
+// --------------- TAMS capture (OL-81) ---------------
+
+/** TAMS container of a capture (`builtin.tams_output` `container`). */
+export type TamsContainer = 'mpegts' | 'mp4';
+
+/**
+ * `ProductionDoc.tamsCapture` — the production's stored replay-capture settings
+ * (OL-81, `docs/specs/tams-capture.md` §3.2, §5.1). An absent optional field
+ * means the instance default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`,
+ * `TAMS_VIDEO_BITRATE_KBPS`; `program` true, `container` `mpegts`). Absent
+ * `tamsCapture` = capture off (additive, no migration, spec §5.3). Holds no
+ * secret: the connection is referenced by id.
+ */
+export interface TamsCaptureSettings {
+  enabled: boolean;
+  /** `TamsConnectionDoc._id`. Required while `enabled` (enforced by the PUT route). */
+  connectionId?: string;
+  program?: boolean;
+  /** 200 to 10 000. */
+  segmentMs?: number;
+  /** 0 (keep all) or 30 to 2 592 000. */
+  retentionS?: number;
+  container?: TamsContainer;
+  /** 500 to 50 000. */
+  videoBitrateKbps?: number;
+}
+
+/**
+ * `ProductionDoc.tamsCaptureRun` — what this activation built (spec §5.1). Set
+ * on activate, cleared on deactivate. `flows[].blockId` is internal and
+ * stripped from every production response (`toProductionView`).
+ */
+export interface TamsCaptureRun {
+  connectionId: string;
+  segmentMs: number;
+  credential: 'n/a' | 'pushed' | 'pending';
+  flows: Array<{
+    role: 'pgm' | 'iso';
+    sourceId: string | null;
+    mixerInput: string | null;
+    tamsKey: string;
+    label: string;
+    /** Internal, stripped from responses. */
+    blockId: string;
+  }>;
+}
+
+/** `ProductionDoc.tamsCredentialKeys` entry — a Strom PAT key this production owns (internal, stripped). */
+export interface TamsCredentialKey {
+  stromFlowId: string;
+  /** null while the flow runs. */
+  retireAt: string | null;
+}
 
 export interface ProductionDoc {
   _id: string;
@@ -1232,6 +1308,16 @@ export interface ProductionDoc {
    * Pruned to `GPU_USAGE_RETENTION_HOURS` on settle. See {@link activatedAt}.
    */
   gpuHours?: Record<string, number>;
+  /**
+   * Replay capture (TAMS) settings (OL-81, `docs/specs/tams-capture.md` §3.2,
+   * §5.1). Typed and validated, so not in the free-form `values` map. Absent =
+   * capture off. `TamsConnectionDoc` delete checks `tamsCapture.connectionId`.
+   */
+  tamsCapture?: TamsCaptureSettings;
+  /** What this activation built for replay capture (spec §5.1). INTERNAL parts stripped from responses. */
+  tamsCaptureRun?: TamsCaptureRun;
+  /** Strom PAT keys this production owns (spec §5.1, §6). INTERNAL: never returned. */
+  tamsCredentialKeys?: TamsCredentialKey[];
   createdAt: string;
   updatedAt: string;
 }

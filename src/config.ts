@@ -4,6 +4,7 @@
 // runtime, by which point every module in the cycle is fully initialised.
 import { isGuestSigningKeyAvailable } from './lib/guest-signing-key.js';
 import { resolveGpuMetering } from './lib/gpu-metering-defaults.js';
+import { FatalStartupError } from './lib/fatal-startup-error.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -66,12 +67,32 @@ function parseRecordingBlockEnv(name: string): RecordingBlockSetting {
 }
 
 /** Parses an optional integer env var that must lie in `[min, max]`; anything else fails startup. */
+/**
+ * An optional integer env var in `[min, max]`; unset or empty = `defaultValue`.
+ * Anything else is a bad setting retrying cannot fix: `FatalStartupError`
+ * (repo-patterns "A bad-setting error ... must be a `FatalStartupError`").
+ */
 function parseIntRangeEnv(name: string, defaultValue: number, min: number, max: number): number {
   const raw = process.env[name];
   if (raw === undefined || raw.trim() === '') return defaultValue;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < min || value > max) {
-    throw new Error(`Environment variable ${name} must be an integer from ${min} to ${max}, got "${raw}"`);
+    throw new FatalStartupError(`Environment variable ${name} must be an integer from ${min} to ${max}, got "${raw}"`);
+  }
+  return value;
+}
+
+/**
+ * `TAMS_RETENTION_S` (OL-81, spec tams-capture.md §9.1): 0 (keep everything) or
+ * an integer from 30 to 2 592 000 (30 days); unset or empty = 0. Anything else
+ * is a `FatalStartupError`.
+ */
+function parseTamsRetentionEnv(name: string): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return 0;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || !(value === 0 || (value >= 30 && value <= 2_592_000))) {
+    throw new FatalStartupError(`Environment variable ${name} must be 0 or an integer from 30 to 2592000, got "${raw}"`);
   }
   return value;
 }
@@ -560,6 +581,21 @@ export const config = {
     .split(',')
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean),
+  // --- TAMS capture defaults (OL-81, docs/specs/tams-capture.md §9.1) ---
+  // An out-of-range value is a FatalStartupError. Per-production settings
+  // (`ProductionDoc.tamsCapture`) override the first three.
+  /** Default TAMS segment length in ms (the replay latency lever). 200-10 000, default 1000. */
+  tamsSegmentMs: parseIntRangeEnv('TAMS_SEGMENT_MS', 1000, 200, 10_000),
+  /** Default rolling buffer in s. 0 = keep everything (default), else 30-2 592 000. */
+  tamsRetentionS: parseTamsRetentionEnv('TAMS_RETENTION_S'),
+  /** Default H.264 bitrate (kbit/s) of each capture encode. 500-50 000, default 4000. */
+  tamsVideoBitrateKbps: parseIntRangeEnv('TAMS_VIDEO_BITRATE_KBPS', 4000, 500, 50_000),
+  /** Most inputs captured per production. 0-16, default 4; 0 = program only. */
+  tamsMaxInputs: parseIntRangeEnv('TAMS_MAX_INPUTS', 4, 0, 16),
+  /** How long (s) a deactivated flow's PAT stays on Strom for draining. 0-604 800, default 86 400. */
+  tamsPatRetainS: parseIntRangeEnv('TAMS_PAT_RETAIN_S', 86_400, 0, 604_800),
+  /** PAT key sweep interval in s. 30-3600, default 300. */
+  tamsPatSweepS: parseIntRangeEnv('TAMS_PAT_SWEEP_S', 300, 30, 3600),
   // --- Shared-GPU usage metering (issue #500, docs/specs/shared-gpu-usage-metering.md, ADR-005) ---
   /**
    * Shared-GPU pool label (e.g. `se-sto01`) surfaced as the `gpu_pool` label /

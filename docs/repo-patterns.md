@@ -793,3 +793,18 @@ the intercom connection's `keepSecret`): moving `gatewayUrl` to another host wit
 `token` drops it (`tokenSet: false`), so `/test` can never send an old token to a new host. The
 `DELETE` reference check queries `ProductionDoc.tamsCapture.connectionId` (written from ticket 2
 on) with an explicit `limit`; keep that field name if ticket 2 stores the settings elsewhere.
+
+## TAMS capture settings: typed field, derived state, and `parseIntRangeEnv` is fatal
+
+`ProductionDoc.tamsCapture` (OL-81 ticket 2, #646) is a typed field written only by
+`PUT/DELETE /api/v1/productions/:id/tams-capture` (`src/routes/tams-capture.ts`), never the
+free-form `values` map; the stored object is rebuilt field by field (`mergeTamsCaptureSettings`),
+so `enabled: true` always has a `connectionId`. `tamsCaptureState` on the production view is
+derived on read (`tamsCaptureStatus` in `src/lib/tams-capture.ts`) — do not store it.
+`toProductionView` strips `tamsCredentialKeys` and every `tamsCaptureRun.flows[].blockId`; a new
+internal TAMS field must be stripped there too. The per-source `capture` flag follows `record`'s
+replace semantics: `POST /productions/:id/sources` without `capture` clears it. In config files the
+production's connection is referenced by **name** (`tamsCapture.connectionName`), resolved
+case-insensitively on import; no match imports capture with `enabled: false`. `parseIntRangeEnv`
+(`src/config.ts`) now throws `FatalStartupError` for an out-of-range value (spec §9.1), so every
+setting parsed with it fails startup without a retry loop.

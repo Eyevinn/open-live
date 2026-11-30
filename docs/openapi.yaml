@@ -815,7 +815,7 @@ components:
 
     ConfigSection:
       type: string
-      enum: [sources, gateways, storage, intercom, graphics, outputs, recordings]
+      enum: [sources, gateways, storage, intercom, tams, graphics, outputs, recordings]
 
     ConfigClipItem:
       type: object
@@ -953,6 +953,64 @@ components:
           type: boolean
           description: Whether a manager WHIP/WHEP key is stored.
 
+    ConfigTamsItem:
+      type: object
+      description: >-
+        A TAMS gateway connection (OL-81). The static token is never written
+        (see `secretSet`); an imported connection is created without it and
+        listed in `needsSecret` (`token`). Matched on import by gateway URL;
+        another connection with the same name (case-insensitive) is a conflict.
+      required: [ref, name, gatewayUrl, authMode, modeOverridden, secretSet]
+      properties:
+        ref:
+          type: string
+        name:
+          type: string
+        gatewayUrl:
+          type: string
+        authMode:
+          type: string
+          enum: [osc, static]
+        modeOverridden:
+          type: boolean
+        oscServiceId:
+          type: string
+          description: '`osc` only.'
+        secretSet:
+          type: boolean
+          description: Whether a static token is stored.
+
+    ConfigTamsCaptureItem:
+      type: object
+      description: >-
+        A production's replay-capture settings (OL-81). The TAMS connection is
+        referenced by name and resolved, case-insensitively, to a connection of
+        the importing instance; when none has that name the plan warns and the
+        settings are imported with `enabled: false` and no connection. Absent
+        fields mean the instance default.
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        connectionName:
+          type: string
+        program:
+          type: boolean
+        segmentMs:
+          type: integer
+          minimum: 200
+          maximum: 10000
+        retentionS:
+          type: integer
+          description: 0 (keep everything) or 30 to 2592000.
+        container:
+          type: string
+          enum: [mpegts, mp4]
+        videoBitrateKbps:
+          type: integer
+          minimum: 500
+          maximum: 50000
+
     ConfigGraphicItem:
       type: object
       required: [ref, name, url]
@@ -1046,6 +1104,11 @@ components:
                   record:
                     type: string
                     enum: ['off', transcode]
+                  capture:
+                    type: boolean
+                    description: Replay capture to TAMS (OL-81). Written only when true.
+        tamsCapture:
+          $ref: '#/components/schemas/ConfigTamsCaptureItem'
         graphicAssignments:
           type: array
           items:
@@ -1173,6 +1236,10 @@ components:
               maxItems: 1
               items:
                 $ref: '#/components/schemas/ConfigIntercomItem'
+            tams:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConfigTamsItem'
             graphics:
               type: array
               items:
@@ -1554,6 +1621,14 @@ components:
             Strom with Live Recorder (`builtin.liverecorder`); otherwise the
             activation raises `input-recording-no-output` or
             `input-recording-unavailable`.
+        capture:
+          type: boolean
+          enum: [true]
+          description: >-
+            Present (true) when this input is written to TAMS for Open Replay
+            (OL-81, `docs/specs/tams-capture.md` §3.3). Stored only when true;
+            honoured only while the production's `tamsCapture.enabled` is true.
+            Read at activation. Set alone with `PUT .../sources/{mixerInput}/capture`.
 
     InputRecordingState:
       type: object
@@ -1761,6 +1836,8 @@ components:
         - $ref: '#/components/schemas/InputRecordingInputsWarning'
         - $ref: '#/components/schemas/InputRecordingUnsupportedSourceWarning'
         - $ref: '#/components/schemas/SourceMissingWarning'
+        - $ref: '#/components/schemas/TamsCaptureUnavailableWarning'
+        - $ref: '#/components/schemas/TamsCaptureSkippedWarning'
       discriminator:
         propertyName: type
         mapping:
@@ -1771,6 +1848,40 @@ components:
           input-recording-capped: '#/components/schemas/InputRecordingInputsWarning'
           input-recording-unsupported-source: '#/components/schemas/InputRecordingUnsupportedSourceWarning'
           source-missing: '#/components/schemas/SourceMissingWarning'
+          tams-capture-unavailable: '#/components/schemas/TamsCaptureUnavailableWarning'
+          tams-capture-skipped: '#/components/schemas/TamsCaptureSkippedWarning'
+
+    TamsCaptureUnavailableWarning:
+      type: object
+      description: Replay capture (TAMS) was asked for but is not built for this broadcast (OL-81, spec §4.4).
+      required: [type, reason, message]
+      properties:
+        type:
+          type: string
+          enum: [tams-capture-unavailable]
+        reason:
+          type: string
+          enum: [strom-capability-missing, connection-missing, connection-invalid, credential-unavailable, strom-refused]
+        message:
+          type: string
+
+    TamsCaptureSkippedWarning:
+      type: object
+      description: Inputs flagged for capture that this activation leaves out (OL-81, spec §4.3).
+      required: [type, reason, mixerInputs, message]
+      properties:
+        type:
+          type: string
+          enum: [tams-capture-skipped]
+        reason:
+          type: string
+          enum: [capped, duplicate-source, not-in-flow]
+        mixerInputs:
+          type: array
+          items:
+            type: string
+        message:
+          type: string
 
     InputRecordingInputsWarning:
       type: object
@@ -2002,12 +2113,240 @@ components:
             Cleared when a new activation starts or activation fails.
           items:
             $ref: '#/components/schemas/ActivationWarning'
+        tamsCapture:
+          $ref: '#/components/schemas/TamsCaptureSettings'
+        tamsCaptureState:
+          $ref: '#/components/schemas/TamsCaptureState'
+        tamsCaptureRun:
+          type: object
+          description: >-
+            What the running activation built for replay capture (OL-81). Set on
+            activate, cleared on deactivate. Internal block ids are not returned.
+          properties:
+            connectionId:
+              type: string
+            segmentMs:
+              type: integer
+            credential:
+              type: string
+              enum: [n/a, pushed, pending]
+            flows:
+              type: array
+              items:
+                type: object
+                properties:
+                  role:
+                    type: string
+                    enum: [pgm, iso]
+                  sourceId:
+                    type: string
+                    nullable: true
+                  mixerInput:
+                    type: string
+                    nullable: true
+                  tamsKey:
+                    type: string
+                  label:
+                    type: string
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+
+    TamsCaptureState:
+      type: string
+      enum: ['off', unavailable, capturing, degraded]
+      description: >-
+        Replay capture state (OL-81, spec §3.2): `off` (not active, or capture
+        not asked for), `unavailable` (active, capture asked for, not built),
+        `capturing` (every flow writing), `degraded` (at least one flow not
+        writing; a flow is `starting` until its first segment).
+
+    TamsCaptureSettings:
+      type: object
+      description: >-
+        A production's stored replay-capture settings (OL-81,
+        `docs/specs/tams-capture.md` §3.2). Absent fields mean the instance
+        default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`,
+        `TAMS_VIDEO_BITRATE_KBPS`; `program` true, `container` mpegts).
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        connectionId:
+          type: string
+        program:
+          type: boolean
+        segmentMs:
+          type: integer
+          minimum: 200
+          maximum: 10000
+        retentionS:
+          type: integer
+          description: 0 (keep everything) or 30 to 2592000.
+        container:
+          type: string
+          enum: [mpegts, mp4]
+        videoBitrateKbps:
+          type: integer
+          minimum: 500
+          maximum: 50000
+
+    TamsCaptureSettingsInput:
+      type: object
+      description: >-
+        All fields but `enabled` are optional: omitted keeps the stored value,
+        `null` returns it to the instance default. `connectionId` is required
+        (given or stored) while `enabled` is true.
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        connectionId:
+          type: string
+          nullable: true
+        program:
+          type: boolean
+          nullable: true
+        segmentMs:
+          type: integer
+          minimum: 200
+          maximum: 10000
+          nullable: true
+        retentionS:
+          type: integer
+          nullable: true
+          description: 0 (keep everything) or 30 to 2592000.
+        container:
+          type: string
+          enum: [mpegts, mp4]
+          nullable: true
+        videoBitrateKbps:
+          type: integer
+          minimum: 500
+          maximum: 50000
+          nullable: true
+
+    TamsCaptureView:
+      type: object
+      required: [settings, defaults, expectedDelayMs, capability, status]
+      properties:
+        settings:
+          type: object
+          description: The stored settings with every absent field filled from the instance defaults.
+          required: [enabled, connectionId, program, segmentMs, retentionS, container, videoBitrateKbps]
+          properties:
+            enabled:
+              type: boolean
+            connectionId:
+              type: string
+              nullable: true
+            program:
+              type: boolean
+            segmentMs:
+              type: integer
+            retentionS:
+              type: integer
+            container:
+              type: string
+              enum: [mpegts, mp4]
+            videoBitrateKbps:
+              type: integer
+        defaults:
+          type: object
+          description: The instance defaults (TAMS_* env vars).
+          properties:
+            segmentMs:
+              type: integer
+            retentionS:
+              type: integer
+            videoBitrateKbps:
+              type: integer
+            maxInputs:
+              type: integer
+        expectedDelayMs:
+          type: object
+          description: >-
+            Expected replay delay behind live (ADR-015 budget): `low = S + 100 + M`,
+            `high = 2·S + 300 + M`, `M = clamp(S + 400, 800, 3000)`.
+          properties:
+            low:
+              type: integer
+            high:
+              type: integer
+        capability:
+          type: object
+          description: >-
+            Whether the shared Strom's `builtin.tams_output` has
+            `segment_duration_ms` and `tams_key` (cached block list), for a hint
+            before activation.
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [ok, missing, unknown]
+            reason:
+              type: string
+        status:
+          type: object
+          required: [state, reason, segmentMs, connectionId, flows]
+          properties:
+            state:
+              $ref: '#/components/schemas/TamsCaptureState'
+            reason:
+              type: string
+              nullable: true
+              description: '`unavailable`: the `tams-capture-unavailable` warning reason, when one was recorded.'
+            segmentMs:
+              type: integer
+              nullable: true
+            connectionId:
+              type: string
+              nullable: true
+            flows:
+              type: array
+              description: Per-flow capture state from Strom events (filled from OL-81 ticket 4; empty until then).
+              items:
+                type: object
+
+    SourceCaptureInput:
+      type: object
+      required: [capture]
+      properties:
+        capture:
+          type: boolean
+
+    SourceCaptureResult:
+      type: object
+      required: [mixerInput, sourceId, capture, appliesFrom, currentlyCapturing, captureEnabled, capturedVia, _rev]
+      properties:
+        mixerInput:
+          type: string
+        sourceId:
+          type: string
+        capture:
+          type: boolean
+        appliesFrom:
+          type: string
+          enum: [next-activation]
+        currentlyCapturing:
+          type: boolean
+          description: Whether the running activation captures this input.
+        captureEnabled:
+          type: boolean
+          description: The production's `tamsCapture.enabled`.
+        capturedVia:
+          type: string
+          nullable: true
+          description: >-
+            The mixer input that captures this source after de-duplication (the
+            lowest flagged stored pad of the same source); differs from
+            `mixerInput` when a lower pad of the same source is also flagged.
+            null when no input of the source is flagged.
+        _rev:
+          type: string
 
     ProductionInput:
       type: object
@@ -3681,8 +4020,9 @@ paths:
         source (before its time offsets) at activation; it is accepted on SRT,
         EFP and clip sources only and rejected with 400 on any other source.
         Replaces any assignment on the same `mixerInput`: a request without
-        `returnFeed`, `record` or `commentatorPreview` turns those off for the
-        input. To toggle recording alone, use `PUT .../sources/{mixerInput}/record`.
+        `returnFeed`, `record`, `capture` or `commentatorPreview` turns those off
+        for the input. To toggle recording alone, use `PUT .../sources/{mixerInput}/record`;
+        replay capture alone, `PUT .../sources/{mixerInput}/capture`.
       operationId: assignSource
       tags: [Productions]
       requestBody:
@@ -3829,6 +4169,171 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InputRecordingError'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/productions/{id}/sources/{mixerInput}/capture:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: mixerInput
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^video_in_\d{1,2}$'
+    put:
+      summary: Write one input to TAMS for replay, or stop
+      description: >-
+        Sets or clears `capture` on one assignment without touching the rest of
+        it (OL-81, `docs/specs/tams-capture.md` §3.3). Read at activation, and
+        honoured only while the production's `tamsCapture.enabled` is true. A
+        source on two inputs is captured once, through its lowest flagged
+        stored pad (`capturedVia`).
+      operationId: setSourceCapture
+      tags: [Productions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceCaptureInput'
+      responses:
+        '200':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceCaptureResult'
+        '400':
+          description: Invalid body or mixerInput
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Production not found, or no assignment on `mixerInput` (`Source assignment not found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/productions/{id}/tams-capture:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Replay capture (TAMS) settings and status
+      description: >-
+        The production's replay-capture settings with the instance defaults
+        filled in, the defaults themselves, the expected replay delay, whether
+        the shared Strom can capture, and the capture status (OL-81,
+        `docs/specs/tams-capture.md` §3.2).
+      operationId: getTamsCapture
+      tags: [Productions]
+      responses:
+        '200':
+          description: Settings and status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TamsCaptureView'
+        '404':
+          description: Production not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    put:
+      summary: Store replay capture (TAMS) settings
+      description: >-
+        Omitted fields keep the stored value; `null` returns a field to the
+        instance default. Read at activation: `appliesFrom` is `now` when the
+        production is not live, else `next-activation`.
+      operationId: putTamsCapture
+      tags: [Productions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TamsCaptureSettingsInput'
+      responses:
+        '200':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TamsCaptureView'
+                  - type: object
+                    required: [appliesFrom]
+                    properties:
+                      appliesFrom:
+                        type: string
+                        enum: [now, next-activation]
+        '400':
+          description: >-
+            Validation error, `TAMS connection not found` for an unknown
+            `connectionId`, or `enabled: true` without a connection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Production not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: The production kept changing concurrently (CouchDB conflict after the retry budget).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      summary: Remove replay capture (TAMS) settings
+      description: Removes the stored settings, which turns capture off from the next activation.
+      operationId: deleteTamsCapture
+      tags: [Productions]
+      responses:
+        '204':
+          description: Removed (or nothing was stored)
+        '404':
+          description: Production not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '503':
           description: Database unavailable
           content:
