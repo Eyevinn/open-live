@@ -118,14 +118,38 @@ Constraints:
    `<productionId>/src/<sourceId>` for a source. A source assigned to two mixer inputs is captured
    **once** [A6] (spec §4.3), so open-live never generates two blocks with the same key. Tags (ids
    and numbers only, because Strom splits `tags` on `,` then on the first `=` with no escaping,
-   `tams_output.rs:207-225`): `openlive.production=<id>`, `openlive.role=pgm|iso`,
-   `openlive.source=<sourceId>` (iso only), `openlive.segment_ms=<n>`. Human-readable names go in
+   `tams_output.rs:207-225`): `openlive-production=<id>`, `openlive-role=pgm|iso`,
+   `openlive-source=<sourceId>` (iso only), `openlive-input=<n>` (iso only: the stored pad index, an
+   integer) [A12], `openlive-segment_ms=<n>`. Tag names have no dot [A14]. A consumer selects the
+   sources of a production with `openlive-production=<id>` **and** `openlive-role=iso`: the program
+   flow carries the first tag too, so that tag alone also returns the program [A12]. Human-readable
+   names go in
    `label` (`<production name> – <source name>`, `<production name> – PGM`).
 
 4. **Where the taps are.** Inputs: **after** the input's `time_offset` blocks (`<offset>:out`,
    `<audio offset>:out`), i.e. what the mixer sees, so a TAI instant shows the same moment on every
    angle and on PGM. Program: the vision mixer's raw `pgm_out` and the audio mixer's `main_out`,
    not `Enc PGM`.
+
+   **One picture size for every captured video flow [A11].** Program is the mixer's output, so it is
+   already `pgm_resolution`. An input is tapped after its offset, so it keeps the source's own size;
+   each captured input therefore goes through a `builtin.videoformat` (`resolution:
+   <pgm_resolution>`) between its leaky queue and its encoder. Why: a replay reader needs every
+   camera of a group to be the same size. Open Replay refuses to start a replay whose cameras differ
+   in width or height, and Strom's replay reader never shows a camera whose decoded width, height,
+   pixel format or interlace mode differs from the first (`replay/player.rs:1179-1199`, Strom
+   `4a6690f1`; frame rate is not compared). Without this step a production with sources of different
+   sizes records fine and does not replay. Evidence: a prototype of this capture (`Eyevinn/open-live`,
+   branch `feat/tams-input-tap` @ `8cde8cd`) put `builtin.videoformat` before the TAMS encoder, and
+   all recordings came out at one size.
+
+   A11 sets `resolution` only, never `framerate`: Strom's `builtin.videoformat` has its `videorate`
+   removed (`backend/src/blocks/builtin/videoformat.rs` lines 5, 19 and 135-139, Strom `1654bec2`),
+   so a `framerate` there is only a caps constraint and can fail negotiation on a source with another
+   rate; the reader does not need it. A11 makes the **size** uniform. Pixel format is uniform in
+   practice because every input goes through the same `builtin.videoenc`; interlace mode is not
+   handled, so an interlaced source among progressive ones is still refused by the reader (known gap;
+   #649 can check it).
 
 5. **Own encoders, GOP from the segment length, leaky queues.**
    - Program gets a dedicated `builtin.videoenc` ("Enc TAMS PGM"); using `Enc PGM` would push a
@@ -146,7 +170,7 @@ Constraints:
    | Setting | Strom property | Range | Default |
    | --- | --- | --- | --- |
    | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 1000 |
-   | Rolling buffer | `retention_s` | 0 (keep all) or 30 to 2 592 000 | `TAMS_RETENTION_S`, 0 [A9] |
+   | Rolling buffer | `retention_s` | 0 (keep all) or 30 to 2 592 000 | `TAMS_RETENTION_S`, 0 [A9]; dev and staging set a bound [A13] |
    | Container | `container` | `mpegts`, `mp4` | `mpegts` |
    | Capture video bitrate | encoder `bitrate` (kbps) | 500 to 50 000 | `TAMS_VIDEO_BITRATE_KBPS`, 4000 |
 
@@ -209,7 +233,7 @@ Constraints:
 
 10. **Open Replay follow-up** [A10]: Open Replay should stop sending a fixed
     `REPLAY_LIVE_MARGIN_MS` and send `live` without `margin_ms`, so Strom's margin (edge step +
-    400 ms, clamped 800 to 3000 ms) follows the segment length. The `openlive.segment_ms` tag stays
+    400 ms, clamped 800 to 3000 ms) follows the segment length. The `openlive-segment_ms` tag stays
     for consumers that need it. Filed by the orchestrator on Open Replay after this ADR is accepted.
 
 ## Latency budget (estimates, measured in the final verification ticket)
@@ -316,3 +340,20 @@ is why the default is 1000 ms, not the minimum.
 - **[A8]** No audio track for an input that has no audio branch.
 - **[A9]** Retention default 0 (keep all); see spec OQ4.
 - **[A10]** Open Replay: leave `margin_ms` unset rather than derive it from the tag.
+- **[A11]** One picture size for every captured video flow: a `builtin.videoformat` with
+  `resolution: <pgm_resolution>` in each input's branch (Decision 4, spec §4.5, §11 item 9). From Open
+  Replay, which cannot replay cameras of different sizes.
+- **[A12]** Tags: `openlive-input=<n>` on iso flows, and the rule that a consumer selects the
+  sources of a production on `openlive-production` **and** `openlive-role=iso` (Decision 3, spec
+  §4.5). From Open Replay, which selects cameras by tag and orders them by input.
+- **[A13]** Retention: 0 stays the product default (A9), but a shared dev or staging store must
+  not run with 0 (spec §9.1). Open Replay's dev store (MinIO behind the gateway) filled up after
+  about three hours with three 720p streams and refused every write.
+- **[A14]** Tag names without a dot: `openlive-production`, `openlive-role`, `openlive-source`,
+  `openlive-input` (A12) and `openlive-segment_ms` replace the `openlive.<name>` forms (Decision 3,
+  spec §4.5). Why: the TAMS gateway puts the name of a `GET /flows?tag.<name>=<value>` filter into a
+  field path (`tags.<name>`, tams-gateway `src/api/endpoints/flows/listFlows.ts:57-66` @ `9699341`),
+  so a dot is a path separator. Checked on an OSC gateway on 2026-11-30: `tag.openlive.production=p1`
+  found 0 flows where `tag.plain=p1` found 1; only a backslash-escaped dot matched. A consumer that
+  does not escape gets an empty list and no error. No flow carried the tags yet (the flow generator
+  writes them first, #647), so the rename costs nothing. Decided by the team on #647 (2026-11-30).
