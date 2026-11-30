@@ -364,10 +364,15 @@ Input `n` (stored pad index), for each captured source:
 | id | type | links |
 | --- | --- | --- |
 | `e-tams-vq-<n>-<sfx>` | `queue` (leaky, as above) | `<b-offset-n>:out → sink` |
-| `b-tams-venc-<n>-<sfx>` | `builtin.videoenc` `TAMS <mixerInput> video` (`codec: h264`, `bitrate`, `keyframe_interval: G`) | `vq:src → video_in` |
+| `b-tams-vfmt-<n>-<sfx>` | `builtin.videoformat` `TAMS <mixerInput> format` (`resolution: <pgm_resolution>`, ADR-015 A11) | `vq:src → video_in` |
+| `b-tams-venc-<n>-<sfx>` | `builtin.videoenc` `TAMS <mixerInput> video` (`codec: h264`, `bitrate`, `keyframe_interval: G`) | `vfmt:video_out → video_in` |
 | `e-tams-aq-<n>-<sfx>` | `queue` (leaky) — only when `<b-audio-offset-n>` exists | `<b-audio-offset-n>:out → sink` |
 | `b-tams-aenc-<n>-<sfx>` | `builtin.audioenc` (`codec: aac`) — only with audio | `aq:src → audio_in` |
 | `b-tams-<n>-<sfx>` | `builtin.tams_output` `TAMS <mixerInput>` | `venc:encoded_out → video_in_0` (+ `aenc:encoded_out → audio_in_0`) |
+
+Every captured video flow has one picture size (ADR-015 A11): program is the mixer's output at
+`pgm_resolution`, and each input is scaled to `pgm_resolution` by its `b-tams-vfmt-<n>-<sfx>` block.
+The replay reader needs every camera of a group to match in width and height.
 
 No audio-mixer pad or encoder is shared with any other output. A captured input that is also ISO
 recorded gets its own encoder (ADR-015 A2). On a Strom without `builtin.audioenc` (< 0.6.9) the
@@ -413,7 +418,7 @@ Input, `static` connection, source without audio:
     "retention_s": 0,
     "tams_key": "prod-1a2b3c4d-…/src/src-9f8e…",
     "label": "Match day – Camera 2",
-    "tags": "openlive.production=prod-1a2b3c4d-…, openlive.role=iso, openlive.source=src-9f8e…, openlive.segment_ms=1000",
+    "tags": "openlive.production=prod-1a2b3c4d-…, openlive.role=iso, openlive.source=src-9f8e…, openlive.input=2, openlive.segment_ms=1000",
     "num_video_tracks": 1,
     "num_audio_tracks": 0
   }
@@ -424,6 +429,9 @@ Rules:
 
 - `label`: production name and source name (multiview label, as ISO uses), with `,` kept (label is
   not split), trimmed to 200 chars.
+- `tags` on an input carry `openlive.input=<n>`, the stored pad index (ADR-015 A12). A consumer selects
+  the sources of a production on `openlive.production=<id>` and `openlive.role=iso` together: the
+  program flow has the production tag too.
 - `tags`: built only from ids and integers; a production or source id containing `,` or `=` is a
   bug and throws (never happens for `prod-<uuid>` / `src-<uuid>`).
 - `audio_labels` for an input: the literal `SRC` (a fixed token; the source name is in `label` and
@@ -638,7 +646,7 @@ toasts.
 | Var | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `TAMS_SEGMENT_MS` | 1000 | 200 to 10 000 | Default segment length. |
-| `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). |
+| `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). A shared dev or staging store must set a bound: with 0, Open Replay's dev store filled up after about three hours with three 720p streams (ADR-015 A13). |
 | `TAMS_VIDEO_BITRATE_KBPS` | 4000 | 500 to 50 000 | Default capture encode bitrate. |
 | `TAMS_MAX_INPUTS` | 4 | 0 to 16 | Max captured inputs per production (0 = program only). |
 | `TAMS_CONNECTION_KEY` | unset | 32-byte key (same format as `STORAGE_CONNECTION_KEY`) | Optional override for encrypting static tokens; unset = shared stored credential key. |
@@ -697,6 +705,10 @@ Only OQ1 waits on a human, and only as a confirmation; the spec is buildable as 
    is registered again and parked segments drain.
 8. An input with no audio, and a WHIP guest slot nobody has joined, do not stall program or other
    captures (strom#937, #938).
+9. All video flows of one production have the same width and height, with sources of different
+   sizes (ADR-015 A11).
+10. The sources of a production can be selected with `openlive.production` and `openlive.role=iso`
+    together, without the program, and ordered by `openlive.input` (ADR-015 A12).
 
 ## 12. Decomposition (machine-completable tickets)
 
