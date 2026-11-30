@@ -60,6 +60,113 @@ components:
           type: [string, 'null']
           format: date-time
 
+    TamsConnection:
+      type: object
+      description: |
+        A TAMS gateway connection (OL-81, `docs/specs/tams-capture.md` §3.1). Built field by field;
+        never carries the token (only `tokenSet`).
+      required: [id, name, gatewayUrl, authMode, modeOverridden, tokenSet, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          example: tamsconn-6f1c0d2e-1111-2222-3333-444455556666
+        name:
+          type: string
+        gatewayUrl:
+          type: string
+          description: Normalised gateway base URL, no trailing slash.
+        authMode:
+          type: string
+          enum: [osc, static]
+        modeOverridden:
+          type: boolean
+          description: True when `authMode` was set explicitly rather than inferred from the host.
+        oscServiceId:
+          type: string
+          description: '`osc` only.'
+        tokenSet:
+          type: boolean
+          description: '`static` only: whether a token is stored.'
+        appliesFrom:
+          type: string
+          enum: [next-activation]
+          description: PATCH only, when a production using this connection is active.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    TamsConnectionInput:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Unique per instance (case-insensitive).
+        gatewayUrl:
+          type: string
+          description: |
+            Absolute `https://` URL (`http://` only for a host in `TRUSTED_TAMS_HOSTS`), no user info,
+            query or fragment. A private/loopback/link-local host is refused unless it matches
+            `TRUSTED_TAMS_HOSTS`.
+        authMode:
+          type: string
+          enum: [osc, static]
+          description: |
+            Inferred when omitted: `osc` for an OSC host (`*.osaas.io`), else `static`. `osc` needs an
+            https host of the form `<tenant>-<name>.<oscServiceId>.auto.prod.osaas.io`; `static` is
+            refused for an OSC host.
+        oscServiceId:
+          type: string
+          pattern: '^[a-z0-9-]{1,64}$'
+          default: eyevinn-tams-gateway
+          description: '`osc` only.'
+        token:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 4096
+          writeOnly: true
+          description: |
+            `static` only, optional (absent = no `Authorization`). Stored encrypted (`encv1:`), never
+            returned. Refused with `osc`. PATCH: `null` clears it; omitted keeps it, unless
+            `gatewayUrl` moves to another origin (then it is dropped) or the mode changes to `osc`.
+
+    TamsConnectionTestResult:
+      oneOf:
+        - type: object
+          required: [ok, stage, latencyMs, gateway]
+          properties:
+            ok:
+              type: boolean
+              const: true
+            stage:
+              type: string
+              const: done
+            latencyMs:
+              type: integer
+            gateway:
+              type: object
+              properties:
+                eventStreamMechanisms:
+                  type: array
+                  items:
+                    type: string
+        - type: object
+          required: [ok, stage, error]
+          properties:
+            ok:
+              type: boolean
+              const: false
+            stage:
+              type: string
+              enum: [credential, connect, auth, response]
+              description: '`auth` = the gateway answered 401/403.'
+            error:
+              type: string
+
     StreamType:
       type: string
       enum: [srt, efp, whip, html, clip]
@@ -5978,6 +6085,224 @@ paths:
                     enum: [unsaved, stored, env, none]
         '400':
           description: Invalid unsaved values (including SSRF refusal)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/tams-connections:
+    get:
+      summary: List TAMS connections
+      description: All TAMS gateway connections, sorted by name. See `docs/specs/tams-capture.md` §3.1.
+      operationId: listTamsConnections
+      tags: [TAMS connections]
+      responses:
+        '200':
+          description: Connections
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connections]
+                properties:
+                  connections:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TamsConnection'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      summary: Create a TAMS connection
+      description: |
+        Creates a TAMS gateway connection productions can capture to. On OSC only `name` and
+        `gatewayUrl` are needed (`authMode: osc` is inferred; the instance's own OSC access token is
+        exchanged for a gateway SAT). A self-hosted gateway uses `static` with an optional token.
+      operationId: createTamsConnection
+      tags: [TAMS connections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TamsConnectionInput'
+                - required: [name, gatewayUrl]
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TamsConnection'
+        '400':
+          description: Validation error, SSRF refusal, or an auth mode / host mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: A TAMS connection with that name exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/tams-connections/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get a TAMS connection
+      operationId: getTamsConnection
+      tags: [TAMS connections]
+      responses:
+        '200':
+          description: The connection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TamsConnection'
+        '404':
+          description: TAMS connection not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    patch:
+      summary: Update a TAMS connection
+      description: |
+        Any subset of the create fields, with the same validation. `token: null` clears the token;
+        changing `authMode` to `osc` clears it. Applies from the next activation (a running capture
+        keeps the connection it was built with); the response carries
+        `appliesFrom: next-activation` when a production using the connection is active.
+      operationId: updateTamsConnection
+      tags: [TAMS connections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TamsConnectionInput'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TamsConnection'
+        '400':
+          description: Validation error, SSRF refusal, or an auth mode / host mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: TAMS connection not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Name clash, or a concurrent update (retry)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    delete:
+      summary: Delete a TAMS connection
+      description: Refused with 409 while any production's capture settings reference the connection.
+      operationId: deleteTamsConnection
+      tags: [TAMS connections]
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          description: TAMS connection not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Referenced by productions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, statusCode, productionIds]
+                properties:
+                  error:
+                    type: string
+                    example: TAMS connection is used by 2 production(s) and cannot be deleted
+                  statusCode:
+                    type: integer
+                  productionIds:
+                    type: array
+                    items:
+                      type: string
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/tams-connections/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Test a TAMS connection
+      description: |
+        Checks that open-live can authenticate and reach the gateway. `osc`: mints a SAT for
+        `oscServiceId` from the instance OSC access token (10 s timeout); `static`: decrypts the token.
+        Then `GET <gatewayUrl>/service` with the bearer (5 s timeout, redirects not followed). The
+        host is re-checked against `TRUSTED_TAMS_HOSTS`. The result is reported at HTTP 200; the
+        token and SAT are never in the body or logs. No request body.
+      operationId: testTamsConnection
+      tags: [TAMS connections]
+      responses:
+        '200':
+          description: Structured test result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TamsConnectionTestResult'
+        '404':
+          description: TAMS connection not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
           content:
             application/json:
               schema:

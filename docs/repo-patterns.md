@@ -781,3 +781,15 @@ retry), so it can throw *after* the insert: `perform()` tracks the write that is
 active/activating production uses is refused (409) in the build step, like the PATCH guards. Tests:
 the route test's in-memory CouchDB enforces `_rev`, can fail the Nth `insert`, and can fail a `find`
 (`beforeFind`); keep it that way.
+
+## TAMS connection tokens: `TAMS_CONNECTION_KEY`, and a stored token never follows a new origin
+
+`src/lib/tams-connection.ts` (OL-81, #645) encrypts a `static` connection's token with
+`KeySource { envVar: 'TAMS_CONNECTION_KEY', allowStoredKeyFallback: true }` — the same shared
+credential-key family and the same gotcha as storage connections above: a deployment that sets
+`SRT_PASSPHRASE_KEY` but not `TAMS_CONNECTION_KEY` has no key for TAMS tokens in production.
+`PATCH` keeps the stored ciphertext only while the gateway **origin** is unchanged (same rule as
+the intercom connection's `keepSecret`): moving `gatewayUrl` to another host without a new
+`token` drops it (`tokenSet: false`), so `/test` can never send an old token to a new host. The
+`DELETE` reference check queries `ProductionDoc.tamsCapture.connectionId` (written from ticket 2
+on) with an explicit `limit`; keep that field name if ticket 2 stores the settings elsewhere.

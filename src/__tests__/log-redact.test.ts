@@ -61,6 +61,16 @@ describe('redactSensitive', () => {
   });
 });
 
+describe('redactSensitive — TAMS connections (OL-81, spec §5.1)', () => {
+  it('redacts tokenEnc and a TAMS Output block api_token', () => {
+    const out = redactSensitive({
+      tokenEnc: 'encv1:tams-canary',
+      blocks: [{ id: 'b-tams-pgm', properties: { api_token: 'tams-canary', gateway_url: 'https://g' } }],
+    });
+    expect(JSON.stringify(out)).not.toContain('tams-canary');
+  });
+});
+
 describe('safeFlowProjection', () => {
   it('keeps only IDs/types and never emits block or element properties', () => {
     const flow = {

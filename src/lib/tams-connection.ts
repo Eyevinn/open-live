@@ -1,0 +1,307 @@
+/**
+ * TAMS gateway connections (OL-81 ticket 1, `docs/specs/tams-capture.md` §3.1,
+ * §5.1, §5.2, ADR-015 D7/D7a). Follows the ADR-009 connection pattern
+ * (`storage-connection*.ts`) and the intercom connection's `osc` / non-`osc`
+ * auth split (`intercom-connection.ts`, ADR-013).
+ *
+ * Secrets: a `static` connection's optional token is encrypted at rest as
+ * `encv1:` AES-256-GCM in the SHARED credential-key family (ADR-009 D1) with its
+ * own override env var `TAMS_CONNECTION_KEY`; unset = the backend-generated
+ * stored credential key, so OSC instances need no key. Same gotcha as storage
+ * connections (repo-patterns): a deployment that sets `SRT_PASSPHRASE_KEY` but
+ * not `TAMS_CONNECTION_KEY` has no key for TAMS tokens and fails closed in
+ * production. An `osc` connection holds no secret: the instance's own OSC PAT
+ * (`config.oscPat`) is exchanged for a SAT of `oscServiceId` when needed.
+ *
+ * NEVER log or return a decrypted token, the PAT or a SAT from this module.
+ */
+
+import { config } from '../config.js';
+import type { TamsConnectionDoc } from '../db/types.js';
+import { type KeySource, encryptPassphrase, decryptPassphrase } from './srt-passphrase-crypto.js';
+import { tamsGatewayHost } from './url-validation.js';
+import { isOscHost } from './intercom-connection.js';
+import { getOscServiceToken } from './strom-token.js';
+
+export type TamsAuthMode = 'osc' | 'static';
+
+/** OSC service id of the Eyevinn TAMS Gateway — the default for `osc` connections. */
+export const DEFAULT_TAMS_OSC_SERVICE_ID = 'eyevinn-tams-gateway';
+
+/** Timeout of the `/test` probe's `GET <gatewayUrl>/service` (spec §3.1). */
+export const TAMS_TEST_TIMEOUT_MS = 5_000;
+
+/** Thrown for unusable operator input. The message is safe to return in a 400. */
+export class TamsConnectionInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TamsConnectionInputError';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Secrets at rest (shared credential-encryption key family, ADR-009 D1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Key source for TAMS tokens: the `TAMS_CONNECTION_KEY` env override, falling
+ * back to the SHARED backend-generated credential key (like storage, SRT, HTML).
+ */
+export const TAMS_CONNECTION_KEY_SOURCE: KeySource = {
+  envVar: 'TAMS_CONNECTION_KEY',
+  allowStoredKeyFallback: true,
+};
+
+/** Encrypt a static gateway token into an `encv1:` bundle. */
+export function encryptTamsToken(plaintext: string): string {
+  return encryptPassphrase(plaintext, TAMS_CONNECTION_KEY_SOURCE);
+}
+
+/** Decrypt an `encv1:` gateway token (fail-closed). */
+export function decryptTamsToken(value: string): string {
+  return decryptPassphrase(value, TAMS_CONNECTION_KEY_SOURCE);
+}
+
+// ---------------------------------------------------------------------------
+// URL normalisation, mode inference, host checks
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalise and SSRF-gate a gateway URL (spec §3.1 `gatewayUrl`, §5.2):
+ * absolute http(s), no user info, no query, no fragment, trailing `/` removed,
+ * host allowed by `tamsGatewayHost()` against `TRUSTED_TAMS_HOSTS`.
+ *
+ * @throws {TamsConnectionInputError}
+ */
+export function normalizeTamsGatewayUrl(
+  raw: string,
+  trusted: readonly string[] = config.trustedTamsHosts,
+): { gatewayUrl: string; hostname: string; https: boolean } {
+  let hostname: string;
+  try {
+    hostname = tamsGatewayHost(raw, trusted);
+  } catch (err) {
+    throw new TamsConnectionInputError(err instanceof Error ? err.message : 'gatewayUrl is not allowed');
+  }
+  const parsed = new URL(raw.trim());
+  if (parsed.search || parsed.hash || raw.includes('?') || raw.includes('#')) {
+    throw new TamsConnectionInputError('gatewayUrl must not contain a query string or fragment');
+  }
+  const path = parsed.pathname.replace(/\/+$/, '');
+  return { gatewayUrl: `${parsed.origin}${path}`, hostname, https: parsed.protocol === 'https:' };
+}
+
+/**
+ * True when `hostname` is an instance host of the OSC service `serviceId`:
+ * `<tenant>-<name>.<serviceId>.auto.prod.osaas.io` (the form Strom's TAMS OSC
+ * auth accepts, `tams/auth.rs`).
+ */
+export function isOscServiceHost(hostname: string, serviceId: string): boolean {
+  if (!/^[a-z0-9-]{1,64}$/.test(serviceId)) return false;
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  const suffix = `.${serviceId}.auto.prod.osaas.io`;
+  if (!host.endsWith(suffix)) return false;
+  return /^[a-z0-9]+-[a-z0-9-]+$/.test(host.slice(0, -suffix.length));
+}
+
+/** Auth mode inferred from the gateway host: an OSC host (`*.osaas.io`) → `osc`, else `static`. */
+export function inferTamsAuthMode(hostname: string): TamsAuthMode {
+  return isOscHost(hostname) ? 'osc' : 'static';
+}
+
+export interface TamsTarget {
+  gatewayUrl: string;
+  authMode: TamsAuthMode;
+  modeOverridden: boolean;
+  /** `osc` only. */
+  oscServiceId?: string;
+}
+
+/**
+ * Validate the gateway URL + auth mode + service id together (spec §3.1
+ * cross-field rules), shared by create and patch.
+ *
+ * - `authMode` omitted: inferred from the host (`modeOverridden: false`).
+ * - `osc`: the host must be an https OSC host of `oscServiceId` (default
+ *   `eyevinn-tams-gateway`), else Strom would refuse the build.
+ * - `static`: refused for any OSC host — the OSC gateway only takes SATs.
+ *
+ * @throws {TamsConnectionInputError}
+ */
+export function validateTamsTarget(
+  input: { gatewayUrl: string; authMode?: TamsAuthMode; oscServiceId?: string },
+  trusted: readonly string[] = config.trustedTamsHosts,
+): TamsTarget {
+  const n = normalizeTamsGatewayUrl(input.gatewayUrl, trusted);
+  const authMode = input.authMode ?? inferTamsAuthMode(n.hostname);
+  const modeOverridden = input.authMode !== undefined;
+  if (authMode === 'osc') {
+    const oscServiceId = input.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID;
+    if (!n.https || !isOscServiceHost(n.hostname, oscServiceId)) {
+      throw new TamsConnectionInputError(`osc auth needs an https OSC host of service ${oscServiceId}`);
+    }
+    return { gatewayUrl: n.gatewayUrl, authMode, modeOverridden, oscServiceId };
+  }
+  if (input.oscServiceId !== undefined) {
+    throw new TamsConnectionInputError('oscServiceId is only used with authMode osc');
+  }
+  if (isOscHost(n.hostname)) {
+    throw new TamsConnectionInputError('the OSC gateway only accepts OSC service tokens; use authMode osc');
+  }
+  return { gatewayUrl: n.gatewayUrl, authMode, modeOverridden };
+}
+
+// ---------------------------------------------------------------------------
+// Resource view (spec §3.1) — built field by field, NEVER a spread of the doc
+// ---------------------------------------------------------------------------
+
+export interface TamsConnectionView {
+  id: string;
+  name: string;
+  gatewayUrl: string;
+  authMode: TamsAuthMode;
+  modeOverridden: boolean;
+  oscServiceId?: string;
+  tokenSet: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * The public view of a connection. Field by field on purpose (repo-patterns
+ * "`toApi()` spreads the whole doc"): `tokenEnc` and any future secret-bearing
+ * field can never leak through it.
+ */
+export function toTamsConnectionView(doc: TamsConnectionDoc): TamsConnectionView {
+  return {
+    id: doc._id,
+    name: doc.name,
+    gatewayUrl: doc.gatewayUrl,
+    authMode: doc.authMode,
+    modeOverridden: doc.modeOverridden === true,
+    ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
+    tokenSet: !!doc.tokenEnc,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Test probe (spec §3.1 `POST /api/v1/tams-connections/:id/test`)
+// ---------------------------------------------------------------------------
+
+export type TamsTestStage = 'credential' | 'connect' | 'auth' | 'response';
+
+export type TamsTestResult =
+  | { ok: true; stage: 'done'; latencyMs: number; gateway: { eventStreamMechanisms: string[] } }
+  | { ok: false; stage: TamsTestStage; error: string };
+
+function fail(stage: TamsTestStage, error: string): TamsTestResult {
+  return { ok: false, stage, error };
+}
+
+/** `event_stream_mechanisms` entries are objects (`{ name, docs }`) in the TAMS spec; accept bare strings too. */
+function eventStreamMechanisms(body: unknown): string[] {
+  const raw = (body as { event_stream_mechanisms?: unknown } | null)?.event_stream_mechanisms;
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const m of raw) {
+    if (typeof m === 'string') out.push(m);
+    else if (m && typeof m === 'object' && typeof (m as { name?: unknown }).name === 'string') {
+      out.push((m as { name: string }).name);
+    }
+  }
+  return out;
+}
+
+/**
+ * Check that open-live can authenticate to and reach the gateway:
+ *   1. credential — `osc`: mint a SAT for `oscServiceId` from `config.oscPat`
+ *      (10 s timeout in `getOscServiceToken`); `static`: decrypt the token (none
+ *      set = no `Authorization`);
+ *   2. `GET <gatewayUrl>/service` with the bearer, 5 s timeout, redirects NOT
+ *      followed (a redirect must never carry the bearer to another host).
+ * The host is re-checked against `TRUSTED_TAMS_HOSTS` first (the allowlist may
+ * have changed since the connection was saved). Never throws; error texts are
+ * fixed strings, never an upstream body, the token, the PAT or the SAT.
+ */
+export async function testTamsConnection(doc: TamsConnectionDoc): Promise<TamsTestResult> {
+  try {
+    normalizeTamsGatewayUrl(doc.gatewayUrl);
+  } catch (err) {
+    return fail('connect', err instanceof Error ? err.message : 'gatewayUrl is not allowed');
+  }
+
+  let bearer: string | undefined;
+  if (doc.authMode === 'osc') {
+    const pat = config.oscPat;
+    if (!pat) {
+      return fail(
+        'credential',
+        'osc auth needs the instance OSC access token (OscAccessToken / OSC_PAT), which is not set on this instance',
+      );
+    }
+    const serviceId = doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID;
+    try {
+      bearer = await getOscServiceToken(pat, serviceId);
+    } catch (err) {
+      const m = /SAT exchange failed: (\d{3})/.exec(err instanceof Error ? err.message : '');
+      return fail(
+        'credential',
+        m
+          ? `The OSC token service refused to mint a ${serviceId} service access token (HTTP ${m[1]})`
+          : 'The OSC token service could not be reached',
+      );
+    }
+  } else if (doc.tokenEnc) {
+    try {
+      bearer = decryptTamsToken(doc.tokenEnc);
+    } catch {
+      return fail(
+        'credential',
+        'The stored token could not be decrypted (has the credential-encryption key changed?); set it again',
+      );
+    }
+  }
+
+  const started = Date.now();
+  let res: Response;
+  try {
+    res = await fetch(`${doc.gatewayUrl}/service`, {
+      method: 'GET',
+      headers: { accept: 'application/json', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}) },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TAMS_TEST_TIMEOUT_MS),
+    });
+  } catch {
+    return fail('connect', 'The TAMS gateway could not be reached (DNS, connection or timeout)');
+  }
+  const latencyMs = Date.now() - started;
+  if (res.status === 401 || res.status === 403) {
+    await res.body?.cancel().catch(() => undefined);
+    return fail(
+      'auth',
+      doc.authMode === 'osc'
+        ? `The TAMS gateway rejected the OSC service access token (HTTP ${res.status}); is the gateway in the same OSC workspace as this instance?`
+        : `The TAMS gateway rejected the token (HTTP ${res.status})`,
+    );
+  }
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => undefined);
+    return fail('response', `The gateway answered with a redirect (HTTP ${res.status}); redirects are not followed`);
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
+    return fail('response', `GET /service answered HTTP ${res.status}; is this a TAMS gateway URL?`);
+  }
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return fail('response', 'GET /service did not return JSON; is this a TAMS gateway URL?');
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return fail('response', 'GET /service did not return a TAMS service description');
+  }
+  return { ok: true, stage: 'done', latencyMs, gateway: { eventStreamMechanisms: eventStreamMechanisms(body) } };
+}

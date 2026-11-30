@@ -784,6 +784,37 @@ export interface IntercomConnectionDoc {
   updatedAt: string;        // ISO 8601
 }
 
+// --------------- TAMS connections (OL-81) ---------------
+
+/**
+ * A TAMS gateway connection (OL-81, `docs/specs/tams-capture.md` §5.1,
+ * ADR-015 D7, ADR-009 pattern). Productions reference one by id to write their
+ * program and chosen inputs to TAMS.
+ *
+ * `authMode: osc` uses the instance's own OSC PAT (`config.oscPat`) exchanged
+ * for a SAT of `oscServiceId`; `static` sends the optional `tokenEnc` token.
+ *
+ * `tokenEnc` is a credential: `encv1:` AES-256-GCM ciphertext
+ * (`src/lib/tams-connection.ts`, `TAMS_CONNECTION_KEY` override, else the
+ * shared stored credential key), NEVER plaintext, NEVER returned by any route
+ * (the view exposes only `tokenSet: boolean`, built field by field) and
+ * redacted in logs (`tokenEnc`, `src/lib/log-redact.ts` + Fastify redact paths).
+ */
+export interface TamsConnectionDoc {
+  _id: string;               // "tamsconn-<uuid>"
+  _rev?: string;
+  type: 'tams-connection';
+  name: string;
+  gatewayUrl: string;        // normalised, no trailing slash
+  authMode: 'osc' | 'static';
+  /** True when `authMode` was given explicitly rather than inferred from the host. */
+  modeOverridden: boolean;
+  oscServiceId?: string;     // osc only; default 'eyevinn-tams-gateway'
+  tokenEnc?: string;         // static only; "encv1:…", NEVER plaintext, NEVER returned
+  createdAt: string;         // ISO 8601
+  updatedAt: string;         // ISO 8601
+}
+
 // --------------- Shared-GPU usage ledger (issue #500) ---------------
 
 /**

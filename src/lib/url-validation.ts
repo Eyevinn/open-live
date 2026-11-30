@@ -271,6 +271,52 @@ export function storageEndpointHost(
 }
 
 /**
+ * SSRF gate for an operator-supplied TAMS gateway URL (OL-81, spec
+ * `docs/specs/tams-capture.md` §5.2, ADR-015 D7, ADR-009 D2). open-live sends a
+ * Bearer to it (`/test`) and Strom writes media to it, so:
+ *
+ * - it must parse as an absolute `http:`/`https:` URL (special scheme, so
+ *   `new URL()` is safe here — repo-patterns "`new URL()` on non-special
+ *   schemes");
+ * - user info (`user:pass@`) is refused;
+ * - a host `isPrivateHost()` flags (private/loopback/link-local IP literal) or a
+ *   well-known internal name (`localhost`, cloud metadata) is refused unless the
+ *   host matches `TRUSTED_TAMS_HOSTS` with the shared `isTrustedHost()` matcher;
+ * - `http:` is accepted only for a trusted host — every public gateway is HTTPS.
+ *
+ * DNS names are not resolved (same limitation as the storage gate). Returns the
+ * lower-cased hostname (IPv6 brackets stripped). Throws an `Error` whose message
+ * is safe to return in a 400 and never contains the URL itself.
+ */
+export function tamsGatewayHost(url: string, trustedTamsHosts: readonly string[] = []): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    throw new Error('gatewayUrl is not a valid absolute URL');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('gatewayUrl must use https');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('gatewayUrl must not contain user info');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) throw new Error('gatewayUrl must have a host');
+  const trusted = isTrustedHost(host, trustedTamsHosts);
+  if ((isPrivateHost(host) || BLOCKED_HOSTNAMES.has(host)) && !trusted) {
+    throw new Error(
+      'gatewayUrl points at a private/loopback/link-local address; ' +
+        'add its IP or CIDR to TRUSTED_TAMS_HOSTS to allow it',
+    );
+  }
+  if (parsed.protocol === 'http:' && !trusted) {
+    throw new Error('gatewayUrl must use https (http is only allowed for a host in TRUSTED_TAMS_HOSTS)');
+  }
+  return host;
+}
+
+/**
  * Throws if the URL is not a safe http/https URL.
  * Rejects private/loopback/link-local/internal IP literals (via `isPrivateHost`,
  * which also catches IPv4-mapped IPv6 such as ::ffff:169.254.169.254 — the AWS
