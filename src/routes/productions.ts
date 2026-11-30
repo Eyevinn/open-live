@@ -5,7 +5,8 @@ import { getDb, getOutputsDb, getRecordingsDb, getSourcesDb } from '../db/index.
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
-import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, RecordingDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording } from '../db/types.js';
+import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, RecordingDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun } from '../db/types.js';
+import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { stromBrowserBaseUrl } from '../lib/strom-public-url.js';
@@ -220,13 +221,22 @@ export async function mutateProductionDoc(
  * same `...doc` over-spread hazard called out in repo-patterns.md §"toApi()
  * spreads the whole doc". Callers add their own derived fields after.
  */
-export function toProductionView<T extends ProductionDoc>(doc: T): Omit<T, 'activatedAt' | 'gpuHours'> {
-  const { activatedAt: _activatedAt, gpuHours: _gpuHours, ...rest } = doc;
+export function toProductionView<T extends ProductionDoc>(
+  doc: T,
+): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys'> & { tamsCaptureState: TamsCaptureState } {
+  const { activatedAt: _activatedAt, gpuHours: _gpuHours, tamsCredentialKeys: _tamsCredentialKeys, ...rest } = doc;
+  // Replay capture (OL-81, spec tams-capture.md §3.4): the state is derived, the
+  // Strom PAT keys are internal (stripped above) and so is each run flow's block id.
+  const view = {
+    ...rest,
+    ...(rest.tamsCaptureRun ? { tamsCaptureRun: publicTamsCaptureRun(rest.tamsCaptureRun) as TamsCaptureRun } : {}),
+    tamsCaptureState: tamsCaptureStatus(doc).state,
+  };
   // Each input recorder's block id and Strom directory are internal (OL-32, spec §3.2).
-  if (rest.inputRecordings) {
-    return { ...rest, inputRecordings: publicInputRecordings(rest.inputRecordings) as ActiveInputRecording[] };
+  if (view.inputRecordings) {
+    return { ...view, inputRecordings: publicInputRecordings(view.inputRecordings) as ActiveInputRecording[] };
   }
-  return rest;
+  return view;
 }
 
 export interface DeactivateResult {
@@ -1291,6 +1301,11 @@ const SourceAssignmentInput = z.object({
    */
   commentatorPreview: z.boolean().optional(),
   record: RecordModeInput.optional(),
+  /**
+   * Replay capture to TAMS (OL-81, spec tams-capture.md §3.3). Replace
+   * semantics like `record`: absent or false = not captured; stored only when true.
+   */
+  capture: z.boolean().optional(),
 });
 
 const RecordInput = z.object({ record: RecordModeInput });
@@ -1707,6 +1722,7 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
       // Replace semantics, like returnFeed: absent (or 'off') turns recording
       // off for this input. 'off' is stored as absent (OL-32, spec §2.1).
       ...(body.record === 'transcode' ? { record: 'transcode' as const } : {}),
+      ...(body.capture ? { capture: true as const } : {}),
     };
     // A commentator preview taps the source's raw input block, which only SRT,
     // EFP and clip inputs have (PREVIEW_STREAM_TYPES) — reject it on any other

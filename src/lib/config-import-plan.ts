@@ -15,7 +15,8 @@
  *  - output / recording: output type + URL with the passphrase removed; RTMP by
  *    platform + ingest URL.
  *  - graphic: URL. storage connection: endpoint + access key + default bucket.
- *  - intercom: always the single connection. gateway: name.
+ *  - intercom: always the single connection. gateway: name. TAMS connection:
+ *    gateway URL (names are unique case-insensitively, so a same-name one conflicts).
  * An item with no identity value (a WHIP source has an empty address, a WHEP
  * or recording output has no URL) is matched by type + name instead.
  *
@@ -27,7 +28,7 @@
  */
 
 import { z, type ZodTypeAny } from 'zod';
-import type { ProductionDoc } from '../db/types.js';
+import type { ProductionDoc, TamsConnectionDoc } from '../db/types.js';
 import {
   BUILTIN_SOURCE_IDS,
   CONFIG_FILE_FORMAT,
@@ -40,6 +41,7 @@ import {
   ProductionConfigFileSchema,
   SourceItemSchema,
   StorageItemSchema,
+  TamsItemSchema,
   stripSrtPassphrase,
   toGatewayItem,
   toGraphicItem,
@@ -47,6 +49,7 @@ import {
   toOutputItem,
   toSourceItem,
   toStorageItem,
+  toTamsItem,
   type ConfigData,
   type GatewayItem,
   type GraphicItem,
@@ -55,13 +58,14 @@ import {
   type ProductionItem,
   type SourceItem,
   type StorageItem,
+  type TamsItem,
 } from './config-file.js';
 
 // ---------------------------------------------------------------------------
 // Plan shape (docs/openapi.yaml `ConfigImportPlan`)
 // ---------------------------------------------------------------------------
 
-export type PlanItemKind = 'source' | 'gateway' | 'storage' | 'intercom' | 'graphic' | 'output' | 'recording';
+export type PlanItemKind = 'source' | 'gateway' | 'storage' | 'intercom' | 'tams' | 'graphic' | 'output' | 'recording';
 export type PlanItemStatus = 'new' | 'identical' | 'conflict' | 'invalid';
 
 export interface PlanItem {
@@ -117,6 +121,7 @@ const SECTION_KINDS = [
   ['storage', 'storage'],
   ['sources', 'source'],
   ['intercom', 'intercom'],
+  ['tams', 'tams'],
   ['graphics', 'graphic'],
   ['outputs', 'output'],
   ['recordings', 'recording'],
@@ -129,6 +134,7 @@ const ITEM_SCHEMAS: Record<PlanItemKind, ZodTypeAny> = {
   gateway: GatewayItemSchema,
   storage: StorageItemSchema,
   intercom: IntercomItemSchema,
+  tams: TamsItemSchema,
   graphic: GraphicItemSchema,
   output: OutputItemSchema,
   recording: OutputItemSchema,
@@ -316,6 +322,17 @@ function outputKey(item: OutputItem): string {
 const storageKey = (item: StorageItem): string => key(item.endpoint, item.accessKey, item.defaultBucket);
 const graphicKey = (item: GraphicItem): string => key(item.url);
 const gatewayKey = (item: GatewayItem): string => key(item.name);
+/** A TAMS connection is the same connection when it points at the same gateway. */
+const tamsKey = (item: TamsItem): string => key(item.gatewayUrl.replace(/\/+$/, '').toLowerCase());
+
+/**
+ * The TAMS connection of this instance a production's `tamsCapture.connectionName`
+ * names (OL-81): connection names are unique per instance, case-insensitively.
+ */
+export function tamsConnectionByName(name: string, tams: readonly TamsConnectionDoc[] | undefined): TamsConnectionDoc | undefined {
+  const wanted = name.toLowerCase();
+  return (tams ?? []).find((t) => t.name.toLowerCase() === wanted);
+}
 
 // ---------------------------------------------------------------------------
 // Secrets
@@ -340,6 +357,9 @@ export function needsSecret(kind: PlanItemKind, item: unknown): string[] {
       if (i.whipKeySet) fields.push('whipKey');
       break;
     }
+    case 'tams':
+      if ((item as TamsItem).secretSet) fields.push('token');
+      break;
     case 'output':
     case 'recording': {
       const o = item as OutputItem;
@@ -455,6 +475,9 @@ function semanticError(kind: PlanItemKind, item: unknown): string | undefined {
     return 'rtmp: an RTMP output needs a platform and ingest URL';
   }
   if (kind === 'recording' && (item as OutputItem).outputType !== 'recording') return 'outputType: recordings must have outputType "recording"';
+  if (kind === 'tams' && (item as TamsItem).authMode !== 'osc' && (item as TamsItem).oscServiceId !== undefined) {
+    return 'oscServiceId: only used with authMode osc';
+  }
   if (kind === 'output' && (item as OutputItem).outputType === 'recording') return 'outputType: recording outputs belong in recordings';
   return undefined;
 }
@@ -551,6 +574,13 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
     }
     const existing = data.productions.find((p) => p.name === prod.name);
     production = { ref: prod.ref, name: prod.name, nameTaken: !!existing };
+    const connectionName = prod.tamsCapture?.connectionName;
+    if (connectionName !== undefined && !tamsConnectionByName(connectionName, data.tams)) {
+      warnings.push(
+        `production.tamsCapture.connectionName "${connectionName}" matches no TAMS connection on this instance; ` +
+          'replay capture is imported switched off and without a connection',
+      );
+    }
     if (existing) {
       production.existingId = existing._id;
       production.existingActive = existing.status === 'active' || existing.status === 'activating';
@@ -656,6 +686,17 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
   const intercom = data.intercom ? toIntercomItem(data.intercom) : undefined;
   for (const p of valid('intercom')) {
     decide(p, intercom, undefined);
+  }
+
+  // TAMS connection names are unique per instance case-insensitively, so a
+  // same-name connection (in any case) is a conflict.
+  const existingTams = (data.tams ?? []).map(toTamsItem);
+  const tamsByKey = groupBy(existingTams, tamsKey);
+  const tamsByName = groupBy(existingTams, (t) => t.name.toLowerCase());
+  for (const p of valid('tams')) {
+    const item = p.item as TamsItem;
+    const identity = pick(tamsByKey.get(tamsKey(item)), item.name);
+    decide(p, identity, identity ? undefined : tamsByName.get(item.name.toLowerCase())?.[0]);
   }
 
   const existingGraphics = data.graphics.map(toGraphicItem);

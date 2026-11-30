@@ -14,6 +14,7 @@ import type {
   ProductionDoc,
   SourceDoc,
   StorageConnectionDoc,
+  TamsConnectionDoc,
 } from '../../db/types.js';
 
 export const SECRETS = {
@@ -25,6 +26,7 @@ export const SECRETS = {
   intercomToken: 'IntercomApiKey-0c0ffee',
   intercomWhipKey: 'IntercomWhipKey-badf00d',
   gatewayTokenHash: 'gwhash-3b1c2d4e5f',
+  tamsToken: 'TamsStaticToken-77ee99',
 } as const;
 
 /** `encv1:` ciphertexts stored for the encrypted variants. */
@@ -46,6 +48,8 @@ export const RUNTIME_VALUES = {
   intercomProductionId: 'intercom-prod-runtime-42',
   gatewayHost: 'gateway-host.runtime.local',
   hprofId: 'hprof-runtime-profile',
+  tamsBlockId: 'b-tams-pgm-runtime',
+  tamsFlowKey: 'flow-tams-pat-runtime',
 } as const;
 
 const T = '2026-11-01T10:00:00.000Z';
@@ -128,6 +132,21 @@ export function seedIntercom(): IntercomConnectionDoc {
   };
 }
 
+/** TAMS connections (OL-81): one OSC, one static with a token stored in the worst case (plaintext). */
+export function seedTams(): TamsConnectionDoc[] {
+  return [
+    {
+      _id: 'tamsconn-osc', type: 'tams-connection', name: 'OSC replay store',
+      gatewayUrl: 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io', authMode: 'osc', modeOverridden: false,
+      oscServiceId: 'eyevinn-tams-gateway', createdAt: T, updatedAt: T,
+    },
+    {
+      _id: 'tamsconn-static', type: 'tams-connection', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com',
+      authMode: 'static', modeOverridden: true, tokenEnc: SECRETS.tamsToken, createdAt: T, updatedAt: T,
+    },
+  ];
+}
+
 export function seedGraphics(): GraphicDoc[] {
   return [
     { _id: 'gfx-score', type: 'graphic', name: 'Score bug', url: 'https://graphics.example.com/bug', createdAt: T, updatedAt: T },
@@ -163,7 +182,7 @@ export function seedProduction(): ProductionDoc {
       { sourceId: 'src-srt', mixerInput: 'video_in_0', record: 'transcode' },
       { sourceId: 'src-clip', mixerInput: 'video_in_1', commentatorPreview: true },
       { sourceId: 'src-gw', mixerInput: 'video_in_2', returnFeed: { synced: 'program-minus' } },
-      { sourceId: 'Whip', mixerInput: 'video_in_3' },
+      { sourceId: 'Whip', mixerInput: 'video_in_3', capture: true },
       { sourceId: 'src-deleted', mixerInput: 'video_in_4' },
     ],
     graphicAssignments: [{ graphicId: 'gfx-score', dskInput: 'dsk_in_0' }, { graphicId: 'gfx-gone', dskInput: 'dsk_in_1' }],
@@ -202,6 +221,12 @@ export function seedProduction(): ProductionDoc {
     activationWarnings: [{ type: 'recording-no-audio', message: 'runtime warning' }],
     activatedAt: T,
     gpuHours: { '2026-11-01T10': 1 },
+    tamsCapture: { enabled: true, connectionId: 'tamsconn-static', segmentMs: 500, container: 'mpegts' },
+    tamsCaptureRun: {
+      connectionId: 'tamsconn-static', segmentMs: 500, credential: 'n/a',
+      flows: [{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'prod-show/pgm', label: 'Evening show – PGM', blockId: RUNTIME_VALUES.tamsBlockId }],
+    },
+    tamsCredentialKeys: [{ stromFlowId: RUNTIME_VALUES.tamsFlowKey, retireAt: null }],
     createdAt: T, updatedAt: T,
   };
 }
@@ -215,6 +240,7 @@ export const FORBIDDEN_KEYS = [
   'host', 'stromVersion', 'deviceCount', 'streamingCount', 'inputs', 'connect', 'active', 'tokenHash',
   'secretKeyEnc', 'streamKeyEnc', 'authHeaderValueEnc', 'tokenEnc', 'whipKeyEnc', 'streamKey', 'secretKey',
   'profile', 'profileId', 'valueSet', '_id', '_rev', 'createdAt', 'updatedAt',
+  'tamsCaptureRun', 'tamsCredentialKeys', 'blockId', 'connectionId', 'token', 'api_token',
 ] as const;
 
 /** Every object key anywhere in a JSON value. */

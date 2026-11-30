@@ -17,8 +17,9 @@ import {
   getOutputsDb,
   getSourcesDb,
   getStorageConnectionsDb,
+  getTamsConnectionsDb,
 } from '../db/index.js';
-import type { ProductionDoc } from '../db/types.js';
+import type { ProductionDoc, TamsConnectionDoc } from '../db/types.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { readStoredIntercomConnection } from '../lib/intercom-connection.js';
 import {
@@ -40,15 +41,16 @@ export async function findAll<T>(scope: { find: (q: { selector: { type: string }
 
 /** Every stored document a config file is built from or compared against. Reads only. */
 export async function loadConfigData(): Promise<ConfigData> {
-  const [sources, gateways, storage, intercom, graphics, outputs] = await Promise.all([
+  const [sources, gateways, storage, intercom, tams, graphics, outputs] = await Promise.all([
     findAll<ConfigData['sources'][number]>(getSourcesDb(), 'source'),
     findAll<ConfigData['gateways'][number]>(getGatewaysDb(), 'gateway'),
     findAll<ConfigData['storage'][number]>(getStorageConnectionsDb(), 'storage-connection'),
     readStoredIntercomConnection(),
+    findAll<TamsConnectionDoc>(getTamsConnectionsDb(), 'tams-connection'),
     findAll<ConfigData['graphics'][number]>(getGraphicsDb(), 'graphic'),
     findAll<ConfigData['outputs'][number]>(getOutputsDb(), 'output'),
   ]);
-  return { sources, gateways, storage, intercom, graphics, outputs };
+  return { sources, gateways, storage, intercom, tams, graphics, outputs };
 }
 
 /**
