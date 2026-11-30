@@ -329,8 +329,9 @@ is why the default is 1000 ms, not the minimum.
 - **[A15]** PAT push hardening from the `security-engineer` review on #647 (Decision 7a, spec §4.6,
   §6): the push at activation retries a transient refusal (`403` whose body says `not_entitled`,
   `429`, `5xx`, a network error or timeout; at most 5 attempts spaced 0.8 to 2.5 s with jitter,
-  stopped by an abort; `401` and any other `403` fail at once) instead of one retry after 1 s, and
-  so does the SAT probe of §4.2. Because Strom's `/api/osc/pat` is not tenant-scoped (another tenant
+  none started after 20 s, stopped by an abort; `401` and any other `403` fail at once) instead of
+  one retry after 1 s, and so does the SAT probe of §4.2. Each PAT call to Strom times out after
+  5 s. Because Strom's `/api/osc/pat` is not tenant-scoped (another tenant
   on the shared Strom can delete or overwrite a key), the sweep re-pushes every active or unexpired
   key each round instead of only the keys missing from `GET /api/osc/pat`, and only ever acts on keys
   the production owns (`tamsCredentialKeys`). Every path that deletes a flow before it goes live

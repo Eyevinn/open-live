@@ -10,7 +10,8 @@
  * sentinel. Scenarios: PAT push ok; push refused (pending); transient
  * `403 not_entitled` then ok; start refused → fallback without TAMS; the PAT
  * DELETE failing on that fallback; a poll failure after the push (the route
- * discards the key); and a static connection.
+ * discards the key); a static connection; and a static connection whose flow
+ * create Strom refuses with an error that echoes the token (the route logs it).
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
@@ -80,6 +81,7 @@ vi.mock('../ws/controller.js', () => ({
 interface Call { method: string; url: string; body: string | undefined }
 let calls: Call[] = [];
 let scenario: {
+  create: Array<{ status: number; body?: unknown }>;
   setPat: Array<{ status: number; body?: unknown }>;
   start: Array<{ status: number; body?: unknown }>;
   deletePat: { status: number; body?: unknown };
@@ -110,6 +112,8 @@ const fakeFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit
     ] });
   }
   if (method === 'POST' && path === '/api/flows') {
+    const r = scenario.create.length > 1 ? scenario.create.shift()! : scenario.create[0]!;
+    if (r.status !== 200) return json(r.status, r.body);
     flowSeq++;
     return json(200, { flow: { id: `0000000${flowSeq}-1111-4111-8111-111111111111` } });
   }
@@ -177,6 +181,7 @@ beforeEach(() => {
   calls = [];
   flowSeq = 0;
   scenario = {
+    create: [{ status: 200 }],
     setPat: [{ status: 204 }],
     start: [{ status: 200 }],
     deletePat: { status: 204 },
@@ -332,5 +337,24 @@ describe('activation with replay capture never leaks the PAT or a static token',
     expect(holders.every((b) => b.block_definition_id === 'builtin.tams_output' && b.properties?.['api_token'] === STATIC_TOKEN)).toBe(true);
     expect(holders.length).toBe(2);
     expect(JSON.stringify(doc)).not.toContain(STATIC_TOKEN);
+  });
+
+  it('static connection, flow create refused with the token echoed: the route log is scrubbed', async () => {
+    seed('tamsconn-static', encrypt);
+    // A Strom validation error that echoes block properties (consult req. 3).
+    scenario.create = [{
+      status: 422,
+      body: { error: 'invalid block properties', details: `b-tams-pgm: api_token=${STATIC_TOKEN} rejected` },
+    }];
+    const before = logLines.length;
+    const doc = await activateAndSettle();
+    expect(doc['status']).toBe('inactive');
+    expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/api/flows'))).toHaveLength(1);
+    // The failure really reached the route's error log, scrubbed (afterAll
+    // checks no line anywhere holds the token).
+    const failed = logLines.slice(before).filter((l) => l.includes('Activation flow failed'));
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.some((l) => l.includes('[REDACTED]') && l.includes('invalid block properties'))).toBe(true);
+    for (const l of failed) expect(l).not.toContain(STATIC_TOKEN);
   });
 });

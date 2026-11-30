@@ -503,6 +503,10 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
     expect(created[1]!.blocks.length).toBe(created[0]!.blocks.length - tamsOnly(created[0]!).blocks.length);
     expect(strom.flows.delete).toHaveBeenCalledWith(FLOW_A);
     expect(strom.osc.deletePat).toHaveBeenCalledWith(FLOW_A);
+    // Flow A's port declaration is dropped before flow B declares the same ports.
+    const { unassignPortsFromFlow } = await import('../services/port-reservation.js');
+    expect(unassignPortsFromFlow).toHaveBeenCalledWith(expect.anything(), FLOW_A);
+    expect(unassignPortsFromFlow).not.toHaveBeenCalledWith(expect.anything(), FLOW_B);
     // The PAT is pushed once, for the TAMS flow only — never for the fallback flow.
     expect(strom.osc.setPat).toHaveBeenCalledTimes(1);
     expect(strom.osc.setPat).toHaveBeenCalledWith(FLOW_A, PAT);
@@ -536,6 +540,9 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
     expect(created).toHaveLength(2);
     expect(strom.flows.delete).toHaveBeenCalledWith(FLOW_A);
     expect(strom.flows.delete).toHaveBeenCalledWith(FLOW_B);
+    const { unassignPortsFromFlow } = await import('../services/port-reservation.js');
+    expect(unassignPortsFromFlow).toHaveBeenCalledWith(expect.anything(), FLOW_A);
+    expect(unassignPortsFromFlow).toHaveBeenCalledWith(expect.anything(), FLOW_B);
     expect(consoleLines.some((l) => l.includes('firstErr') && l.includes('retryErr'))).toBe(true);
   });
 
@@ -548,6 +555,23 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
     expect(keys).toHaveLength(1);
     expect(keys[0]!.stromFlowId).toBe(FLOW_A);
     expect(Date.parse(keys[0]!.retireAt!)).toBeGreaterThanOrEqual(before - 1000);
+  });
+
+  it('static: a refused create whose error echoes the token is rethrown scrubbed, same class and status, no cause', async () => {
+    const { StromClientError } = await import('../lib/strom.js');
+    const { strom } = makeStrom();
+    const original = Object.assign(
+      new StromClientError(422, `invalid block b-tams-pgm: api_token=${STATIC_TOKEN}`),
+      { cause: new Error(`body ${STATIC_TOKEN}`) },
+    );
+    strom.flows.create.mockRejectedValueOnce(original);
+    const err = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-static' } }), strom)
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(StromClientError);
+    expect((err as InstanceType<typeof StromClientError>).status).toBe(422);
+    expect((err as Error).message).toBe('Strom API error 422: invalid block b-tams-pgm: api_token=[REDACTED]');
+    expect((err as Error).stack).not.toContain(STATIC_TOKEN);
+    expect((err as Error).cause).toBeUndefined();
   });
 
   it('a flow without TAMS blocks keeps the existing failure path (no retry)', async () => {

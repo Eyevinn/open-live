@@ -820,6 +820,19 @@ export class StromClientError extends Error {
     super(scrubSecrets(`Strom API error ${status}: ${message}`))
     this.name = 'StromClientError'
   }
+
+  /**
+   * A copy of `err` with per-call secrets (`extra`) also scrubbed by value from
+   * its message and stack, for an error from a call whose request held such a
+   * secret (a static TAMS token in a block's `api_token`; OL-81 #647, consult
+   * req. 3). Same class and status, so callers still classify it; no `cause`.
+   */
+  static withExtraScrubbed(err: StromClientError, extra: ReadonlyArray<string | undefined | null>): StromClientError {
+    const copy = new StromClientError(err.status, '')
+    copy.message = scrubSecrets(err.message, extra)
+    copy.stack = scrubSecrets(err.stack ?? `${copy.name}: ${copy.message}`, extra)
+    return copy
+  }
 }
 
 /**
@@ -884,17 +897,25 @@ export interface StromClientOptions {
   token?: string
   /** How long a block-properties read may wait for Strom's answer (default 5000 ms). Writes have no limit. */
   blockPropertiesReadTimeoutMs?: number
+  /**
+   * How long one `osc.setPat` / `deletePat` / `listPats` call may wait for
+   * Strom's answer (default 5000 ms). A timeout throws `StromClientError(0, …)`,
+   * which the PAT push retries as transient (OL-81 #647, consult req. 9).
+   */
+  oscPatTimeoutMs?: number
 }
 
 export class StromClient {
   private readonly baseUrl: string
   private token: string | undefined
   private readonly blockPropertiesReadTimeoutMs: number
+  private readonly oscPatTimeoutMs: number
 
   constructor(options: StromClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, '')
     this.token = options.token
     this.blockPropertiesReadTimeoutMs = options.blockPropertiesReadTimeoutMs ?? 5000
+    this.oscPatTimeoutMs = options.oscPatTimeoutMs ?? 5000
   }
 
   private headers(): Record<string, string> {
@@ -1050,15 +1071,15 @@ export class StromClient {
           'refusing to send the OSC PAT to Strom over plain http to a public host; use https',
         )
       }
-      await this.request<void>('PUT', `/api/osc/pat/${encodeURIComponent(key)}`, { pat })
+      await this.request<void>('PUT', `/api/osc/pat/${encodeURIComponent(key)}`, { pat }, this.oscPatTimeoutMs)
     },
     deletePat: async (key: string): Promise<void> => {
       this.assertPatKey(key)
-      await this.request<void>('DELETE', `/api/osc/pat/${encodeURIComponent(key)}`)
+      await this.request<void>('DELETE', `/api/osc/pat/${encodeURIComponent(key)}`, undefined, this.oscPatTimeoutMs)
     },
     /** The key names Strom holds (never tokens). Anything but a string in `keys` is dropped. */
     listPats: async (): Promise<{ keys: string[] }> => {
-      const res = await this.request<{ keys?: unknown } | undefined>('GET', '/api/osc/pat')
+      const res = await this.request<{ keys?: unknown } | undefined>('GET', '/api/osc/pat', undefined, this.oscPatTimeoutMs)
       const keys = Array.isArray(res?.keys) ? res.keys.filter((k): k is string => typeof k === 'string') : []
       return { keys }
     },

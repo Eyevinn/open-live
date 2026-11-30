@@ -33,6 +33,12 @@ import { scrubbedErrorMessage, truncateText } from './secret-scrub.js';
 export const TAMS_RETRY_MAX_ATTEMPTS = 5;
 const RETRY_MIN_DELAY_MS = 800;
 const RETRY_MAX_DELAY_MS = 2_500;
+/**
+ * No new attempt starts once this much time has passed since the first one
+ * (its backoff included), so a slow upstream bounds the whole retry: each call
+ * has its own timeout (Strom PAT calls 5 s, the SAT exchange 10 s).
+ */
+export const TAMS_RETRY_DEADLINE_MS = 20_000;
 
 type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 
@@ -79,36 +85,55 @@ export function failureStatus(err: unknown): number {
 /**
  * Retry only what can clear by itself: `403` whose body says `not_entitled`
  * (a fresh OSC entitlement not visible yet), `429`, `5xx`, and a network error
- * or timeout. `401`, any other `403` and other `4xx` fail at once.
+ * or timeout. `401`, any other `403` and other `4xx` fail at once. With no HTTP
+ * status, only a real network error or timeout is transient: `StromClient`'s
+ * `StromClientError(0, …)`, a `TimeoutError` (`AbortSignal.timeout`) and
+ * fetch's `TypeError('fetch failed')`; a parse error or a bug is not.
  */
 export function isTransientOscFailure(err: unknown): boolean {
   if (err instanceof Error && (err.name === 'AbortError' || err.name === 'StromOscArgumentError')) return false;
   const status = failureStatus(err);
-  if (status === 0) return true;
+  if (status === 0) return isNetworkFailure(err);
   if (status === 429 || status >= 500) return true;
   if (status === 403) return /not_entitled/i.test(err instanceof Error ? err.message : '');
   return false;
 }
 
+function isNetworkFailure(err: unknown): boolean {
+  if (err instanceof StromClientError) return true;
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'TimeoutError') return true;
+  return err instanceof TypeError && err.message === 'fetch failed';
+}
+
 /**
  * Run `op` up to {@link TAMS_RETRY_MAX_ATTEMPTS} times while it fails
  * transiently, sleeping 0.8-2.5 s (jittered) in between; stops at once on an
- * abort. The total budget (≤ 4 × 2.5 s plus the calls) stays well inside the
- * activation timeout. `log` receives `{ attempt, status }` only.
+ * abort, and starts no attempt after `deadlineMs` (default
+ * {@link TAMS_RETRY_DEADLINE_MS}). Each call is bounded by its own timeout, so
+ * the whole retry ends within the deadline plus one call. `log` receives
+ * `{ attempt, status }` only.
  */
 export async function retryTransient<T>(
   op: () => Promise<T>,
-  opts: { signal?: AbortSignal; log?: (fields: { attempt: number; status: number; willRetry: boolean }) => void } = {},
+  opts: {
+    signal?: AbortSignal;
+    deadlineMs?: number;
+    log?: (fields: { attempt: number; status: number; willRetry: boolean }) => void;
+  } = {},
 ): Promise<T> {
+  const deadline = Date.now() + (opts.deadlineMs ?? TAMS_RETRY_DEADLINE_MS);
   for (let attempt = 1; ; attempt++) {
     if (opts.signal?.aborted) throw abortError();
     try {
       return await op();
     } catch (err) {
-      const willRetry = attempt < TAMS_RETRY_MAX_ATTEMPTS && isTransientOscFailure(err) && !opts.signal?.aborted;
+      const delay = RETRY_MIN_DELAY_MS + Math.random() * (RETRY_MAX_DELAY_MS - RETRY_MIN_DELAY_MS);
+      const willRetry = attempt < TAMS_RETRY_MAX_ATTEMPTS && isTransientOscFailure(err) && !opts.signal?.aborted
+        && Date.now() + delay < deadline;
       opts.log?.({ attempt, status: failureStatus(err), willRetry });
       if (!willRetry) throw err;
-      await sleep(RETRY_MIN_DELAY_MS + Math.random() * (RETRY_MAX_DELAY_MS - RETRY_MIN_DELAY_MS), opts.signal);
+      await sleep(delay, opts.signal);
     }
   }
 }

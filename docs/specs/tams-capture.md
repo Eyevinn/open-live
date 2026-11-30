@@ -441,8 +441,9 @@ After `flows.create` returns `flowId` and before `flows.start`:
 1. If any TAMS block uses `osc`: `PUT /api/osc/pat/{flowId}` with `{ "pat": config.oscPat }`
    (new `StromClient.osc.setPat(key, pat)`). The key is written to `tamsCredentialKeys` first.
    A transient refusal (`403` with `not_entitled`, `429`, `5xx`, network error or timeout) is
-   retried up to 5 attempts, 0.8 to 2.5 s apart with jitter, stopped by an abort; `401` and other
-   `403` fail at once (ADR-015 A15). On failure: keep the blocks
+   retried up to 5 attempts, 0.8 to 2.5 s apart with jitter, none started after 20 s, stopped by an
+   abort; `401` and other `403` fail at once (ADR-015 A15). Each PAT call to Strom
+   (`setPat`/`deletePat`/`listPats`) times out after 5 s, which counts as a network failure. On failure: keep the blocks
    (Strom only warns; segments park), add the key to `tamsCredentialKeys` so the sweep (§6) keeps
    trying, and set `tamsCaptureRun.credential = "pending"`. Never log the request body.
 2. `flows.start(flowId)`. If it fails **and** the flow has TAMS blocks: delete the flow, clear the

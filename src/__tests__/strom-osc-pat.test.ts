@@ -5,8 +5,8 @@
  * the real request path is exercised on the wire.
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
-import { createServer, type Server } from 'node:http';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 const PAT = 'pat-SENTINEL-647-wire';
@@ -15,12 +15,20 @@ const FLOW_ID = '0b5c3a1e-7d2f-4c55-9e1a-2f3b4c5d6e7f';
 interface Seen { method: string; url: string; body: string; auth: string | undefined }
 const seen: Seen[] = [];
 let reply: { status: number; body: unknown } = { status: 204, body: undefined };
+/** Requests left that get no answer at all (a Strom that accepts and hangs). */
+let hang = 0;
+const hung: ServerResponse[] = [];
 
 const stromServer: Server = createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
     seen.push({ method: req.method ?? '', url: req.url ?? '', body, auth: req.headers.authorization });
+    if (hang > 0) {
+      hang--;
+      hung.push(res);
+      return;
+    }
     if (reply.status === 204) {
       res.writeHead(204);
       res.end();
@@ -50,7 +58,12 @@ afterAll(() => stromServer.close());
 beforeEach(() => {
   seen.length = 0;
   reply = { status: 204, body: undefined };
+  hang = 0;
   mutableConfig['oscPat'] = PAT;
+});
+
+afterEach(() => {
+  for (const res of hung.splice(0)) res.destroy();
 });
 
 describe('StromClient.osc', () => {
@@ -116,6 +129,62 @@ describe('StromClient.osc', () => {
     expect((err as Error).message).not.toContain(PAT);
     expect((err as Error).message).toContain('[REDACTED]');
     expect((err as InstanceType<typeof StromClientError>).status).toBe(400);
+  });
+});
+
+describe('PAT calls are bounded and a timeout is retried (consult req. 9)', () => {
+  it('a PUT that Strom never answers times out, is retried, and the retry succeeds', async () => {
+    const { retryTransient, __setTamsRetrySleepForTests } = await import('../lib/tams-credentials.js');
+    __setTamsRetrySleepForTests(() => Promise.resolve());
+    try {
+      hang = 1;
+      const client = new StromClient({ baseUrl, oscPatTimeoutMs: 150 });
+      const log = vi.fn();
+      await retryTransient(() => client.osc.setPat(FLOW_ID, PAT), { log });
+      expect(seen.filter((x) => x.method === 'PUT')).toHaveLength(2);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledWith({ attempt: 1, status: 0, willRetry: true });
+    } finally {
+      __setTamsRetrySleepForTests(undefined);
+    }
+  });
+
+  it('deletePat and listPats time out too, as StromClientError status 0', async () => {
+    const client = new StromClient({ baseUrl, oscPatTimeoutMs: 150 });
+    hang = 2;
+    for (const call of [() => client.osc.deletePat(FLOW_ID), () => client.osc.listPats()]) {
+      const err = await call().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(StromClientError);
+      expect((err as InstanceType<typeof StromClientError>).status).toBe(0);
+      expect((err as Error).message).toContain('did not answer within 150 ms');
+    }
+  });
+
+  it('only a network error or timeout counts as transient when there is no HTTP status', async () => {
+    const { isTransientOscFailure } = await import('../lib/tams-credentials.js');
+    expect(isTransientOscFailure(new StromClientError(0, 'Strom did not answer within 5000 ms'))).toBe(true);
+    expect(isTransientOscFailure(new DOMException('timed out', 'TimeoutError'))).toBe(true);
+    expect(isTransientOscFailure(new TypeError('fetch failed'))).toBe(true);
+    expect(isTransientOscFailure(new Error('SAT exchange failed: 503 Service Unavailable — x'))).toBe(true);
+    expect(isTransientOscFailure(new SyntaxError('Unexpected token < in JSON'))).toBe(false);
+    expect(isTransientOscFailure(new TypeError('x is not a function'))).toBe(false);
+    expect(isTransientOscFailure(new Error('something else'))).toBe(false);
+    expect(isTransientOscFailure(new StromClientError(401, 'nope'))).toBe(false);
+  });
+
+  it('starts no new attempt after the overall deadline', async () => {
+    const { retryTransient, __setTamsRetrySleepForTests } = await import('../lib/tams-credentials.js');
+    __setTamsRetrySleepForTests(() => Promise.resolve());
+    try {
+      const op = vi.fn().mockRejectedValue(new StromClientError(503, 'busy'));
+      await expect(retryTransient(op, { deadlineMs: 0 })).rejects.toBeInstanceOf(StromClientError);
+      expect(op).toHaveBeenCalledTimes(1);
+      op.mockClear();
+      await expect(retryTransient(op)).rejects.toBeInstanceOf(StromClientError);
+      expect(op).toHaveBeenCalledTimes(5);
+    } finally {
+      __setTamsRetrySleepForTests(undefined);
+    }
   });
 });
 

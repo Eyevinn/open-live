@@ -5,7 +5,7 @@ import type {
 } from '../db/types.js';
 import { getSourcesDb, getGraphicsDb } from '../db/index.js';
 import { deserializeClipReference } from './clip-reference.js';
-import { StromClient, type BlockDefinition } from './strom.js';
+import { StromClient, StromClientError, type BlockDefinition } from './strom.js';
 import { config } from '../config.js';
 import { DEFAULT_FLOW, type FlowTopology } from './default-flow.js';
 import { decryptAddressPassphrase } from './srt-passphrase-crypto.js';
@@ -1742,21 +1742,30 @@ export async function activateStromFlow(
       links: parts ? [...flow.links, ...parts.links] : flow.links,
     };
     const flowName = `${production.name}-${randomUUID().slice(0, 8)}`;
-    const created = await strom.flows.create({
-      id: randomUUID(),
-      name: flowName,
-      properties: {
-        description: `prod:${production._id}`,
-        ephemeral: true,
-        ...(clockType ? { clock_type: clockType } : {}),
-      },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      elements: topology.elements as any,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      blocks: topology.blocks as any,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      links: topology.links as any,
-    });
+    let created: Awaited<ReturnType<StromClient['flows']['create']>>;
+    try {
+      created = await strom.flows.create({
+        id: randomUUID(),
+        name: flowName,
+        properties: {
+          description: `prod:${production._id}`,
+          ephemeral: true,
+          ...(clockType ? { clock_type: clockType } : {}),
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        elements: topology.elements as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        blocks: topology.blocks as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        links: topology.links as any,
+      });
+    } catch (err) {
+      // This request body holds a static connection's token in `api_token`,
+      // and Strom's error text may echo block properties. The caller logs what
+      // is thrown raw (`runActivationFlow`), so scrub it here (consult req. 3).
+      if (parts && tamsSecrets.length > 0) throw withTamsSecretsScrubbed(err, tamsSecrets);
+      throw err;
+    }
     void assignPortsToFlow(portLog, created.flow.id, boundPorts);
     return { id: created.flow.id, topology };
   };
@@ -1809,6 +1818,9 @@ export async function activateStromFlow(
     } catch {
       // ignore cleanup errors
     }
+    // Flow B below declares the same reserved ports: drop flow A's declaration
+    // first, as deactivateStromFlow does (the program stays on air on B).
+    void unassignPortsFromFlow(portLog, flowId);
     if (tamsKeyRecorded) await discardTamsKey(strom, production._id, flowId);
     tamsParts = null;
     tamsCredential = 'n/a';
@@ -1831,6 +1843,7 @@ export async function activateStromFlow(
         } catch {
           // ignore cleanup errors
         }
+        void unassignPortsFromFlow(portLog, retryFlowId);
       }
       throw retryErr;
     }
@@ -1879,6 +1892,18 @@ export async function activateStromFlow(
     ...(tamsCaptureRun ? { tamsCaptureRun } : {}),
     ...(tamsKeyRecorded ? { tamsCredentialKey: flowId } : {}),
   };
+}
+
+/**
+ * `err` with `secrets` scrubbed by value from its message and stack, and no
+ * `cause` (OL-81 #647, consult req. 3). A `StromClientError` keeps its class
+ * and status; anything else becomes a plain `Error` of the same name.
+ */
+function withTamsSecretsScrubbed(err: unknown, secrets: ReadonlyArray<string>): Error {
+  if (err instanceof StromClientError) return StromClientError.withExtraScrubbed(err, secrets);
+  const copy = new Error(scrubbedErrorMessage(err, secrets));
+  if (err instanceof Error) copy.name = err.name;
+  return copy;
 }
 
 /**
