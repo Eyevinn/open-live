@@ -35,6 +35,7 @@ import authRoutes from './routes/auth.js';
 import gatewaysRoutes from './routes/gateways.js';
 import storageConnectionsRoutes from './routes/storage-connections.js';
 import tamsConnectionsRoutes from './routes/tams-connections.js';
+import tamsCaptureRoutes from './routes/tams-capture.js';
 import intercomConnectionRoutes from './routes/intercom-connection.js';
 import clipsRoutes from './routes/clips.js';
 import guestsRoutes from './routes/guests.js';
@@ -584,6 +585,7 @@ export async function buildServer(opts: BuildServerOptions = {}) {
   await fastify.register(storageConnectionsRoutes);
   await fastify.register(intercomConnectionRoutes);
   await fastify.register(tamsConnectionsRoutes);
+  await fastify.register(tamsCaptureRoutes);
   await fastify.register(clipsRoutes);
   await fastify.register(guestsRoutes);
   await fastify.register(guestPageRoutes);
