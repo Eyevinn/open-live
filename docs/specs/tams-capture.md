@@ -394,7 +394,7 @@ TAMS Output properties, program, `osc` connection, S = 1000:
     "retention_s": 0,
     "tams_key": "prod-1a2b3c4d-…/pgm",
     "label": "Match day – PGM",
-    "tags": "openlive.production=prod-1a2b3c4d-…, openlive.role=pgm, openlive.segment_ms=1000",
+    "tags": "openlive-production=prod-1a2b3c4d-…, openlive-role=pgm, openlive-segment_ms=1000",
     "num_video_tracks": 1,
     "num_audio_tracks": 1,
     "audio_labels": "PGM"
@@ -418,7 +418,7 @@ Input, `static` connection, source without audio:
     "retention_s": 0,
     "tams_key": "prod-1a2b3c4d-…/src/src-9f8e…",
     "label": "Match day – Camera 2",
-    "tags": "openlive.production=prod-1a2b3c4d-…, openlive.role=iso, openlive.source=src-9f8e…, openlive.input=2, openlive.segment_ms=1000",
+    "tags": "openlive-production=prod-1a2b3c4d-…, openlive-role=iso, openlive-source=src-9f8e…, openlive-input=2, openlive-segment_ms=1000",
     "num_video_tracks": 1,
     "num_audio_tracks": 0
   }
@@ -429,11 +429,14 @@ Rules:
 
 - `label`: production name and source name (multiview label, as ISO uses), with `,` kept (label is
   not split), trimmed to 200 chars.
-- `tags` on an input carry `openlive.input=<n>`, the stored pad index (ADR-015 A12). A consumer selects
-  the sources of a production on `openlive.production=<id>` and `openlive.role=iso` together: the
+- `tags` on an input carry `openlive-input=<n>`, the stored pad index (ADR-015 A12). A consumer selects
+  the sources of a production on `openlive-production=<id>` and `openlive-role=iso` together: the
   program flow has the production tag too.
 - `tags`: built only from ids and integers; a production or source id containing `,` or `=` is a
   bug and throws (never happens for `prod-<uuid>` / `src-<uuid>`).
+- Tag names have no dot (ADR-015 A14): `openlive-production`, `openlive-role`, `openlive-source`,
+  `openlive-input`, `openlive-segment_ms`. The gateway reads a dot in a `tag.<name>` filter as a
+  field-path separator, so `tag.openlive.role=iso` would match nothing.
 - `audio_labels` for an input: the literal `SRC` (a fixed token; the source name is in `label` and
   may contain commas, which `audio_labels` also splits on).
 - `api_token` appears only for `static` with a token. `safeFlowProjection` already redacts block
@@ -602,7 +605,7 @@ sequenceDiagram
     end
     ST->>OL: GET /productions/:id/tams-capture (poll 5 s)
     OL-->>ST: status per flow (writing / stalled / error)
-    OR->>GW: GET /flows (tags openlive.*), segments
+    OR->>GW: GET /flows (tags openlive-*), segments
     OR->>SM: timeline player tams+https://…/flows/{id}
 
     Note over SM,GW: gateway down → segments park on disk, drainer uploads later
@@ -707,8 +710,8 @@ Only OQ1 waits on a human, and only as a confirmation; the spec is buildable as 
    captures (strom#937, #938).
 9. All video flows of one production have the same width and height, with sources of different
    sizes (ADR-015 A11).
-10. The sources of a production can be selected with `openlive.production` and `openlive.role=iso`
-    together, without the program, and ordered by `openlive.input` (ADR-015 A12).
+10. The sources of a production can be selected with `openlive-production` and `openlive-role=iso`
+    together, without the program, and ordered by `openlive-input` (ADR-015 A12, A14).
 
 ## 12. Decomposition (machine-completable tickets)
 
