@@ -3,6 +3,8 @@
  * https://github.com/Eyevinn/strom
  */
 import { WebSocket as WsWebSocket } from 'ws'
+import { scrubSecrets } from './secret-scrub.js'
+import { isPrivateHost } from './url-validation.js'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -812,9 +814,48 @@ export class StromClientError extends Error {
     public readonly status: number,
     message: string,
   ) {
-    super(`Strom API error ${status}: ${message}`)
+    // Scrubbed by value (OL-81 #647, security consult req. 3): Strom's error
+    // text is upstream-controlled and may echo a request body (a PAT) or a
+    // block property (a static TAMS token).
+    super(scrubSecrets(`Strom API error ${status}: ${message}`))
     this.name = 'StromClientError'
   }
+}
+
+/**
+ * A Strom OSC credential key (`/api/osc/pat/{key}`): open-live only ever uses a
+ * Strom flow id, a UUID (OL-81 #647, security consult req. 2).
+ */
+export const STROM_PAT_KEY_RE = /^[0-9a-f-]{36}$/
+
+/** Thrown by `StromClient.osc.*` before any request is made for an unusable argument. */
+export class StromOscArgumentError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'StromOscArgumentError'
+  }
+}
+
+/**
+ * True when a PAT may be sent to `baseUrl`: https, or plain http only to a
+ * loopback / private / cluster-internal host (a single-label service name such
+ * as `strom`, `*.svc.cluster.local`, `*.internal`, `*.local`). A public http
+ * Strom would carry the tenant PAT in clear text.
+ */
+export function stromUrlMayCarryPat(baseUrl: string): boolean {
+  let u: URL
+  try {
+    u = new URL(baseUrl)
+  } catch {
+    return false
+  }
+  if (u.protocol === 'https:') return true
+  if (u.protocol !== 'http:') return false
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (isPrivateHost(host)) return true
+  if (!host.includes('.') && !host.includes(':')) return true
+  return host.endsWith('.svc.cluster.local') || host.endsWith('.internal') || host.endsWith('.local')
 }
 
 /**
@@ -985,6 +1026,48 @@ export class StromClient {
       unassign: (id: string, flowId: string) =>
         this.del<void>(`/api/ports/reservations/${id}/assign/${flowId}`),
     },
+  }
+
+  // -------------------------------------------------------------------------
+  // OSC credentials (per-flow PAT keys, OL-81 #647, ADR-015 D7a)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Strom's per-key OSC PAT store (`PUT/DELETE /api/osc/pat/{key}`,
+   * `GET /api/osc/pat`), held in Strom's memory only. The key is always a
+   * Strom flow id; the PAT goes ONLY into the PUT body, never a URL, a header
+   * or a log line. `setPat` is idempotent (Strom overwrites the key), so a
+   * re-push is cheap. The PAT is not cached here: callers read it at call time.
+   */
+  osc = {
+    setPat: async (key: string, pat: string): Promise<void> => {
+      this.assertPatKey(key)
+      if (typeof pat !== 'string' || pat.length === 0) {
+        throw new StromOscArgumentError('refusing to register an empty OSC PAT')
+      }
+      if (!stromUrlMayCarryPat(this.baseUrl)) {
+        throw new StromOscArgumentError(
+          'refusing to send the OSC PAT to Strom over plain http to a public host; use https',
+        )
+      }
+      await this.request<void>('PUT', `/api/osc/pat/${encodeURIComponent(key)}`, { pat })
+    },
+    deletePat: async (key: string): Promise<void> => {
+      this.assertPatKey(key)
+      await this.request<void>('DELETE', `/api/osc/pat/${encodeURIComponent(key)}`)
+    },
+    /** The key names Strom holds (never tokens). Anything but a string in `keys` is dropped. */
+    listPats: async (): Promise<{ keys: string[] }> => {
+      const res = await this.request<{ keys?: unknown } | undefined>('GET', '/api/osc/pat')
+      const keys = Array.isArray(res?.keys) ? res.keys.filter((k): k is string => typeof k === 'string') : []
+      return { keys }
+    },
+  }
+
+  private assertPatKey(key: string): void {
+    if (typeof key !== 'string' || !STROM_PAT_KEY_RE.test(key)) {
+      throw new StromOscArgumentError('OSC credential key must be a Strom flow id (UUID)')
+    }
   }
 
   // -------------------------------------------------------------------------

@@ -118,8 +118,9 @@ Constraints:
    `<productionId>/src/<sourceId>` for a source. A source assigned to two mixer inputs is captured
    **once** [A6] (spec §4.3), so open-live never generates two blocks with the same key. Tags (ids
    and numbers only, because Strom splits `tags` on `,` then on the first `=` with no escaping,
-   `tams_output.rs:207-225`): `openlive.production=<id>`, `openlive.role=pgm|iso`,
-   `openlive.source=<sourceId>` (iso only), `openlive.segment_ms=<n>`. Human-readable names go in
+   `tams_output.rs:207-225`): `openlive-production=<id>`, `openlive-role=pgm|iso`,
+   `openlive-source=<sourceId>` (iso only), `openlive-segment_ms=<n>`. Tag names have no dot
+   [A14]. Human-readable names go in
    `label` (`<production name> – <source name>`, `<production name> – PGM`).
 
 4. **Where the taps are.** Inputs: **after** the input's `time_offset` blocks (`<offset>:out`,
@@ -177,8 +178,9 @@ Constraints:
    - Lifetime: the key stays registered while the flow runs and for `TAMS_PAT_RETAIN_S`
      (default 86 400 s) after deactivate, so the server-wide drainer can still upload what was
      parked (it looks the PAT up by the same flow id, `drain.rs:36-41`). A periodic sweep re-pushes
-     every key that should be registered but is missing from `GET /api/osc/pat` (Strom restarted:
-     PATs are memory-only) and deletes expired ones; production delete deletes its keys at once.
+     every key that should be registered, whether or not `GET /api/osc/pat` lists it [A15] (Strom
+     restarted: PATs are memory-only; and the key store is not tenant-scoped, so a listed key may
+     hold another value) and deletes expired ones; production delete deletes its keys at once.
    - `static`: the decrypted token goes in the block's `api_token`. Only for self-hosted gateways
      that set `API_TOKEN`; refused for an OSC gateway host (its gate accepts only SATs).
    - What it needs on OSC: nothing new to provision on the platform. It needs (1) the
@@ -209,7 +211,7 @@ Constraints:
 
 10. **Open Replay follow-up** [A10]: Open Replay should stop sending a fixed
     `REPLAY_LIVE_MARGIN_MS` and send `live` without `margin_ms`, so Strom's margin (edge step +
-    400 ms, clamped 800 to 3000 ms) follows the segment length. The `openlive.segment_ms` tag stays
+    400 ms, clamped 800 to 3000 ms) follows the segment length. The `openlive-segment_ms` tag stays
     for consumers that need it. Filed by the orchestrator on Open Replay after this ADR is accepted.
 
 ## Latency budget (estimates, measured in the final verification ticket)
@@ -316,3 +318,21 @@ is why the default is 1000 ms, not the minimum.
 - **[A8]** No audio track for an input that has no audio branch.
 - **[A9]** Retention default 0 (keep all); see spec OQ4.
 - **[A10]** Open Replay: leave `margin_ms` unset rather than derive it from the tag.
+- **[A14]** Tag names without a dot: `openlive-production`, `openlive-role`, `openlive-source`,
+  `openlive-input` (A12) and `openlive-segment_ms` replace the `openlive.<name>` forms (Decision 3,
+  spec §4.5). Why: the TAMS gateway puts the name of a `GET /flows?tag.<name>=<value>` filter into a
+  field path (`tags.<name>`, tams-gateway `src/api/endpoints/flows/listFlows.ts:57-66` @ `9699341`),
+  so a dot is a path separator. Checked on an OSC gateway on 2026-11-30: `tag.openlive.production=p1`
+  found 0 flows where `tag.plain=p1` found 1; only a backslash-escaped dot matched. A consumer that
+  does not escape gets an empty list and no error. No flow carried the tags yet (the flow generator
+  writes them first, #647), so the rename costs nothing. Decided by the team on #647 (2026-11-30).
+- **[A15]** PAT push hardening from the `security-engineer` review on #647 (Decision 7a, spec §4.6,
+  §6): the push at activation retries a transient refusal (`403` whose body says `not_entitled`,
+  `429`, `5xx`, a network error or timeout; at most 5 attempts spaced 0.8 to 2.5 s with jitter,
+  stopped by an abort; `401` and any other `403` fail at once) instead of one retry after 1 s, and
+  so does the SAT probe of §4.2. Because Strom's `/api/osc/pat` is not tenant-scoped (another tenant
+  on the shared Strom can delete or overwrite a key), the sweep re-pushes every active or unexpired
+  key each round instead of only the keys missing from `GET /api/osc/pat`, and only ever acts on keys
+  the production owns (`tamsCredentialKeys`). Every path that deletes a flow before it goes live
+  (start failure, the §4.6 fallback, an aborted or failed activation) also deletes its key (or
+  retires it now when the delete fails).

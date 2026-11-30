@@ -1,0 +1,130 @@
+/**
+ * Pure TAMS block helpers (OL-81 ticket 3, issue #647, spec §4.3, §4.5,
+ * ADR-015 A8, A12, A14).
+ */
+
+import { describe, it, expect } from 'vitest';
+import {
+  TAMS_TAG,
+  buildTamsBlocks,
+  parseFramerate,
+  selectTamsInputs,
+  tamsKeyframeInterval,
+  tamsLabel,
+  tamsTags,
+  type TamsBuildInput,
+} from '../lib/tams-flow.js';
+
+describe('tag names (A14)', () => {
+  it('have no dot, so a gateway `tag.<name>=` filter works as written', () => {
+    expect(Object.values(TAMS_TAG)).toEqual([
+      'openlive-production',
+      'openlive-role',
+      'openlive-source',
+      'openlive-input',
+      'openlive-segment_ms',
+    ]);
+    for (const name of Object.values(TAMS_TAG)) expect(name).not.toContain('.');
+  });
+
+  it('pgm tags carry no source and no input; iso tags carry both (A12)', () => {
+    expect(tamsTags({ productionId: 'prod-1', role: 'pgm', segmentMs: 1000 }))
+      .toBe('openlive-production=prod-1, openlive-role=pgm, openlive-segment_ms=1000');
+    expect(tamsTags({ productionId: 'prod-1', role: 'iso', sourceId: 'src-9', input: 12, segmentMs: 500 }))
+      .toBe('openlive-production=prod-1, openlive-role=iso, openlive-source=src-9, openlive-input=12, openlive-segment_ms=500');
+  });
+
+  it('throws on an id that would split differently in Strom (`,` or `=`)', () => {
+    expect(() => tamsTags({ productionId: 'prod,1', role: 'pgm', segmentMs: 1000 })).toThrow();
+    expect(() => tamsTags({ productionId: 'prod-1', role: 'iso', sourceId: 'a=b', input: 1, segmentMs: 1000 })).toThrow();
+  });
+});
+
+describe('GOP and label', () => {
+  it.each([
+    [undefined, 30],
+    ['25', 25],
+    ['30000/1001', 30000 / 1001],
+    ['nonsense', 30],
+    ['0', 30],
+  ])('parseFramerate(%s)', (v, fps) => {
+    expect(parseFramerate(v)).toBeCloseTo(fps, 6);
+  });
+
+  it('keyframe_interval = max(1, round(S × fps / 1000))', () => {
+    expect(tamsKeyframeInterval(1000, 30)).toBe(30);
+    expect(tamsKeyframeInterval(200, 25)).toBe(5);
+    expect(tamsKeyframeInterval(10, 25)).toBe(1);
+  });
+
+  it('label keeps commas and is trimmed to 200 chars', () => {
+    expect(tamsLabel('Match, day', 'Cam 1')).toBe('Match, day – Cam 1');
+    expect(tamsLabel('x'.repeat(300), 'PGM')).toHaveLength(200);
+  });
+});
+
+describe('selectTamsInputs (spec §4.3)', () => {
+  const a = (mixerInput: string, sourceId: string, capture = true) => ({ mixerInput, sourceId, ...(capture ? { capture: true as const } : {}) });
+
+  it('orders by numeric stored pad, de-duplicates by source (lowest pad wins), then caps', () => {
+    const res = selectTamsInputs(
+      [a('video_in_10', 'src-a'), a('video_in_2', 'src-a'), a('video_in_3', 'src-b'), a('video_in_4', 'src-c'), a('video_in_5', 'src-d', false)],
+      () => true,
+      2,
+    );
+    expect(res.selected.map((s) => s.mixerInput)).toEqual(['video_in_2', 'video_in_3']);
+    expect(res.warnings).toEqual([
+      expect.objectContaining({ type: 'tams-capture-skipped', reason: 'duplicate-source', mixerInputs: ['video_in_10'] }),
+      expect.objectContaining({ type: 'tams-capture-skipped', reason: 'capped', mixerInputs: ['video_in_4'] }),
+    ]);
+  });
+
+  it('an input without a post-offset tap is not-in-flow and does not claim its source', () => {
+    const res = selectTamsInputs([a('video_in_0', 'src-a'), a('video_in_1', 'src-a')], (mi) => mi !== 'video_in_0', 4);
+    expect(res.selected.map((s) => s.mixerInput)).toEqual(['video_in_1']);
+    expect(res.warnings).toEqual([expect.objectContaining({ reason: 'not-in-flow', mixerInputs: ['video_in_0'] })]);
+  });
+});
+
+describe('buildTamsBlocks', () => {
+  const base: TamsBuildInput = {
+    productionId: 'prod-1',
+    productionName: 'Show',
+    endpointSuffix: 'sfx',
+    segmentMs: 1000,
+    retentionS: 0,
+    container: 'mpegts',
+    videoBitrateKbps: 4000,
+    connection: { authMode: 'osc', gatewayUrl: 'https://t-g.eyevinn-tams-gateway.auto.prod.osaas.io', oscServiceId: 'eyevinn-tams-gateway' },
+    pgmResolution: '1920x1080',
+    program: null,
+    inputs: [{ mixerInput: 'video_in_1', sourceId: 'src-1', padIndex: 1, name: 'Cam', videoPad: 'off-1:out', audioPad: null }],
+    position: { x: 0, y: 0, rowHeight: 100 },
+  };
+
+  it('an input without audio writes video only (A8): no audio queue, encoder or label', () => {
+    const parts = buildTamsBlocks(base);
+    const out = parts.blocks.find((b) => b['id'] === 'b-tams-1-sfx')!;
+    expect(out['properties']).toMatchObject({ num_video_tracks: 1, num_audio_tracks: 0 });
+    expect(out['properties']).not.toHaveProperty('audio_labels');
+    expect(parts.blocks.some((b) => b['block_definition_id'] === 'builtin.audioenc')).toBe(false);
+    expect(parts.elements.map((e) => e['id'])).toEqual(['e-tams-vq-1-sfx']);
+  });
+
+  it('osc never writes api_token; static writes it only when a token is set', () => {
+    expect(JSON.stringify(buildTamsBlocks(base))).not.toContain('api_token');
+    const noToken = buildTamsBlocks({ ...base, connection: { authMode: 'static', gatewayUrl: 'https://tams.example.com' } });
+    expect(JSON.stringify(noToken)).not.toContain('api_token');
+    expect(JSON.stringify(noToken)).not.toContain('osc_service_id');
+    const withToken = buildTamsBlocks({ ...base, connection: { authMode: 'static', gatewayUrl: 'https://tams.example.com', apiToken: 'tok-1234' } });
+    const out = withToken.blocks.find((b) => b['block_definition_id'] === 'builtin.tams_output')!;
+    expect((out['properties'] as Record<string, unknown>)['api_token']).toBe('tok-1234');
+  });
+
+  it('program without an audio mixer writes video only', () => {
+    const parts = buildTamsBlocks({ ...base, inputs: [], program: { videoPad: 'vm:pgm_out', audioPad: null } });
+    const out = parts.blocks.find((b) => b['id'] === 'b-tams-pgm-sfx')!;
+    expect(out['properties']).toMatchObject({ num_audio_tracks: 0, tams_key: 'prod-1/pgm' });
+    expect(parts.flows).toEqual([{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'prod-1/pgm', label: 'Show – PGM', blockId: 'b-tams-pgm-sfx' }]);
+  });
+});

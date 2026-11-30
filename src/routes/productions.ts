@@ -11,6 +11,7 @@ import { StromClient, StromClientError } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { stromBrowserBaseUrl } from '../lib/strom-public-url.js';
 import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js';
+import { discardTamsKey } from '../lib/tams-credentials.js';
 import { expandToStoredPadIndex } from '../lib/mixer-input-map.js';
 import { PREVIEW_STREAM_TYPES } from '../lib/commentator-preview.js';
 import { setTally, broadcast, getSubscriberCount, getWatcherCount } from '../services/tally.service.js';
@@ -810,6 +811,17 @@ async function runActivationFlow(
   // Keeps the recorder-event socket open from before flows.start until the
   // live sessions subscribe (spec §6): released in `finally` on every path.
   let recorderEventsHold: RecorderEventsHold | undefined;
+  // The Strom PAT key this run pushed for replay capture (OL-81 #647), if any.
+  // Every path below that deletes the flow before it goes live also discards
+  // the key (DELETE on Strom, else retireAt = now for the sweep; security
+  // consult req. 7). A normal deactivate retires it instead (spec §4.6, #648).
+  let tamsCredentialKey: string | undefined;
+  const discardDyingFlowTamsKey = async (strom: StromClient): Promise<void> => {
+    if (!tamsCredentialKey) return;
+    const key = tamsCredentialKey;
+    tamsCredentialKey = undefined;
+    await discardTamsKey(strom, productionId, key);
+  };
 
   // Force-stop the meter and clip relays bound to this run's (dying) flow,
   // mirroring deactivate (issue #435). A controller connecting while status is
@@ -864,8 +876,9 @@ async function runActivationFlow(
     // When the recorder block (if any) starts recording — the flow is created
     // and started by the call below.
     const activationStartedAt = new Date().toISOString();
-    const activation = await activateStromFlow(doc, strom, config.stromUrl, outputDocs.length > 0 ? outputDocs : undefined);
+    const activation = await activateStromFlow(doc, strom, config.stromUrl, outputDocs.length > 0 ? outputDocs : undefined, { signal });
     stromFlowId = activation.flowId;
+    tamsCredentialKey = activation.tamsCredentialKey;
     mixerBlockId = activation.mixerBlockId ?? undefined;
     audioMixerBlockId = activation.audioMixerBlockId ?? undefined;
     loudnessMainBlockId = activation.loudnessMainBlockId ?? undefined;
@@ -878,6 +891,7 @@ async function runActivationFlow(
     if (signal.aborted) {
       forceStopRelaysForDyingFlow();
       await deactivateStromFlow(stromFlowId, strom).catch(() => undefined);
+      await discardDyingFlowTamsKey(strom);
       return;
     }
     // Snapshot the recording's upload target with the recorder block (issue
@@ -915,6 +929,10 @@ async function runActivationFlow(
       ...(activation.returnBuses.length > 0 && { returnBuses: activation.returnBuses }),
       ...(Object.keys(activation.mixerInputMap).length > 0 && { mixerInputMap: activation.mixerInputMap }),
       ...(activation.warnings.length > 0 && { activationWarnings: activation.warnings }),
+      // What replay capture this activation built (spec §4.6 step 3), in the
+      // same write as the other block-id maps. Always written, as undefined
+      // when nothing was built, so a stale run never leaks into this one.
+      tamsCaptureRun: activation.tamsCaptureRun,
     });
     for (const w of activation.warnings) log.warn({ productionId, warning: w.type }, w.message);
 
@@ -925,6 +943,7 @@ async function runActivationFlow(
       if (signal.aborted) {
         forceStopRelaysForDyingFlow();
         await deactivateStromFlow(stromFlowId, strom).catch(() => undefined);
+        await discardDyingFlowTamsKey(strom);
         return;
       }
 
@@ -985,6 +1004,7 @@ async function runActivationFlow(
           if (signal.aborted) {
             forceStopRelaysForDyingFlow();
             await deactivateStromFlow(stromFlowId, strom).catch(() => {});
+            await discardDyingFlowTamsKey(strom);
             return;
           }
           if (resp?.endpoint) whepEndpoint = `${stromBrowserBaseUrl()}${resp.endpoint}`;
@@ -993,6 +1013,7 @@ async function runActivationFlow(
         if (signal.aborted) {
           forceStopRelaysForDyingFlow();
           await deactivateStromFlow(stromFlowId, strom).catch(() => {});
+          await discardDyingFlowTamsKey(strom);
           return;
         }
 
@@ -1133,7 +1154,12 @@ async function runActivationFlow(
     throw new Error(`Strom flow ${stromFlowId} did not reach 'playing' state within ${FLOW_POLL_TIMEOUT_MS}ms`);
   } catch (err) {
     if (signal.aborted) {
-      // Deactivate called during activation — cleanup already handled by deactivate handler
+      // Deactivate called during activation — cleanup already handled by deactivate handler,
+      // except this run's replay-capture PAT key, which only this run knows about.
+      if (tamsCredentialKey) {
+        const stromToken = await getStromToken(config.stromToken).catch(() => undefined);
+        await discardDyingFlowTamsKey(new StromClient({ baseUrl: config.stromUrl, token: stromToken }));
+      }
       return;
     }
 
@@ -1152,6 +1178,7 @@ async function runActivationFlow(
       const stromToken = await getStromToken(config.stromToken).catch((err) => { log.error({ errMsg: err instanceof Error ? err.message : String(err) }, "SAT exchange failed — proceeding without auth"); return undefined; });
       const strom = new StromClient({ baseUrl: config.stromUrl, token: stromToken });
       await deactivateStromFlow(stromFlowId, strom).catch(() => undefined);
+      await discardDyingFlowTamsKey(strom);
     }
 
     // Settle any shared-GPU time accrued if the flow was briefly 'playing'
@@ -1176,6 +1203,7 @@ async function runActivationFlow(
       recorderType: undefined,
       recording: undefined,
       inputRecordings: undefined,
+      tamsCaptureRun: undefined,
     }).catch((resetErr) => {
       log.error({ resetErr, productionId }, 'Failed to reset production to inactive after activation failure');
     });

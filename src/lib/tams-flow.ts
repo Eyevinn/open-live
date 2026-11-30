@@ -1,0 +1,384 @@
+/**
+ * Strom blocks for replay capture to TAMS (OL-81 ticket 3, issue #647,
+ * `docs/specs/tams-capture.md` §4.3, §4.5, ADR-015 D2-D5, A11, A12, A14).
+ *
+ * Pure: no I/O. `flow-generator.ts` resolves the connection and the taps, then
+ * calls {@link selectTamsInputs} and {@link buildTamsBlocks} and appends what
+ * they return to the flow it is building.
+ *
+ * Secrets: a `static` connection's decrypted token is passed in by the caller
+ * and written ONLY to the TAMS Output's `api_token` property. An `osc`
+ * connection's block carries `auth_mode: "osc"` and `osc_service_id` and never
+ * an `api_token` (security consult req. 1): Strom resolves the PAT by the flow
+ * id (`PUT /api/osc/pat/{flowId}`, pushed after create).
+ */
+
+import type { ActivationWarning, ProductionSourceAssignment, TamsCaptureRun, TamsContainer } from '../db/types.js';
+import { storedPadIndex } from './input-recording.js';
+
+/** Tag names (ADR-015 D3 as amended by A12 and A14: no dot, so `GET /flows?tag.<name>=` filters work on the gateway). */
+export const TAMS_TAG = {
+  production: 'openlive-production',
+  role: 'openlive-role',
+  source: 'openlive-source',
+  input: 'openlive-input',
+  segmentMs: 'openlive-segment_ms',
+} as const;
+
+/** Max `label` length (spec §4.5 rules). */
+export const TAMS_LABEL_MAX = 200;
+
+/** Leaky 1 s queue at the head of every TAMS branch (ADR-015 D5), as ISO recording uses. */
+const LEAKY_QUEUE = { leaky: 'downstream', 'max-size-buffers': 0, 'max-size-bytes': 0, 'max-size-time': 1_000_000_000 } as const;
+
+/**
+ * Frames per second from `pgm_framerate` (`"30"`, `"25"`, `"30000/1001"`);
+ * 30 when absent or unparsable (spec §4.5).
+ */
+export function parseFramerate(value: string | undefined): number {
+  if (typeof value !== 'string' || value.trim() === '') return 30;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?)\s*)?$/.exec(value);
+  if (!m) return 30;
+  const num = Number(m[1]);
+  const den = m[2] !== undefined ? Number(m[2]) : 1;
+  const fps = num / den;
+  return Number.isFinite(fps) && fps > 0 ? fps : 30;
+}
+
+/** GOP length in frames: `max(1, round(segmentMs × fps / 1000))` (ADR-015 D5). */
+export function tamsKeyframeInterval(segmentMs: number, fps: number): number {
+  return Math.max(1, Math.round((segmentMs * fps) / 1000));
+}
+
+/**
+ * An id or integer that goes into Strom's `tags` property. Strom splits `tags`
+ * on `,` and then on the first `=` with no escaping, so a value holding either
+ * is a bug upstream (ids are `prod-<uuid>` / `src-<uuid>`): throw rather than
+ * write a tag that parses differently (spec §4.5 rules, ADR-015 Risks).
+ */
+function tagValue(name: string, value: string | number): string {
+  const v = String(value);
+  if (v.length === 0 || /[,=]/.test(v)) {
+    throw new Error(`TAMS tag ${name} value must not be empty or contain "," or "="`);
+  }
+  return `${name}=${v}`;
+}
+
+/** The `tags` property of a TAMS Output (ADR-015 D3, A12, A14). `input` is the stored pad index, iso only. */
+export function tamsTags(t: {
+  productionId: string;
+  role: 'pgm' | 'iso';
+  sourceId?: string;
+  input?: number;
+  segmentMs: number;
+}): string {
+  const parts = [tagValue(TAMS_TAG.production, t.productionId), tagValue(TAMS_TAG.role, t.role)];
+  if (t.role === 'iso') {
+    if (t.sourceId === undefined || t.input === undefined) throw new Error('an iso TAMS flow needs a source id and an input number');
+    parts.push(tagValue(TAMS_TAG.source, t.sourceId), tagValue(TAMS_TAG.input, t.input));
+  }
+  parts.push(tagValue(TAMS_TAG.segmentMs, t.segmentMs));
+  return parts.join(', ');
+}
+
+/** `tams_key` (ADR-015 D3): stable across activations, so re-activation continues the same TAMS flows. */
+export function tamsKey(productionId: string, sourceId?: string): string {
+  return sourceId === undefined ? `${productionId}/pgm` : `${productionId}/src/${sourceId}`;
+}
+
+/** `label`: `<production name> – <name>`, `,` kept (Strom does not split it), trimmed to 200 chars. */
+export function tamsLabel(productionName: string, name: string): string {
+  return `${productionName} – ${name}`.slice(0, TAMS_LABEL_MAX);
+}
+
+// ---------------------------------------------------------------------------
+// §4.3 — which inputs are captured
+// ---------------------------------------------------------------------------
+
+export interface TamsInputSelection {
+  /** Captured assignments, ascending stored pad index. */
+  selected: ProductionSourceAssignment[];
+  /** One `tams-capture-skipped` warning per reason with at least one input. */
+  warnings: ActivationWarning[];
+}
+
+/**
+ * Spec §4.3, from the assignments that are in the flow (`liveAssignments`), in
+ * ascending stored pad index:
+ *  1. `capture: true` and the input has a post-offset video pad (`hasTap`),
+ *     else `not-in-flow`;
+ *  2. one per `sourceId`: the lowest stored pad wins, others `duplicate-source`;
+ *  3. at most `maxInputs` (0 = program only), the rest `capped`.
+ */
+export function selectTamsInputs(
+  assignments: readonly ProductionSourceAssignment[],
+  hasTap: (mixerInput: string) => boolean,
+  maxInputs: number,
+): TamsInputSelection {
+  const flagged = assignments
+    .filter((a) => a.capture === true)
+    .sort((a, b) => storedPadIndex(a.mixerInput) - storedPadIndex(b.mixerInput));
+  const selected: ProductionSourceAssignment[] = [];
+  const skipped: Record<'not-in-flow' | 'duplicate-source' | 'capped', string[]> = {
+    'not-in-flow': [],
+    'duplicate-source': [],
+    capped: [],
+  };
+  const seen = new Set<string>();
+  for (const a of flagged) {
+    if (!hasTap(a.mixerInput)) {
+      skipped['not-in-flow'].push(a.mixerInput);
+      continue;
+    }
+    if (seen.has(a.sourceId)) {
+      skipped['duplicate-source'].push(a.mixerInput);
+      continue;
+    }
+    seen.add(a.sourceId);
+    if (selected.length >= maxInputs) {
+      skipped.capped.push(a.mixerInput);
+      continue;
+    }
+    selected.push(a);
+  }
+  const warnings: ActivationWarning[] = [];
+  const list = (xs: string[]) => xs.join(', ');
+  if (skipped['not-in-flow'].length > 0) {
+    warnings.push({
+      type: 'tams-capture-skipped',
+      reason: 'not-in-flow',
+      mixerInputs: skipped['not-in-flow'],
+      message: `Replay capture skipped ${list(skipped['not-in-flow'])}: the input is not wired to the mixer in this broadcast.`,
+    });
+  }
+  if (skipped['duplicate-source'].length > 0) {
+    warnings.push({
+      type: 'tams-capture-skipped',
+      reason: 'duplicate-source',
+      mixerInputs: skipped['duplicate-source'],
+      message: `Replay capture skipped ${list(skipped['duplicate-source'])}: the same source is already captured on a lower input.`,
+    });
+  }
+  if (skipped.capped.length > 0) {
+    warnings.push({
+      type: 'tams-capture-skipped',
+      reason: 'capped',
+      mixerInputs: skipped.capped,
+      message: `Replay capture skipped ${list(skipped.capped)}: at most ${maxInputs} input(s) are captured per production (TAMS_MAX_INPUTS).`,
+    });
+  }
+  return { selected, warnings };
+}
+
+// ---------------------------------------------------------------------------
+// §4.5 — blocks
+// ---------------------------------------------------------------------------
+
+/** The resolved connection a TAMS Output writes to. `apiToken` only for `static` with a token. */
+export type TamsBlockConnection =
+  | { authMode: 'osc'; gatewayUrl: string; oscServiceId: string }
+  | { authMode: 'static'; gatewayUrl: string; apiToken?: string };
+
+export interface TamsBuildInput {
+  productionId: string;
+  productionName: string;
+  endpointSuffix: string;
+  segmentMs: number;
+  retentionS: number;
+  container: TamsContainer;
+  videoBitrateKbps: number;
+  connection: TamsBlockConnection;
+  /** `pgm_resolution` of the production: every captured input is scaled to it (A11). */
+  pgmResolution: string;
+  /** `pgm_framerate` as stored (string), for the GOP length. */
+  pgmFramerate?: string;
+  /** Program taps; null when program capture is off or the flow has no vision mixer. */
+  program: { videoPad: string; audioPad: string | null } | null;
+  /** Captured inputs, from {@link selectTamsInputs}, with their post-offset pads. */
+  inputs: Array<{
+    mixerInput: string;
+    sourceId: string;
+    /** STORED pad index (`video_in_<n>`): keys the block ids and the `openlive-input` tag. */
+    padIndex: number;
+    /** Human name of the source (multiview label). */
+    name: string;
+    videoPad: string;
+    /** `<b-audio-offset-n>:out`, or null when the input has no audio branch (A8). */
+    audioPad: string | null;
+  }>;
+  /** Layout only. */
+  position: { x: number; y: number; rowHeight: number };
+}
+
+export interface TamsFlowParts {
+  blocks: Array<Record<string, unknown>>;
+  elements: Array<Record<string, unknown>>;
+  links: Array<{ from: string; to: string }>;
+  /** `tamsCaptureRun.flows` for this build. */
+  flows: TamsCaptureRun['flows'];
+}
+
+function outputProperties(
+  input: TamsBuildInput,
+  t: { key: string; label: string; tags: string; audioTracks: number; audioLabels?: string },
+): Record<string, unknown> {
+  const c = input.connection;
+  return {
+    gateway_url: c.gatewayUrl,
+    auth_mode: c.authMode,
+    ...(c.authMode === 'osc' ? { osc_service_id: c.oscServiceId } : {}),
+    // Static only, and only when a token is set. NEVER for osc (consult req. 1).
+    ...(c.authMode === 'static' && c.apiToken ? { api_token: c.apiToken } : {}),
+    container: input.container,
+    segment_duration_ms: input.segmentMs,
+    retention_s: input.retentionS,
+    tams_key: t.key,
+    label: t.label,
+    tags: t.tags,
+    num_video_tracks: 1,
+    num_audio_tracks: t.audioTracks,
+    ...(t.audioLabels !== undefined ? { audio_labels: t.audioLabels } : {}),
+  };
+}
+
+/**
+ * The TAMS branches for program and each captured input (spec §4.5 tables, as
+ * amended by A11: a `builtin.videoformat` at `pgm_resolution` between each
+ * input's leaky queue and its encoder). Nothing here is shared with another
+ * output: every branch has its own queue(s) and encoder(s) (ADR-015 A2).
+ */
+export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
+  const sfx = input.endpointSuffix;
+  const gop = tamsKeyframeInterval(input.segmentMs, parseFramerate(input.pgmFramerate));
+  const venc = { codec: 'h264', bitrate: input.videoBitrateKbps, keyframe_interval: gop };
+  const parts: TamsFlowParts = { blocks: [], elements: [], links: [], flows: [] };
+  const { x, rowHeight } = input.position;
+  let y = input.position.y;
+
+  if (input.program) {
+    const vqId = `e-tams-pgm-vq-${sfx}`;
+    const vencId = `b-tams-pgm-venc-${sfx}`;
+    const aqId = `e-tams-pgm-aq-${sfx}`;
+    const aencId = `b-tams-pgm-aenc-${sfx}`;
+    const outId = `b-tams-pgm-${sfx}`;
+    const key = tamsKey(input.productionId);
+    const label = tamsLabel(input.productionName, 'PGM');
+    const hasAudio = input.program.audioPad !== null;
+    parts.elements.push({ id: vqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 400, y] });
+    parts.blocks.push({
+      id: vencId,
+      block_definition_id: 'builtin.videoenc',
+      name: 'Enc TAMS PGM',
+      properties: { ...venc },
+      position: { x: x - 200, y },
+    });
+    parts.links.push(
+      { from: input.program.videoPad, to: `${vqId}:sink` },
+      { from: `${vqId}:src`, to: `${vencId}:video_in` },
+      { from: `${vencId}:encoded_out`, to: `${outId}:video_in_0` },
+    );
+    if (hasAudio) {
+      parts.elements.push({ id: aqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 400, y + 60] });
+      parts.blocks.push({
+        id: aencId,
+        block_definition_id: 'builtin.audioenc',
+        name: 'TAMS PGM Audio',
+        properties: { codec: 'aac' },
+        position: { x: x - 200, y: y + 60 },
+      });
+      parts.links.push(
+        { from: input.program.audioPad!, to: `${aqId}:sink` },
+        { from: `${aqId}:src`, to: `${aencId}:audio_in` },
+        { from: `${aencId}:encoded_out`, to: `${outId}:audio_in_0` },
+      );
+    }
+    parts.blocks.push({
+      id: outId,
+      block_definition_id: 'builtin.tams_output',
+      name: 'TAMS PGM',
+      properties: outputProperties(input, {
+        key,
+        label,
+        tags: tamsTags({ productionId: input.productionId, role: 'pgm', segmentMs: input.segmentMs }),
+        audioTracks: hasAudio ? 1 : 0,
+        ...(hasAudio ? { audioLabels: 'PGM' } : {}),
+      }),
+      position: { x, y },
+    });
+    parts.flows.push({ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: key, label, blockId: outId });
+    y += rowHeight;
+  }
+
+  for (const inp of input.inputs) {
+    const n = inp.padIndex;
+    const vqId = `e-tams-vq-${n}-${sfx}`;
+    const vfmtId = `b-tams-vfmt-${n}-${sfx}`;
+    const vencId = `b-tams-venc-${n}-${sfx}`;
+    const aqId = `e-tams-aq-${n}-${sfx}`;
+    const aencId = `b-tams-aenc-${n}-${sfx}`;
+    const outId = `b-tams-${n}-${sfx}`;
+    const key = tamsKey(input.productionId, inp.sourceId);
+    const label = tamsLabel(input.productionName, inp.name);
+    const hasAudio = inp.audioPad !== null;
+    parts.elements.push({ id: vqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y] });
+    parts.blocks.push(
+      {
+        id: vfmtId,
+        block_definition_id: 'builtin.videoformat',
+        name: `TAMS ${inp.mixerInput} format`,
+        // Resolution only, no framerate (#647 triage): Strom's videoformat has
+        // no videorate, so a framerate is a caps constraint that can fail to
+        // negotiate, and the replay reader does not compare frame rates.
+        properties: { resolution: input.pgmResolution },
+        position: { x: x - 400, y },
+      },
+      {
+        id: vencId,
+        block_definition_id: 'builtin.videoenc',
+        name: `TAMS ${inp.mixerInput} video`,
+        properties: { ...venc },
+        position: { x: x - 200, y },
+      },
+    );
+    parts.links.push(
+      { from: inp.videoPad, to: `${vqId}:sink` },
+      { from: `${vqId}:src`, to: `${vfmtId}:video_in` },
+      { from: `${vfmtId}:video_out`, to: `${vencId}:video_in` },
+      { from: `${vencId}:encoded_out`, to: `${outId}:video_in_0` },
+    );
+    if (hasAudio) {
+      parts.elements.push({ id: aqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60] });
+      parts.blocks.push({
+        id: aencId,
+        block_definition_id: 'builtin.audioenc',
+        name: `TAMS ${inp.mixerInput} audio`,
+        properties: { codec: 'aac' },
+        position: { x: x - 200, y: y + 60 },
+      });
+      parts.links.push(
+        { from: inp.audioPad!, to: `${aqId}:sink` },
+        { from: `${aqId}:src`, to: `${aencId}:audio_in` },
+        { from: `${aencId}:encoded_out`, to: `${outId}:audio_in_0` },
+      );
+    }
+    parts.blocks.push({
+      id: outId,
+      block_definition_id: 'builtin.tams_output',
+      name: `TAMS ${inp.mixerInput}`,
+      properties: outputProperties(input, {
+        key,
+        label,
+        tags: tamsTags({ productionId: input.productionId, role: 'iso', sourceId: inp.sourceId, input: n, segmentMs: input.segmentMs }),
+        audioTracks: hasAudio ? 1 : 0,
+        // A fixed token: the source name is in `label` and may hold commas,
+        // which `audio_labels` splits on (spec §4.5 rules).
+        ...(hasAudio ? { audioLabels: 'SRC' } : {}),
+      }),
+      position: { x, y },
+    });
+    parts.flows.push({ role: 'iso', sourceId: inp.sourceId, mixerInput: inp.mixerInput, tamsKey: key, label, blockId: outId });
+    y += rowHeight;
+  }
+
+  return parts;
+}

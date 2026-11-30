@@ -389,7 +389,7 @@ TAMS Output properties, program, `osc` connection, S = 1000:
     "retention_s": 0,
     "tams_key": "prod-1a2b3c4d-…/pgm",
     "label": "Match day – PGM",
-    "tags": "openlive.production=prod-1a2b3c4d-…, openlive.role=pgm, openlive.segment_ms=1000",
+    "tags": "openlive-production=prod-1a2b3c4d-…, openlive-role=pgm, openlive-segment_ms=1000",
     "num_video_tracks": 1,
     "num_audio_tracks": 1,
     "audio_labels": "PGM"
@@ -413,7 +413,7 @@ Input, `static` connection, source without audio:
     "retention_s": 0,
     "tams_key": "prod-1a2b3c4d-…/src/src-9f8e…",
     "label": "Match day – Camera 2",
-    "tags": "openlive.production=prod-1a2b3c4d-…, openlive.role=iso, openlive.source=src-9f8e…, openlive.segment_ms=1000",
+    "tags": "openlive-production=prod-1a2b3c4d-…, openlive-role=iso, openlive-source=src-9f8e…, openlive-input=2, openlive-segment_ms=1000",
     "num_video_tracks": 1,
     "num_audio_tracks": 0
   }
@@ -426,6 +426,9 @@ Rules:
   not split), trimmed to 200 chars.
 - `tags`: built only from ids and integers; a production or source id containing `,` or `=` is a
   bug and throws (never happens for `prod-<uuid>` / `src-<uuid>`).
+- Tag names have no dot (ADR-015 A14): `openlive-production`, `openlive-role`, `openlive-source`,
+  `openlive-input`, `openlive-segment_ms`. The gateway reads a dot in a `tag.<name>` filter as a
+  field-path separator, so `tag.openlive.role=iso` would match nothing.
 - `audio_labels` for an input: the literal `SRC` (a fixed token; the source name is in `label` and
   may contain commas, which `audio_labels` also splits on).
 - `api_token` appears only for `static` with a token. `safeFlowProjection` already redacts block
@@ -436,7 +439,10 @@ Rules:
 After `flows.create` returns `flowId` and before `flows.start`:
 
 1. If any TAMS block uses `osc`: `PUT /api/osc/pat/{flowId}` with `{ "pat": config.oscPat }`
-   (new `StromClient.osc.setPat(key, pat)`; one retry after 1 s). On failure: keep the blocks
+   (new `StromClient.osc.setPat(key, pat)`). The key is written to `tamsCredentialKeys` first.
+   A transient refusal (`403` with `not_entitled`, `429`, `5xx`, network error or timeout) is
+   retried up to 5 attempts, 0.8 to 2.5 s apart with jitter, stopped by an abort; `401` and other
+   `403` fail at once (ADR-015 A15). On failure: keep the blocks
    (Strom only warns; segments park), add the key to `tamsCredentialKeys` so the sweep (§6) keeps
    trying, and set `tamsCaptureRun.credential = "pending"`. Never log the request body.
 2. `flows.start(flowId)`. If it fails **and** the flow has TAMS blocks: delete the flow, clear the
@@ -540,8 +546,11 @@ in `connectDbAndInit()` (repo-patterns: CouchDB at boot), only when `config.oscP
 
 1. `GET /api/osc/pat` → `keys` registered on Strom.
 2. For each production with `tamsCredentialKeys` (CouchDB `find` with explicit `limit`):
-   - key active (`retireAt: null`) or retired and `retireAt > now`, and missing from `keys`:
-     `PUT /api/osc/pat/{key}` (covers a Strom restart and a failed push at activation);
+   - key active (`retireAt: null`) or retired and `retireAt > now`: `PUT /api/osc/pat/{key}`
+     every round, listed in `keys` or not (covers a Strom restart, a failed push at activation,
+     and another tenant deleting or overwriting the key on the shared Strom, whose key store is
+     not tenant-scoped; ADR-015 A15). `PUT` is idempotent. Only keys in the production's own
+     `tamsCredentialKeys` are touched; a key Strom lists that no production owns is left alone;
    - retired and `retireAt <= now`: `DELETE /api/osc/pat/{key}`, then drop it from the doc.
 3. Production delete: `DELETE /api/osc/pat/{key}` for all its keys before the doc is removed
    (segments still parked for that production are then left to Strom's park limits).
@@ -594,14 +603,14 @@ sequenceDiagram
     end
     ST->>OL: GET /productions/:id/tams-capture (poll 5 s)
     OL-->>ST: status per flow (writing / stalled / error)
-    OR->>GW: GET /flows (tags openlive.*), segments
+    OR->>GW: GET /flows (tags openlive-*), segments
     OR->>SM: timeline player tams+https://…/flows/{id}
 
     Note over SM,GW: gateway down → segments park on disk, drainer uploads later
     ST->>OL: POST /productions/:id/deactivate
     OL->>SM: stop + delete flow (PAT key kept, retireAt = now + TAMS_PAT_RETAIN_S)
     loop sweep every TAMS_PAT_SWEEP_S
-        OL->>SM: GET /api/osc/pat; PUT missing keys; DELETE expired keys
+        OL->>SM: GET /api/osc/pat; PUT every unexpired key; DELETE expired keys
     end
 ```
 
