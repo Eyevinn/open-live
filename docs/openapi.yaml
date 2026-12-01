@@ -2307,9 +2307,59 @@ components:
               nullable: true
             flows:
               type: array
-              description: Per-flow capture state from Strom events (filled from OL-81 ticket 4; empty until then).
+              description: >-
+                Per captured flow, from Strom's `TamsSegmentRegistered` / `TamsError`
+                events (kept in memory; empty after a restart until the next event).
+                `capturing` needs every flow `writing`; anything else is `degraded`.
               items:
-                type: object
+                $ref: '#/components/schemas/TamsCaptureFlowStatus'
+
+    TamsCaptureFlowStatus:
+      type: object
+      description: >-
+        One captured flow's runtime state (spec tams-capture.md §3.2). `starting`
+        until the first registered segment (for at most max(3 × segmentMs, 5000) ms
+        after the production went active or open-live started listening, then
+        `stalled`); `writing` while the newest registered segment is younger than
+        max(3 × segmentMs, 5000) ms; `stalled` after that; `error` when the newest
+        event for the block is a `TamsError` (for example the gateway's storage
+        refusing every write).
+      required: [role, sourceId, mixerInput, tamsKey, label, tamsFlowId, lastSegmentEnd, lastSegmentAt, state, lastError]
+      properties:
+        role:
+          type: string
+          enum: [pgm, iso]
+        sourceId:
+          type: string
+          nullable: true
+        mixerInput:
+          type: string
+          nullable: true
+        tamsKey:
+          type: string
+        label:
+          type: string
+        tamsFlowId:
+          type: string
+          nullable: true
+          description: TAMS flow id from the newest `TamsSegmentRegistered`.
+        lastSegmentEnd:
+          type: string
+          nullable: true
+          description: End of the newest registered segment's timerange, `<sec>:<ns>`.
+          example: '1795950000:500000000'
+        lastSegmentAt:
+          type: string
+          format: date-time
+          nullable: true
+        state:
+          type: string
+          enum: [starting, writing, stalled, error]
+        lastError:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: The newest `TamsError` text while `state` is `error`, else null.
 
     SourceCaptureInput:
       type: object

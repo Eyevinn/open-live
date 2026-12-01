@@ -11,7 +11,8 @@ import { StromClient, StromClientError } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { stromBrowserBaseUrl } from '../lib/strom-public-url.js';
 import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js';
-import { discardTamsKey } from '../lib/tams-credentials.js';
+import { deleteAllTamsKeys, discardTamsKey, retireActiveTamsKeys } from '../lib/tams-credentials.js';
+import { startTamsCaptureTracking, stopTamsCaptureTracking, tamsRuntimeLookup } from '../services/tams-capture-state.js';
 import { expandToStoredPadIndex } from '../lib/mixer-input-map.js';
 import { PREVIEW_STREAM_TYPES } from '../lib/commentator-preview.js';
 import { setTally, broadcast, getSubscriberCount, getWatcherCount } from '../services/tally.service.js';
@@ -231,7 +232,7 @@ export function toProductionView<T extends ProductionDoc>(
   const view = {
     ...rest,
     ...(rest.tamsCaptureRun ? { tamsCaptureRun: publicTamsCaptureRun(rest.tamsCaptureRun) as TamsCaptureRun } : {}),
-    tamsCaptureState: tamsCaptureStatus(doc).state,
+    tamsCaptureState: tamsCaptureStatus(doc, tamsRuntimeLookup).state,
   };
   // Each input recorder's block id and Strom directory are internal (OL-32, spec §3.2).
   if (view.inputRecordings) {
@@ -308,6 +309,11 @@ function deactivatedDoc(
     previewWhepUrls: undefined,
     intercomProductionId: undefined,
     intercomManagerOrigin: undefined,
+    // Replay capture (OL-81 #648, spec tams-capture.md §4.6 "Deactivate"): the
+    // run is over, and every active Strom PAT key is retired (kept on Strom
+    // for TAMS_PAT_RETAIN_S so parked segments drain; the sweep deletes it).
+    tamsCaptureRun: undefined,
+    tamsCredentialKeys: retireActiveTamsKeys(doc.tamsCredentialKeys),
     tally: { pgm: null, pvw: null },
     updatedAt: new Date().toISOString(),
   };
@@ -817,6 +823,7 @@ async function runActivationFlow(
   // consult req. 7). A normal deactivate retires it instead (spec §4.6, #648).
   let tamsCredentialKey: string | undefined;
   const discardDyingFlowTamsKey = async (strom: StromClient): Promise<void> => {
+    if (stromFlowId) stopTamsCaptureTracking(productionId, stromFlowId);
     if (!tamsCredentialKey) return;
     const key = tamsCredentialKey;
     tamsCredentialKey = undefined;
@@ -866,7 +873,9 @@ async function runActivationFlow(
     // for the sessions to replay with their receipt times (spec §6, AC 3).
     // Best effort: if the socket is not up in time, part 0 falls back to the
     // later rules as before.
-    if (outputDocs.some((o) => o.outputType === 'recording')) {
+    // Replay capture's TAMS events (OL-81 #648, spec tams-capture.md §4.6
+    // step 4) come over the same socket from the first segment on.
+    if (outputDocs.some((o) => o.outputType === 'recording') || doc.tamsCapture?.enabled === true) {
       recorderEventsHold = holdRecorderEvents();
       await recorderEventsHold.ready(RECORDER_EVENTS_READY_MS);
     }
@@ -935,6 +944,12 @@ async function runActivationFlow(
       tamsCaptureRun: activation.tamsCaptureRun,
     });
     for (const w of activation.warnings) log.warn({ productionId, warning: w.type }, w.message);
+    // Spec §4.6 step 4: listen for this flow's TAMS events, with the ones
+    // received since flows.start replayed. Checked and started in the same
+    // tick, so a deactivate that aborts this run either stops it or prevents it.
+    if (activation.tamsCaptureRun && activation.tamsCaptureRun.flows.length > 0 && !signal.aborted) {
+      startTamsCaptureTracking(productionId, stromFlowId);
+    }
 
     // Step 3: Poll until flow reaches 'playing' or we time out
     const deadline = Date.now() + FLOW_POLL_TIMEOUT_MS;
@@ -1156,6 +1171,7 @@ async function runActivationFlow(
     if (signal.aborted) {
       // Deactivate called during activation — cleanup already handled by deactivate handler,
       // except this run's replay-capture PAT key, which only this run knows about.
+      if (stromFlowId) stopTamsCaptureTracking(productionId, stromFlowId);
       if (tamsCredentialKey) {
         const stromToken = await getStromToken(config.stromToken).catch(() => undefined);
         await discardDyingFlowTamsKey(new StromClient({ baseUrl: config.stromUrl, token: stromToken }));
@@ -1172,6 +1188,7 @@ async function runActivationFlow(
     // activation never moves them.
     forceStopRelaysForDyingFlow();
     await stopLiveRecordingUpload(productionId);
+    if (stromFlowId) stopTamsCaptureTracking(productionId, stromFlowId);
 
     // Best-effort flow cleanup
     if (stromFlowId) {
@@ -1510,12 +1527,18 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
 
       // Stop the live recording part upload with the production (issue #556).
       await stopLiveRecordingUpload(doc._id);
+      // Stop listening for its replay-capture events (OL-81 #648).
+      stopTamsCaptureTracking(doc._id);
 
-      // Stop and delete the Strom flow if one is running
-      if (doc.stromFlowId) {
+      // Stop and delete the Strom flow if one is running; then delete every
+      // Strom PAT key the production owns before the doc goes (spec
+      // tams-capture.md §6 step 3) — parked segments are left to Strom.
+      const hasTamsKeys = (doc.tamsCredentialKeys ?? []).length > 0;
+      if (doc.stromFlowId || hasTamsKeys) {
         const stromToken = await getStromToken(config.stromToken).catch(() => undefined);
         const strom = new StromClient({ baseUrl: config.stromUrl, token: stromToken });
-        await deactivateStromFlow(doc.stromFlowId, strom).catch(() => undefined);
+        if (doc.stromFlowId) await deactivateStromFlow(doc.stromFlowId, strom).catch(() => undefined);
+        if (hasTamsKeys) await deleteAllTamsKeys(strom, doc._id, doc.tamsCredentialKeys);
       }
 
       // Preserve shared-GPU usage BEFORE destroying the doc (issue #500). A
@@ -1702,6 +1725,9 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
     // Stop the live part upload and wait for a running pass, so the sweep below
     // only finds the last part and earlier failures, and never races it (#556).
     const liveSession = await stopLiveRecordingUpload(doc._id);
+    // Stop listening for replay-capture events (OL-81 #648, spec tams-capture.md
+    // §4.6); the doc write below retires the PAT key and clears the run.
+    stopTamsCaptureTracking(doc._id);
     let lastRecordingUpload: RecordingUploadSummary | undefined;
     if (doc.stromFlowId) {
       const stromToken = await getStromToken(config.stromToken).catch((err) => { log.error({ errMsg: err instanceof Error ? err.message : String(err) }, "SAT exchange failed — proceeding without auth"); return undefined; });

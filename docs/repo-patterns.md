@@ -823,3 +823,23 @@ never a raw error object (its `cause` is uncontrolled) or a request body. The PA
 `tamsCredentialKey` for its abort and failure paths. The §4.6 fallback flow is built from the same
 topology minus the TAMS parts (`createFlow(false)`) and never gets a PAT. Retry/backoff in tests:
 `__setTamsRetrySleepForTests`.
+
+## TAMS capture status: events in memory, and every stop path retires the PAT key
+
+Capture status (OL-81 ticket 4, #648) comes from Strom's `TamsSegmentRegistered` / `TamsError`
+on the shared recorder-event socket (`strom-recorder-events.ts`, `onTamsEvent`), folded per
+`(stromFlowId, blockId)` by `services/tams-capture-state.ts` and read through
+`tamsCaptureStatus(doc, tamsRuntimeLookup)` — pass the lookup, or every flow reads
+`starting`/`stalled`. The TAMS replay buffer keeps only the newest segment and error per block (one
+event per segment would otherwise push `RecorderFileChanged` out of the shared 1000-event buffer).
+What Strom sends when the gateway's storage refuses writes (Strom `tams/uploader.rs` @ `1654bec`):
+one `TamsError` when the uploader starts failing, then segments park quietly with no further event,
+so the newest event stays the error (`error`), and without it the flow reads `stalled` after
+`max(3 × segmentMs, 5000)` ms — either way `degraded`, never `capturing`. Tracking starts after
+`tamsCaptureRun` is persisted (with the buffered events replayed; activation holds the socket when
+`tamsCapture.enabled`) and is resumed by `connectDbAndInit()`. Every stop path must
+`stopTamsCaptureTracking()`; `deactivatedDoc()` (both stop paths) and reconcile's flow-lost reset
+clear `tamsCaptureRun` and retire active keys (`retireActiveTamsKeys`, not deleted, so parked
+segments drain); production delete deletes every key on Strom first (`deleteAllTamsKeys`). The
+sweep (`services/tams-credential-sweep.ts`, only with `config.oscPat`) re-pushes every unexpired
+key every round whether Strom lists it or not, and deletes expired ones.

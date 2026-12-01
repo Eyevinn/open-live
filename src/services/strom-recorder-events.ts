@@ -20,6 +20,13 @@
  * time open-live originally received them. Activation holds the socket open
  * from before `flows.start` ({@link holdRecorderEvents}) so those events are
  * received at all.
+ *
+ * The same socket carries the TAMS Output events (OL-81 ticket 4, spec
+ * tams-capture.md §4.6 step 4): `TamsSegmentRegistered` and `TamsError` are
+ * passed to subscribers' `onTamsEvent`. A TAMS Output sends one event per
+ * segment, so its replay buffer keeps only the newest segment and the newest
+ * error per (flow, block) — all the capture status needs — and never crowds
+ * the recorder events out of theirs.
  */
 import { config } from '../config.js';
 import { StromClient, type FlowEvent } from '../lib/strom.js';
@@ -37,8 +44,34 @@ export interface RecorderFileEvent {
   receivedAtMs: number;
 }
 
+/**
+ * A TAMS Output event (Strom `types/src/events.rs` @ `1654bec`): a segment was
+ * uploaded and registered, or an upload/registration failed.
+ */
+export type TamsOutputEvent =
+  | {
+      kind: 'segment';
+      flowId: string;
+      blockId: string;
+      /** TAMS flow id the segment was registered on. */
+      tamsFlowId: string;
+      /** TAMS timerange `[<sec>:<ns>_<sec>:<ns>)`. */
+      timerange: string;
+      receivedAtMs: number;
+    }
+  | {
+      kind: 'error';
+      flowId: string;
+      blockId: string;
+      /** Strom's human-readable error text (upstream-controlled). */
+      error: string;
+      receivedAtMs: number;
+    };
+
 export interface RecorderEventSubscriber {
-  onFileChanged(event: RecorderFileEvent): void;
+  onFileChanged?(event: RecorderFileEvent): void;
+  /** `TamsSegmentRegistered` / `TamsError` (spec tams-capture.md §4.6 step 4). */
+  onTamsEvent?(event: TamsOutputEvent): void;
   /**
    * Runs after every (re)connect of the shared socket, and at subscribe time
    * when the socket is already open. Events sent while it was down are lost.
@@ -85,6 +118,11 @@ let failedAttempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 /** Recent events, oldest first, for replay to a new subscriber of the same flow. */
 let recent: RecorderFileEvent[] = [];
+/**
+ * Newest TAMS segment and newest TAMS error per `flowId\nblockId`, for replay
+ * (Map order = first sighting; pruned by the same TTL and cap as `recent`).
+ */
+let recentTams = new Map<string, { segment?: TamsOutputEvent; error?: TamsOutputEvent }>();
 /** Resolved on the next connect attempt's outcome (open or failure); see {@link holdRecorderEvents}. */
 let attemptWaiters: Array<() => void> = [];
 
@@ -104,9 +142,57 @@ function pruneRecent(now: number): void {
   if (firstFresh < 0) recent = [];
   else if (firstFresh > 0) recent = recent.slice(firstFresh);
   if (recent.length > RECENT_EVENT_MAX) recent = recent.slice(recent.length - RECENT_EVENT_MAX);
+  const fresh = (e: TamsOutputEvent | undefined) => (e && now - e.receivedAtMs <= RECENT_EVENT_TTL_MS ? e : undefined);
+  for (const [key, entry] of recentTams) {
+    const segment = fresh(entry.segment);
+    const error = fresh(entry.error);
+    if (!segment && !error) recentTams.delete(key);
+    else recentTams.set(key, { ...(segment ? { segment } : {}), ...(error ? { error } : {}) });
+  }
+  // Oldest first sighting goes first.
+  for (const key of recentTams.keys()) {
+    if (recentTams.size <= RECENT_EVENT_MAX) break;
+    recentTams.delete(key);
+  }
+}
+
+/** A well-formed `TamsSegmentRegistered` / `TamsError` frame as a {@link TamsOutputEvent}, else null. */
+function toTamsEvent(event: FlowEvent, receivedAtMs: number): TamsOutputEvent | null {
+  if (event.type === 'TamsSegmentRegistered') {
+    const { flow_id, block_id, tams_flow_id, timerange } = event.data ?? ({} as Partial<typeof event.data>);
+    if (typeof flow_id !== 'string' || typeof block_id !== 'string' || typeof tams_flow_id !== 'string' || typeof timerange !== 'string') {
+      return null;
+    }
+    return { kind: 'segment', flowId: flow_id, blockId: block_id, tamsFlowId: tams_flow_id, timerange, receivedAtMs };
+  }
+  if (event.type === 'TamsError') {
+    const { flow_id, block_id, error } = event.data ?? ({} as Partial<typeof event.data>);
+    if (typeof flow_id !== 'string' || typeof block_id !== 'string' || typeof error !== 'string') return null;
+    return { kind: 'error', flowId: flow_id, blockId: block_id, error, receivedAtMs };
+  }
+  return null;
+}
+
+function dispatchTams(tamsEvent: TamsOutputEvent): void {
+  const key = `${tamsEvent.flowId}\n${tamsEvent.blockId}`;
+  recentTams.set(key, { ...recentTams.get(key), [tamsEvent.kind]: tamsEvent });
+  pruneRecent(tamsEvent.receivedAtMs);
+  for (const sub of [...subscribers]) {
+    if (!sub.onTamsEvent) continue;
+    try {
+      sub.onTamsEvent(tamsEvent);
+    } catch (err) {
+      console.error('[strom-recorder-events] subscriber failed on a TAMS event', err);
+    }
+  }
 }
 
 function dispatch(event: FlowEvent): void {
+  if (event.type === 'TamsSegmentRegistered' || event.type === 'TamsError') {
+    const tamsEvent = toTamsEvent(event, Date.now());
+    if (tamsEvent) dispatchTams(tamsEvent);
+    return;
+  }
   if (event.type !== 'RecorderFileChanged') return;
   const { flow_id, block_id, filename, start_utc_us } = event.data ?? ({} as Partial<typeof event.data>);
   if (typeof flow_id !== 'string' || typeof block_id !== 'string' || typeof filename !== 'string') return;
@@ -120,6 +206,7 @@ function dispatch(event: FlowEvent): void {
   recent.push(fileEvent);
   pruneRecent(fileEvent.receivedAtMs);
   for (const sub of [...subscribers]) {
+    if (!sub.onFileChanged) continue;
     try {
       sub.onFileChanged(fileEvent);
     } catch (err) {
@@ -198,6 +285,7 @@ function shutdown(): void {
   // Nothing is received while closed, so nothing older may be replayed later
   // as if it were recent.
   recent = [];
+  recentTams = new Map();
   settleAttemptWaiters();
 }
 
@@ -217,11 +305,26 @@ export function subscribeRecorderEvents(sub: RecorderEventSubscriber, opts: Subs
   subscribers.add(sub);
   if (opts.replayFlowId !== undefined) {
     pruneRecent(Date.now());
-    for (const event of recent.filter((e) => e.flowId === opts.replayFlowId)) {
-      try {
-        sub.onFileChanged(event);
-      } catch (err) {
-        console.error('[strom-recorder-events] subscriber failed on a replayed RecorderFileChanged', err);
+    if (sub.onFileChanged) {
+      for (const event of recent.filter((e) => e.flowId === opts.replayFlowId)) {
+        try {
+          sub.onFileChanged(event);
+        } catch (err) {
+          console.error('[strom-recorder-events] subscriber failed on a replayed RecorderFileChanged', err);
+        }
+      }
+    }
+    if (sub.onTamsEvent) {
+      const replay = [...recentTams.values()]
+        .flatMap((e) => [e.segment, e.error])
+        .filter((e): e is TamsOutputEvent => e !== undefined && e.flowId === opts.replayFlowId)
+        .sort((a, b) => a.receivedAtMs - b.receivedAtMs);
+      for (const event of replay) {
+        try {
+          sub.onTamsEvent(event);
+        } catch (err) {
+          console.error('[strom-recorder-events] subscriber failed on a replayed TAMS event', err);
+        }
       }
     }
   }
@@ -254,7 +357,7 @@ export interface RecorderEventsHold {
  * starts once the flow is `active` (spec §6).
  */
 export function holdRecorderEvents(): RecorderEventsHold {
-  const release = subscribeRecorderEvents({ onFileChanged: () => {} });
+  const release = subscribeRecorderEvents({});
   return {
     ready(timeoutMs: number): Promise<void> {
       if (connected || subscribers.size === 0) return Promise.resolve();

@@ -12,8 +12,8 @@
  * Every write is one insert of the freshly read doc per attempt, retried on a
  * CouchDB conflict up to MAX_DB_WRITE_RETRIES (the `…/record` route's loop).
  *
- * `status.flows` (per-flow state from Strom events) is OL-81 ticket 4 (#648);
- * until then it is an empty list and `status.state` comes from the doc alone.
+ * `status.flows` is the per-flow state from Strom's TAMS events, kept in
+ * memory by `services/tams-capture-state.ts` (OL-81 ticket 4, #648).
  */
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
@@ -36,6 +36,7 @@ import {
   tamsCaptureStatus,
 } from '../lib/tams-capture.js';
 import { getTamsCapability } from '../services/strom-tams-capability.js';
+import { tamsRuntimeLookup } from '../services/tams-capture-state.js';
 
 const MAX_DB_WRITE_RETRIES = 3;
 
@@ -90,14 +91,14 @@ function isLive(doc: ProductionDoc): boolean {
 async function tamsCaptureBody(doc: ProductionDoc) {
   const defaults = tamsCaptureDefaults();
   const settings = effectiveTamsCaptureSettings(doc.tamsCapture, defaults);
-  const status = tamsCaptureStatus(doc);
+  const status = tamsCaptureStatus(doc, tamsRuntimeLookup);
   const capability = await getTamsCapability();
   return {
     settings,
     defaults,
     expectedDelayMs: expectedDelayMs(settings.segmentMs),
     capability: { state: capability.state, ...(capability.reason ? { reason: capability.reason } : {}) },
-    status: { ...status, flows: [] as unknown[] },
+    status,
   };
 }
 

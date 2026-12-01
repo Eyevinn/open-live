@@ -84,7 +84,7 @@ describe('tamsCaptureStatus', () => {
 
   it('is unavailable when active with capture asked for and nothing built, with the warning reason', () => {
     expect(tamsCaptureStatus(doc({ status: 'active', tamsCapture: { enabled: true, connectionId: 'c' } }))).toEqual({
-      state: 'unavailable', reason: null, segmentMs: null, connectionId: 'c',
+      state: 'unavailable', reason: null, segmentMs: null, connectionId: 'c', flows: [],
     });
     expect(
       tamsCaptureStatus(
