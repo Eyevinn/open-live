@@ -803,6 +803,16 @@ export type FlowEvent =
       type: 'RecorderFileChanged'
       data: { flow_id: string; block_id: string; filename: string; start_running_time_ns?: number; start_utc_us?: number }
     }
+  // TAMS Output events (OL-81 ticket 4, spec tams-capture.md §3.2, §4.6 step 4),
+  // shapes from Strom `types/src/events.rs` @ 1654bec. `TamsSegmentRegistered`
+  // follows every registered segment; `TamsError` an upload or registration
+  // failure (sent once when the gateway starts failing, then segments park
+  // quietly: `backend/src/tams/uploader.rs` `upload_segment`).
+  | {
+      type: 'TamsSegmentRegistered'
+      data: { flow_id: string; block_id: string; tams_flow_id: string; object_id?: string; timerange: string }
+    }
+  | { type: 'TamsError'; data: { flow_id: string; block_id: string; error: string } }
   | { type: 'ping' }
 
 // ---------------------------------------------------------------------------

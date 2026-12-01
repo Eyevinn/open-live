@@ -12,7 +12,7 @@
  * production view (`tamsCaptureState`, internal TAMS fields stripped).
  */
 
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { ProductionDoc } from '../db/types.js';
 
@@ -354,5 +354,56 @@ describe('production view (spec §3.4)', () => {
     const body = (await req('GET', '/api/v1/productions')).json() as Array<Record<string, unknown>>;
     expect(body.find((p) => p['_id'] === 'prod-2')!['tamsCaptureState']).toBe('off');
     expect(JSON.stringify(body)).not.toContain('SECRET');
+  });
+});
+
+describe('capture status from Strom events (OL-81 ticket 4, #648)', () => {
+  const FLOW = '0b6c3f4e-3333-4a2b-9c3d-000000000001';
+  const capturing = () => makeProduction({
+    status: 'active',
+    stromFlowId: FLOW,
+    activatedAt: new Date(Date.now() - 1000).toISOString(),
+    tamsCapture: { enabled: true, connectionId: 'tamsconn-1' },
+    tamsCaptureRun: {
+      connectionId: 'tamsconn-1', segmentMs: 1000, credential: 'pushed',
+      flows: [{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'prod-1/pgm', label: 'Match – PGM', blockId: 'b-tams-pgm-SECRET' }],
+    },
+  });
+
+  afterEach(async () => {
+    const { __resetTamsCaptureStateForTests } = await import('../services/tams-capture-state.js');
+    __resetTamsCaptureStateForTests();
+  });
+
+  it('GET …/tams-capture and the production view read capturing, then degraded/error when the store refuses writes', async () => {
+    const { applyTamsEvent } = await import('../services/tams-capture-state.js');
+    productions.set('prod-1', capturing());
+    applyTamsEvent({
+      kind: 'segment', flowId: FLOW, blockId: 'b-tams-pgm-SECRET', tamsFlowId: '3d5c-tams',
+      timerange: '[1795949999:500000000_1795950000:500000000)', receivedAtMs: Date.now(),
+    });
+
+    let res = await req('GET', '/api/v1/productions/prod-1/tams-capture');
+    expect(res.json().status).toMatchObject({
+      state: 'capturing',
+      segmentMs: 1000,
+      connectionId: 'tamsconn-1',
+      flows: [{ role: 'pgm', tamsKey: 'prod-1/pgm', tamsFlowId: '3d5c-tams', lastSegmentEnd: '1795950000:500000000', state: 'writing', lastError: null }],
+    });
+    expect(res.body).not.toContain('SECRET');
+    expect((await req('GET', '/api/v1/productions/prod-1')).json().tamsCaptureState).toBe('capturing');
+
+    applyTamsEvent({
+      kind: 'error', flowId: FLOW, blockId: 'b-tams-pgm-SECRET',
+      error: 'segment upload failed, parked for retry: HTTP 507', receivedAtMs: Date.now() + 1,
+    });
+    res = await req('GET', '/api/v1/productions/prod-1/tams-capture');
+    expect(res.json().status).toMatchObject({
+      state: 'degraded',
+      flows: [{ state: 'error', lastError: 'segment upload failed, parked for retry: HTTP 507' }],
+    });
+    const view = (await req('GET', '/api/v1/productions/prod-1')).json();
+    expect(view.status).toBe('active');
+    expect(view.tamsCaptureState).toBe('degraded');
   });
 });

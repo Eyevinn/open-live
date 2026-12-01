@@ -117,38 +117,149 @@ export function capturedVia(sources: readonly ProductionSourceAssignment[], sour
 /** `status.state` / `tamsCaptureState` (spec §3.2, §3.4). */
 export type TamsCaptureState = 'off' | 'unavailable' | 'capturing' | 'degraded';
 
+/** Per captured flow (spec §3.2 `status.flows[].state`). */
+export type TamsFlowState = 'starting' | 'writing' | 'stalled' | 'error';
+
+/**
+ * What open-live knows about one TAMS Output block from Strom's events
+ * (kept in memory by `services/tams-capture-state.ts`, spec §5.1).
+ */
+export interface TamsBlockRuntime {
+  /** TAMS flow id from the newest `TamsSegmentRegistered`. */
+  tamsFlowId: string | null;
+  /** End of the newest registered segment's timerange, `<sec>:<ns>`. */
+  lastSegmentEnd: string | null;
+  /** When open-live received the newest `TamsSegmentRegistered` (ms). */
+  lastSegmentAtMs: number | null;
+  /** Text of the newest `TamsError` (scrubbed, truncated to 500 chars). */
+  lastError: string | null;
+  /** Which kind the newest event for this block was. */
+  newest: 'segment' | 'error' | null;
+  /** When open-live received that newest event (ms). */
+  newestAtMs: number | null;
+}
+
+/** Read access to that state; `tamsRuntimeLookup` in `services/tams-capture-state.ts`. */
+export interface TamsRuntimeLookup {
+  block(stromFlowId: string, blockId: string): TamsBlockRuntime | undefined;
+  /** When open-live started listening for `stromFlowId`'s events (ms), if it does. */
+  trackedSinceMs(stromFlowId: string): number | undefined;
+}
+
+/** A lookup that knows nothing: every flow reads `starting`, then `stalled`. */
+export const NO_TAMS_RUNTIME: TamsRuntimeLookup = { block: () => undefined, trackedSinceMs: () => undefined };
+
+/**
+ * How long a flow may go without a registered segment before it reads
+ * `stalled`: `max(3 × segmentMs, 5000)` ms (spec §3.2).
+ */
+export function tamsStallThresholdMs(segmentMs: number): number {
+  return Math.max(3 * segmentMs, 5000);
+}
+
+/**
+ * One flow's state (spec §3.2):
+ *  - `error` when the newest event for the block is a `TamsError`;
+ *  - `writing` while the newest `TamsSegmentRegistered` is younger than
+ *    {@link tamsStallThresholdMs};
+ *  - `stalled` once it is older: the gateway answers but nothing lands (its
+ *    storage refuses every write, #648 comment), or Strom stopped sending;
+ *  - `starting` before the first segment, but only for that same threshold
+ *    after `sinceMs` (the later of the production going active and open-live
+ *    listening for the flow). A flow that never registers a segment is
+ *    `stalled` after that, not `starting` forever.
+ */
+export function tamsFlowState(
+  rt: TamsBlockRuntime | undefined,
+  segmentMs: number,
+  nowMs: number,
+  sinceMs: number,
+): TamsFlowState {
+  if (rt?.newest === 'error') return 'error';
+  const threshold = tamsStallThresholdMs(segmentMs);
+  if (rt?.lastSegmentAtMs != null) return nowMs - rt.lastSegmentAtMs < threshold ? 'writing' : 'stalled';
+  return nowMs - sinceMs < threshold ? 'starting' : 'stalled';
+}
+
+/** One entry of `status.flows` (spec §3.2). */
+export interface TamsCaptureFlowStatus {
+  role: 'pgm' | 'iso';
+  sourceId: string | null;
+  mixerInput: string | null;
+  tamsKey: string;
+  label: string;
+  tamsFlowId: string | null;
+  lastSegmentEnd: string | null;
+  lastSegmentAt: string | null;
+  state: TamsFlowState;
+  /** The newest `TamsError` text while `state` is `error`, else null. */
+  lastError: string | null;
+}
+
 export interface TamsCaptureStatus {
   state: TamsCaptureState;
   /** `unavailable`: the `tams-capture-unavailable` warning reason, when one was recorded. */
   reason: TamsCaptureUnavailableReason | null;
   segmentMs: number | null;
   connectionId: string | null;
+  flows: TamsCaptureFlowStatus[];
 }
 
 /**
- * The capture state from what the production document holds (spec §3.2):
+ * The capture state (spec §3.2):
  *  - `off`: not active, or capture not asked for;
  *  - `unavailable`: active, capture asked for, nothing built (`reason` from the
  *    activation's `tams-capture-unavailable` warning when there is one);
- *  - a built run (`tamsCaptureRun`) whose per-flow state is not known yet reads
- *    `degraded`: every flow is `starting` until its first segment event, and
- *    `capturing` needs every flow `writing`. Per-flow state from Strom events
- *    (`status.flows`) is OL-81 ticket 4 (#648).
+ *  - a built run (`tamsCaptureRun`): `capturing` when every flow is `writing`,
+ *    else `degraded` — so a production that is `active` while its gateway's
+ *    storage refuses every write reads `degraded`, never `capturing`.
+ * Per-flow state comes from Strom events through `runtime` (callers pass
+ * `tamsRuntimeLookup`); without it every flow reads `starting`/`stalled`.
  */
-export function tamsCaptureStatus(doc: Pick<ProductionDoc, 'status' | 'tamsCapture' | 'tamsCaptureRun' | 'activationWarnings'>): TamsCaptureStatus {
+export function tamsCaptureStatus(
+  doc: Pick<ProductionDoc, 'status' | 'tamsCapture' | 'tamsCaptureRun' | 'activationWarnings' | 'stromFlowId' | 'activatedAt'>,
+  runtime: TamsRuntimeLookup = NO_TAMS_RUNTIME,
+  nowMs: number = Date.now(),
+): TamsCaptureStatus {
   const run = doc.tamsCaptureRun;
-  if (doc.status !== 'active') return { state: 'off', reason: null, segmentMs: null, connectionId: null };
+  if (doc.status !== 'active') return { state: 'off', reason: null, segmentMs: null, connectionId: null, flows: [] };
   if (run && run.flows.length > 0) {
-    return { state: 'degraded', reason: null, segmentMs: run.segmentMs, connectionId: run.connectionId };
+    const activeMs = doc.activatedAt ? Date.parse(doc.activatedAt) : NaN;
+    const trackedMs = doc.stromFlowId ? runtime.trackedSinceMs(doc.stromFlowId) : undefined;
+    const sinceMs = Math.max(Number.isFinite(activeMs) ? activeMs : -Infinity, trackedMs ?? -Infinity);
+    const anchorMs = Number.isFinite(sinceMs) ? sinceMs : nowMs;
+    const flows = run.flows.map((f): TamsCaptureFlowStatus => {
+      const rt = doc.stromFlowId ? runtime.block(doc.stromFlowId, f.blockId) : undefined;
+      const state = tamsFlowState(rt, run.segmentMs, nowMs, anchorMs);
+      return {
+        role: f.role,
+        sourceId: f.sourceId,
+        mixerInput: f.mixerInput,
+        tamsKey: f.tamsKey,
+        label: f.label,
+        tamsFlowId: rt?.tamsFlowId ?? null,
+        lastSegmentEnd: rt?.lastSegmentEnd ?? null,
+        lastSegmentAt: rt?.lastSegmentAtMs != null ? new Date(rt.lastSegmentAtMs).toISOString() : null,
+        state,
+        lastError: state === 'error' ? rt?.lastError ?? null : null,
+      };
+    });
+    return {
+      state: flows.every((f) => f.state === 'writing') ? 'capturing' : 'degraded',
+      reason: null,
+      segmentMs: run.segmentMs,
+      connectionId: run.connectionId,
+      flows,
+    };
   }
   const warning = doc.activationWarnings?.find((w) => w.type === 'tams-capture-unavailable');
   if (warning && warning.type === 'tams-capture-unavailable') {
-    return { state: 'unavailable', reason: warning.reason, segmentMs: null, connectionId: doc.tamsCapture?.connectionId ?? null };
+    return { state: 'unavailable', reason: warning.reason, segmentMs: null, connectionId: doc.tamsCapture?.connectionId ?? null, flows: [] };
   }
   if (doc.tamsCapture?.enabled === true) {
-    return { state: 'unavailable', reason: null, segmentMs: null, connectionId: doc.tamsCapture.connectionId ?? null };
+    return { state: 'unavailable', reason: null, segmentMs: null, connectionId: doc.tamsCapture.connectionId ?? null, flows: [] };
   }
-  return { state: 'off', reason: null, segmentMs: null, connectionId: null };
+  return { state: 'off', reason: null, segmentMs: null, connectionId: null, flows: [] };
 }
 
 /** `tamsCaptureRun` without the internal `flows[].blockId` (spec §3.4). */

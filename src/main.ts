@@ -1,6 +1,7 @@
 import { config, objectStorageMissingVars } from './config.js';
 import { startIdleWatchdog } from './services/idle-watchdog.js';
 import { startGpuUsageSweep, stopGpuUsageSweep } from './services/gpu-usage.js';
+import { stopTamsCredentialSweep } from './services/tams-credential-sweep.js';
 import { startPortReservation, stopPortReservation } from './services/port-reservation.js';
 import { warmStromCapabilities } from './services/strom-capabilities.js';
 import { connectDbAndInit, startDbConnectRetry, stopDbConnectRetry } from './lib/post-connect-init.js';
@@ -132,6 +133,7 @@ async function main() {
     setTimeout(() => process.exit(1), 5000).unref();
     void (async () => {
       stopGpuUsageSweep();
+      stopTamsCredentialSweep();
       stopDbConnectRetry();
       await stopPortReservation(app.log);
       await app.close();

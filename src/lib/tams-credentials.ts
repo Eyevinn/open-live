@@ -363,3 +363,66 @@ export async function discardTamsKey(
     });
   }
 }
+
+// ---------------------------------------------------------------------------
+// Deactivate, production delete and the key sweep (spec §4.6, §6; #648)
+// ---------------------------------------------------------------------------
+
+/**
+ * Deactivate (both stop paths, spec §4.6): every active key (`retireAt: null`)
+ * gets `retireAt = now + TAMS_PAT_RETAIN_S`, so the PAT stays on Strom while
+ * parked segments drain and the sweep deletes it afterwards. Retired keys keep
+ * their time. Pure; `undefined` when there are no keys.
+ */
+export function retireActiveTamsKeys(
+  keys: readonly TamsCredentialKey[] | undefined,
+  nowMs: number = Date.now(),
+  retainS: number = config.tamsPatRetainS,
+): TamsCredentialKey[] | undefined {
+  if (!keys || keys.length === 0) return undefined;
+  const retireAt = new Date(nowMs + retainS * 1000).toISOString();
+  return keys.map((k) => (k.retireAt === null ? { stromFlowId: k.stromFlowId, retireAt } : k));
+}
+
+/**
+ * Production delete (spec §6 step 3): `DELETE /api/osc/pat/{key}` for every
+ * key the production owns, before the doc is removed. A 404 counts as done.
+ * Never throws; a failure is logged with the key only (Strom holds PATs in
+ * memory, so a key left behind is gone at its next restart). Returns the keys
+ * that could not be deleted.
+ */
+export async function deleteAllTamsKeys(
+  strom: Pick<StromClient, 'osc'>,
+  productionId: string,
+  keys: readonly TamsCredentialKey[] | undefined,
+): Promise<string[]> {
+  const failed: string[] = [];
+  for (const { stromFlowId } of keys ?? []) {
+    try {
+      await strom.osc.deletePat(stromFlowId);
+    } catch (err) {
+      const status = failureStatus(err);
+      if (status === 404) continue;
+      failed.push(stromFlowId);
+      console.warn('[tams-capture] PAT key delete on Strom failed at production delete', { productionId, stromFlowId, status });
+    }
+  }
+  return failed;
+}
+
+/**
+ * Key sweep (spec §6): drop the keys in `stromFlowIds` whose Strom PAT was
+ * deleted. Re-checked on the fresh doc: only a key that is still retired with
+ * `retireAt <= now` is dropped, so a concurrent change wins.
+ */
+export async function dropExpiredTamsKeys(
+  productionId: string,
+  stromFlowIds: readonly string[],
+  nowMs: number = Date.now(),
+): Promise<void> {
+  const ids = new Set(stromFlowIds);
+  await mutateCredentialKeys(productionId, (keys) => {
+    const next = keys.filter((k) => !(ids.has(k.stromFlowId) && k.retireAt !== null && Date.parse(k.retireAt) <= nowMs));
+    return next.length === keys.length ? null : next;
+  });
+}

@@ -34,6 +34,8 @@ import { migrateAudioChannelOrder } from '../services/migrate-audio-channel-orde
 import { migrateRecordingKind } from '../services/migrate-recording-kind.js';
 import { reconcileProductionStatuses } from '../services/reconcile.js';
 import { resumeLiveRecordingUploads } from '../services/live-recording-upload.js';
+import { resumeTamsCaptureTracking } from '../services/tams-capture-state.js';
+import { startTamsCredentialSweep } from '../services/tams-credential-sweep.js';
 
 let inFlight: Promise<void> | null = null;
 /** True once the once-only steps (fixtures, migrations, reconcile, resume) have run. */
@@ -116,6 +118,11 @@ async function runOnceSteps(log: FastifyBaseLogger): Promise<void> {
   // Productions still live after a restart: upload the recording parts that
   // closed while open-live was down, and keep uploading (issue #556).
   await resumeLiveRecordingUploads(log);
+  // Replay capture (OL-81 #648, spec tams-capture.md §4.6, §6): listen again
+  // for the TAMS events of productions still live, and start the Strom PAT key
+  // sweep (only with an OSC access token; it re-pushes keys a Strom restart lost).
+  await resumeTamsCaptureTracking(log);
+  startTamsCredentialSweep(log);
 }
 
 /**

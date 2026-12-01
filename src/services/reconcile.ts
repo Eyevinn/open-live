@@ -5,6 +5,7 @@ import { StromClient } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { sweepGuestsOnProductionEnd } from './guest-sweep.js';
 import { stoppedStatus } from '../lib/production-health.js';
+import { retireActiveTamsKeys } from '../lib/tams-credentials.js';
 import type { ProductionDoc } from '../db/types.js';
 
 /**
@@ -111,6 +112,10 @@ export async function reconcileProductionStatuses(
           recorderType: undefined,
           recording: undefined,
           inputRecordings: undefined,
+          // The flow is gone: its replay capture is over and its PAT key is
+          // retired, as on deactivate (OL-81 #648, spec tams-capture.md §4.6).
+          tamsCaptureRun: undefined,
+          tamsCredentialKeys: retireActiveTamsKeys(doc.tamsCredentialKeys),
           updatedAt: new Date().toISOString(),
         } as ProductionDoc);
         log.info({ productionId: doc._id, status: nextStatus }, '[reconcile] Reset stale production');
