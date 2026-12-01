@@ -111,7 +111,9 @@ Request:
 Cross-field refusals (`400`):
 
 - `authMode: osc` with a host that is not an HTTPS OSC host of `oscServiceId`
-  (`<tenant>-<name>.<oscServiceId>.auto.prod.osaas.io` form): Strom would refuse the build
+  (`<tenant>-<name>.<oscServiceId>.<…>.osaas.io` form, any OSC region — e.g. `auto.prod` or
+  `auto.prod-se` — with at least one label between `<oscServiceId>` and `osaas.io` and no empty
+  labels; same rule as Strom's `service_id_of_host`, `backend/src/osc/mod.rs`): Strom would refuse the build
   (`tams/auth.rs:47-62`). Message: `osc auth needs an https OSC host of service <id>`.
 - `authMode: static` with an OSC host: `the OSC gateway only accepts OSC service tokens; use authMode osc`.
 

@@ -20,6 +20,7 @@ import {
 import { resetKeyCache } from '../lib/srt-passphrase-crypto.js';
 
 const OSC_HOST = 'acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io';
+const OSC_HOST_SE = 'olivedev-openreplaytams.eyevinn-tams-gateway.auto.prod-se.osaas.io';
 
 describe('token encryption', () => {
   beforeEach(() => {
@@ -47,7 +48,7 @@ describe('token encryption', () => {
 });
 
 describe('isOscServiceHost / inferTamsAuthMode', () => {
-  it('matches <tenant>-<name>.<serviceId>.auto.prod.osaas.io only', () => {
+  it('matches <tenant>-<name>.<serviceId>.auto.prod.osaas.io', () => {
     expect(isOscServiceHost(OSC_HOST, DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(true);
     expect(isOscServiceHost(OSC_HOST.toUpperCase(), DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(true);
     expect(isOscServiceHost(OSC_HOST, 'eyevinn-other')).toBe(false);
@@ -55,6 +56,36 @@ describe('isOscServiceHost / inferTamsAuthMode', () => {
     expect(isOscServiceHost('a.b-c.eyevinn-tams-gateway.auto.prod.osaas.io', DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(false);
     expect(isOscServiceHost('eyevinn-tams-gateway.auto.prod.osaas.io', DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(false);
     expect(isOscServiceHost('acme-x.eyevinn-tams-gateway.auto.prod.osaas.io.evil.com', DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(false);
+  });
+
+  it('accepts any OSC region (Strom service_id_of_host rule)', () => {
+    expect(isOscServiceHost('acme-tams.eyevinn-tams-gateway.auto.prod-se.osaas.io', DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(true);
+    expect(isOscServiceHost(OSC_HOST_SE, DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(true);
+    expect(isOscServiceHost(`${OSC_HOST_SE}.`, DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(true);
+    expect(isOscServiceHost(OSC_HOST, DEFAULT_TAMS_OSC_SERVICE_ID)).toBe(true);
+  });
+
+  it('refuses malformed or foreign hosts in any region', () => {
+    const id = DEFAULT_TAMS_OSC_SERVICE_ID;
+    // wrong service label
+    expect(isOscServiceHost('acme-tams.eyevinn-other.auto.prod-se.osaas.io', id)).toBe(false);
+    // service id only as a suffix / prefix of another label
+    expect(isOscServiceHost('acme-tams.x-eyevinn-tams-gateway.auto.prod-se.osaas.io', id)).toBe(false);
+    expect(isOscServiceHost('acme-tams.eyevinn-tams-gateway-x.auto.prod-se.osaas.io', id)).toBe(false);
+    // missing tenant-instance label
+    expect(isOscServiceHost('eyevinn-tams-gateway.auto.prod-se.osaas.io', id)).toBe(false);
+    expect(isOscServiceHost('acme.eyevinn-tams-gateway.auto.prod-se.osaas.io', id)).toBe(false);
+    // empty labels
+    expect(isOscServiceHost('a-b.eyevinn-tams-gateway..osaas.io', id)).toBe(false);
+    expect(isOscServiceHost('a-b.eyevinn-tams-gateway.auto..prod-se.osaas.io', id)).toBe(false);
+    expect(isOscServiceHost('.a-b.eyevinn-tams-gateway.auto.prod-se.osaas.io', id)).toBe(false);
+    // nothing between the service label and osaas.io
+    expect(isOscServiceHost('a-b.eyevinn-tams-gateway.osaas.io', id)).toBe(false);
+    expect(isOscServiceHost('eyevinn-tams-gateway.osaas.io', id)).toBe(false);
+    // non-osaas host
+    expect(isOscServiceHost('a-b.eyevinn-tams-gateway.auto.prod-se.example.com', id)).toBe(false);
+    expect(isOscServiceHost('a-b.eyevinn-tams-gateway.auto.prod-se.osaas.io.evil.com', id)).toBe(false);
+    expect(isOscServiceHost('a-b.eyevinn-tams-gateway.auto.prod-se.notosaas.io', id)).toBe(false);
   });
 
   it('infers osc for any osaas.io host, static otherwise', () => {
@@ -72,6 +103,19 @@ describe('validateTamsTarget', () => {
       authMode: 'osc',
       modeOverridden: false,
       oscServiceId: DEFAULT_TAMS_OSC_SERVICE_ID,
+    });
+  });
+
+  it('osc: accepts a prod-se regional gateway', () => {
+    expect(validateTamsTarget({ gatewayUrl: `https://${OSC_HOST_SE}`, authMode: 'osc' }, [])).toEqual({
+      gatewayUrl: `https://${OSC_HOST_SE}`,
+      authMode: 'osc',
+      modeOverridden: true,
+      oscServiceId: DEFAULT_TAMS_OSC_SERVICE_ID,
+    });
+    expect(validateTamsTarget({ gatewayUrl: `https://${OSC_HOST_SE}` }, [])).toMatchObject({
+      authMode: 'osc',
+      modeOverridden: false,
     });
   });
 
