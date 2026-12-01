@@ -274,6 +274,12 @@ export async function buildServer(opts: BuildServerOptions = {}) {
           'api_token',
           '*.api_token',
           '*.properties.api_token',
+          // The OSC PAT pushed to Strom per flow (OL-81 #647, ADR-015 D7a):
+          // the `PUT /api/osc/pat/{key}` body field and the config key.
+          'pat',
+          '*.pat',
+          'oscPat',
+          '*.oscPat',
           '*.srt_uri',
           '*.passphrase',
           '*.streamid',

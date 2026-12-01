@@ -808,3 +808,18 @@ production's connection is referenced by **name** (`tamsCapture.connectionName`)
 case-insensitively on import; no match imports capture with `enabled: false`. `parseIntRangeEnv`
 (`src/config.ts`) now throws `FatalStartupError` for an out-of-range value (spec §9.1), so every
 setting parsed with it fails startup without a retry loop.
+
+## TAMS PAT push: secrets are scrubbed by value, and every dying flow takes its PAT key with it
+
+The flow generator (OL-81 ticket 3, #647) pushes the instance OSC PAT to Strom per flow
+(`StromClient.osc.setPat`, `src/lib/tams-credentials.ts`). Key-based log redaction cannot catch a
+secret that an upstream service echoes inside an error *string*, so `StromClientError` and the
+OSC token-exchange error run their text through `scrubSecrets()` (`src/lib/secret-scrub.ts`,
+instance secrets registered by `config.ts` as a getter); pass a per-call secret (a decrypted static
+TAMS token) as `extra`. Log `{ productionId, stromFlowId, attempt, status }` and a scrubbed message,
+never a raw error object (its `cause` is uncontrolled) or a request body. The PAT key is written to
+`tamsCredentialKeys` *before* the PUT; any path that deletes a flow before it goes live must call
+`discardTamsKey` (DELETE on Strom, else `retireAt = now`) — `runActivationFlow` tracks the key in
+`tamsCredentialKey` for its abort and failure paths. The §4.6 fallback flow is built from the same
+topology minus the TAMS parts (`createFlow(false)`) and never gets a PAT. Retry/backoff in tests:
+`__setTamsRetrySleepForTests`.

@@ -447,7 +447,11 @@ Rules:
 After `flows.create` returns `flowId` and before `flows.start`:
 
 1. If any TAMS block uses `osc`: `PUT /api/osc/pat/{flowId}` with `{ "pat": config.oscPat }`
-   (new `StromClient.osc.setPat(key, pat)`; one retry after 1 s). On failure: keep the blocks
+   (new `StromClient.osc.setPat(key, pat)`). The key is written to `tamsCredentialKeys` first.
+   A transient refusal (`403` with `not_entitled`, `429`, `5xx`, network error or timeout) is
+   retried up to 5 attempts, 0.8 to 2.5 s apart with jitter, none started after 20 s, stopped by an
+   abort; `401` and other `403` fail at once (ADR-015 A15). Each PAT call to Strom
+   (`setPat`/`deletePat`/`listPats`) times out after 5 s, which counts as a network failure. On failure: keep the blocks
    (Strom only warns; segments park), add the key to `tamsCredentialKeys` so the sweep (§6) keeps
    trying, and set `tamsCaptureRun.credential = "pending"`. Never log the request body.
 2. `flows.start(flowId)`. If it fails **and** the flow has TAMS blocks: delete the flow, clear the
@@ -551,8 +555,11 @@ in `connectDbAndInit()` (repo-patterns: CouchDB at boot), only when `config.oscP
 
 1. `GET /api/osc/pat` → `keys` registered on Strom.
 2. For each production with `tamsCredentialKeys` (CouchDB `find` with explicit `limit`):
-   - key active (`retireAt: null`) or retired and `retireAt > now`, and missing from `keys`:
-     `PUT /api/osc/pat/{key}` (covers a Strom restart and a failed push at activation);
+   - key active (`retireAt: null`) or retired and `retireAt > now`: `PUT /api/osc/pat/{key}`
+     every round, listed in `keys` or not (covers a Strom restart, a failed push at activation,
+     and another tenant deleting or overwriting the key on the shared Strom, whose key store is
+     not tenant-scoped; ADR-015 A15). `PUT` is idempotent. Only keys in the production's own
+     `tamsCredentialKeys` are touched; a key Strom lists that no production owns is left alone;
    - retired and `retireAt <= now`: `DELETE /api/osc/pat/{key}`, then drop it from the doc.
 3. Production delete: `DELETE /api/osc/pat/{key}` for all its keys before the doc is removed
    (segments still parked for that production are then left to Strom's park limits).
@@ -612,7 +619,7 @@ sequenceDiagram
     ST->>OL: POST /productions/:id/deactivate
     OL->>SM: stop + delete flow (PAT key kept, retireAt = now + TAMS_PAT_RETAIN_S)
     loop sweep every TAMS_PAT_SWEEP_S
-        OL->>SM: GET /api/osc/pat; PUT missing keys; DELETE expired keys
+        OL->>SM: GET /api/osc/pat; PUT every unexpired key; DELETE expired keys
     end
 ```
 

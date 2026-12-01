@@ -201,8 +201,9 @@ Constraints:
    - Lifetime: the key stays registered while the flow runs and for `TAMS_PAT_RETAIN_S`
      (default 86 400 s) after deactivate, so the server-wide drainer can still upload what was
      parked (it looks the PAT up by the same flow id, `drain.rs:36-41`). A periodic sweep re-pushes
-     every key that should be registered but is missing from `GET /api/osc/pat` (Strom restarted:
-     PATs are memory-only) and deletes expired ones; production delete deletes its keys at once.
+     every key that should be registered, whether or not `GET /api/osc/pat` lists it [A15] (Strom
+     restarted: PATs are memory-only; and the key store is not tenant-scoped, so a listed key may
+     hold another value) and deletes expired ones; production delete deletes its keys at once.
    - `static`: the decrypted token goes in the block's `api_token`. Only for self-hosted gateways
      that set `API_TOKEN`; refused for an OSC gateway host (its gate accepts only SATs).
    - What it needs on OSC: nothing new to provision on the platform. It needs (1) the
@@ -357,3 +358,14 @@ is why the default is 1000 ms, not the minimum.
   found 0 flows where `tag.plain=p1` found 1; only a backslash-escaped dot matched. A consumer that
   does not escape gets an empty list and no error. No flow carried the tags yet (the flow generator
   writes them first, #647), so the rename costs nothing. Decided by the team on #647 (2026-11-30).
+- **[A15]** PAT push hardening from the `security-engineer` review on #647 (Decision 7a, spec §4.6,
+  §6): the push at activation retries a transient refusal (`403` whose body says `not_entitled`,
+  `429`, `5xx`, a network error or timeout; at most 5 attempts spaced 0.8 to 2.5 s with jitter,
+  none started after 20 s, stopped by an abort; `401` and any other `403` fail at once) instead of
+  one retry after 1 s, and so does the SAT probe of §4.2. Each PAT call to Strom times out after
+  5 s. Because Strom's `/api/osc/pat` is not tenant-scoped (another tenant
+  on the shared Strom can delete or overwrite a key), the sweep re-pushes every active or unexpired
+  key each round instead of only the keys missing from `GET /api/osc/pat`, and only ever acts on keys
+  the production owns (`tamsCredentialKeys`). Every path that deletes a flow before it goes live
+  (start failure, the §4.6 fallback, an aborted or failed activation) also deletes its key (or
+  retires it now when the delete fails).

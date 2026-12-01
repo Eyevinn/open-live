@@ -9,6 +9,8 @@
  *   (used by the intercom-manager client in `INTERCOM_MANAGER_AUTH_MODE=osc`).
  */
 
+import { scrubSecrets } from './secret-scrub.js'
+
 const TOKEN_EXCHANGE_URL = 'https://token.svc.prod.osaas.io/servicetoken'
 const STROM_SERVICE_ID = 'eyevinn-strom'
 const REFRESH_BUFFER_MS = 5 * 60 * 1000 // refresh 5 min before expiry
@@ -97,7 +99,10 @@ export async function getOscServiceToken(pat: string, serviceId: string): Promis
     .then(async (res) => {
       if (!res.ok) {
         const body = await res.text()
-        throw new Error(`SAT exchange failed: ${res.status} ${res.statusText} — ${body.slice(0, 200)}`)
+        // Scrubbed by value before truncation (OL-81 #647, security consult
+        // req. 3): the token service's error body may echo the PAT, and this
+        // message reaches logs and activation warnings.
+        throw new Error(`SAT exchange failed: ${res.status} ${res.statusText} — ${scrubSecrets(body, [pat]).slice(0, 200)}`)
       }
       const data = (await res.json()) as { token: string; expiry: number }
       const entry = { token: data.token, expiresAt: data.expiry * 1000 }

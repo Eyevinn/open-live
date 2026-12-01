@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
-  RecorderType, ActiveInputRecording,
+  RecorderType, ActiveInputRecording, TamsCaptureRun,
 } from '../db/types.js';
 import { getSourcesDb, getGraphicsDb } from '../db/index.js';
 import { deserializeClipReference } from './clip-reference.js';
-import { StromClient, type BlockDefinition } from './strom.js';
+import { StromClient, StromClientError, type BlockDefinition } from './strom.js';
 import { config } from '../config.js';
 import { DEFAULT_FLOW, type FlowTopology } from './default-flow.js';
 import { decryptAddressPassphrase } from './srt-passphrase-crypto.js';
@@ -20,6 +20,10 @@ import { PREVIEW_STREAM_TYPES } from './commentator-preview.js';
 import { inputRecordingDir, inputRecordingPrefix, planInputRecordings } from './input-recording.js';
 import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reservation.js';
 import { listenerPortRequest } from '../services/listener-ports.js';
+import { effectiveTamsCaptureSettings, stromHasTamsCapture } from './tams-capture.js';
+import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
+import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
+import { scrubbedErrorMessage, truncateText } from './secret-scrub.js';
 
 /**
  * Generates a Strom flow from a template + source assignments,
@@ -102,6 +106,26 @@ export interface ActivationResult {
    * productions. Returned so the activation route can persist it on the doc.
    */
   mixerInputMap: Record<string, number>;
+  /**
+   * What replay capture (TAMS, OL-81) this activation built (spec §4.6 step 3,
+   * §5.1), persisted as `ProductionDoc.tamsCaptureRun`. Undefined when no TAMS
+   * block is in the running flow (capture off, unavailable, or the §4.6
+   * fallback ran). Holds no secret.
+   */
+  tamsCaptureRun?: TamsCaptureRun;
+  /**
+   * The Strom PAT key (= `flowId`) recorded in `tamsCredentialKeys` for this
+   * flow, when one was (an `osc` capture). The activation route discards it
+   * (DELETE on Strom, else `retireAt = now`) on every path that deletes the
+   * flow before the production goes live (security consult req. 7).
+   */
+  tamsCredentialKey?: string;
+}
+
+/** Optional inputs of {@link activateStromFlow}. */
+export interface ActivateStromFlowOptions {
+  /** The activation run's abort signal: stops the TAMS credential retries (spec §4.6). */
+  signal?: AbortSignal;
 }
 
 export type { ActivationWarning, AudioStreamNotAppliedReason };
@@ -265,6 +289,7 @@ export async function activateStromFlow(
   strom: StromClient,
   stromUrl?: string,
   outputDocs?: OutputDoc[],
+  options: ActivateStromFlowOptions = {},
 ): Promise<ActivationResult> {
   // Load all assigned real sources — skip any whose source doc no longer exists
   // (e.g. source was deleted while assigned to this production).
@@ -1618,31 +1643,82 @@ export async function activateStromFlow(
     }
   }
 
-  // POST /api/flows takes the full Flow struct. The server requires 'id' in the
-  // body but overwrites it with a new UUID — always use created.flow.id for
-  // all subsequent calls.
-  const flowName = `${production.name}-${randomUUID().slice(0, 8)}`;
-  const created = await strom.flows.create({
-    id: randomUUID(),
-    name: flowName,
-    properties: {
-      description: `prod:${production._id}`,
-      ephemeral: true,
-      ...(clockType ? { clock_type: clockType } : {}),
-    },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    elements: flow.elements as any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    blocks: flow.blocks as any,
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    links: flow.links as any,
-  });
+  // Replay capture to TAMS (OL-81, spec §4.1-§4.5). Built as a separate set of
+  // blocks/elements/links appended to the flow, so the §4.6 fallback can create
+  // the very same flow without them. Read only when capture is enabled.
+  let tamsParts: TamsFlowParts | null = null;
+  let tamsConnection: TamsBlockConnection | null = null;
+  let tamsConnectionId: string | null = null;
+  const tamsSettings = effectiveTamsCaptureSettings(production.tamsCapture);
+  if (tamsSettings.enabled) {
+    if (!stromHasTamsCapture(await getStromBlocks())) {
+      warnings.push({
+        type: 'tams-capture-unavailable',
+        reason: 'strom-capability-missing',
+        message:
+          'Replay capture is off for this broadcast: this Strom has no TAMS Output with segment_duration_ms ' +
+          'and tams_key (needs a Strom release after v0.8.4).',
+      });
+    } else {
+      const resolved = await resolveTamsConnection(tamsSettings.connectionId ?? undefined, {
+        productionId: production._id,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      if (!resolved.ok) {
+        warnings.push({ type: 'tams-capture-unavailable', reason: resolved.reason, message: resolved.message });
+      } else {
+        // Taps are AFTER the input's time_offset blocks (ADR-015 D4): what the
+        // mixer sees, so every angle and PGM line up at one TAI instant.
+        const selection = selectTamsInputs(
+          liveAssignments,
+          (mixerInput) => mixerInput in sourceOffsetBlockIds,
+          config.tamsMaxInputs,
+        );
+        warnings.push(...selection.warnings);
+        const program = tamsSettings.program && mixerBlockId
+          ? { videoPad: `${mixerBlockId}:pgm_out`, audioPad: mainAudioSource }
+          : null;
+        const inputs = selection.selected.map((a) => {
+          const source = sourceMap.get(a.sourceId) ?? (VIRTUAL_SOURCES[a.sourceId] as SourceDoc | undefined);
+          const audioOffset = sourceAudioOffsetBlockIds[a.mixerInput];
+          return {
+            mixerInput: a.mixerInput,
+            sourceId: a.sourceId,
+            padIndex: parseInt(/video_in_(\d+)$/.exec(a.mixerInput)?.[1] ?? '0', 10),
+            name: multiviewLabels.get(a.mixerInput) ?? source?.name ?? a.mixerInput,
+            videoPad: `${sourceOffsetBlockIds[a.mixerInput]}:out`,
+            audioPad: audioOffset ? `${audioOffset}:out` : null,
+          };
+        });
+        if (program || inputs.length > 0) {
+          tamsConnection = resolved.connection;
+          tamsConnectionId = resolved.connectionId;
+          tamsParts = buildTamsBlocks({
+            productionId: production._id,
+            productionName: production.name,
+            endpointSuffix,
+            segmentMs: tamsSettings.segmentMs,
+            retentionS: tamsSettings.retentionS,
+            container: tamsSettings.container,
+            videoBitrateKbps: tamsSettings.videoBitrateKbps,
+            connection: resolved.connection,
+            pgmResolution,
+            ...(pgmFramerate !== undefined ? { pgmFramerate } : {}),
+            program,
+            inputs,
+            position: { x: COL_OUTPUT + 800, y: ROW_START, rowHeight: ROW_H },
+          });
+        }
+      }
+    }
+  }
+  // A static connection's decrypted token, scrubbed by value from any Strom
+  // error text below (consult req. 3). Local to this activation only.
+  const tamsSecrets = tamsConnection?.authMode === 'static' && tamsConnection.apiToken ? [tamsConnection.apiToken] : [];
 
-  const flowId = created.flow.id;
-
-  // Tell Strom which of our reserved ports this flow binds, so they are not
+  // Tell Strom which of our reserved ports a flow binds, so they are not
   // reclaimed under a running pipeline if this instance dies without releasing
-  // its reservation. Read back off the blocks we just sent rather than off the
+  // its reservation. Read back off the blocks we send rather than off the
   // source documents, so what is declared is exactly what the flow contains.
   // Best effort — the reservation is what actually holds the ports.
   const boundPorts = [
@@ -1654,23 +1730,139 @@ export async function activateStromFlow(
         .filter((port): port is number => port !== null && port > 0),
     ),
   ];
-  void assignPortsToFlow(portLog, flowId, boundPorts);
+
+  // POST /api/flows takes the full Flow struct. The server requires 'id' in the
+  // body but overwrites it with a new UUID — always use created.flow.id for
+  // all subsequent calls.
+  const createFlow = async (withTams: boolean): Promise<{ id: string; topology: Record<string, unknown> }> => {
+    const parts = withTams ? tamsParts : null;
+    const topology = {
+      elements: parts ? [...flow.elements, ...parts.elements] : flow.elements,
+      blocks: parts ? [...flow.blocks, ...parts.blocks] : flow.blocks,
+      links: parts ? [...flow.links, ...parts.links] : flow.links,
+    };
+    const flowName = `${production.name}-${randomUUID().slice(0, 8)}`;
+    let created: Awaited<ReturnType<StromClient['flows']['create']>>;
+    try {
+      created = await strom.flows.create({
+        id: randomUUID(),
+        name: flowName,
+        properties: {
+          description: `prod:${production._id}`,
+          ephemeral: true,
+          ...(clockType ? { clock_type: clockType } : {}),
+        },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        elements: topology.elements as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        blocks: topology.blocks as any,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        links: topology.links as any,
+      });
+    } catch (err) {
+      // This request body holds a static connection's token in `api_token`,
+      // and Strom's error text may echo block properties. The caller logs what
+      // is thrown raw (`runActivationFlow`), so scrub it here (consult req. 3).
+      if (parts && tamsSecrets.length > 0) throw withTamsSecretsScrubbed(err, tamsSecrets);
+      throw err;
+    }
+    void assignPortsToFlow(portLog, created.flow.id, boundPorts);
+    return { id: created.flow.id, topology };
+  };
+
+  const first = await createFlow(tamsParts !== null);
+  let flowId = first.id;
+
+  // Spec §4.6 step 1: an osc capture needs the instance PAT registered on
+  // Strom under this flow id before the flow starts. The key is recorded in
+  // the production doc first; a failed push leaves capture `pending` (Strom
+  // parks the segments) and never holds the program back.
+  let tamsCredential: TamsCaptureRun['credential'] = 'n/a';
+  let tamsKeyRecorded = false;
+  if (tamsParts && tamsConnection?.authMode === 'osc') {
+    const push = await pushTamsPat(strom, production._id, flowId, options.signal);
+    tamsCredential = push.result;
+    tamsKeyRecorded = push.keyRecorded;
+  }
 
   try {
     await strom.flows.start(flowId);
   } catch (err) {
     // Log a sanitized flow projection — never log block properties (may contain SRT URIs, tokens, passphrases)
-    const safeFlow = safeFlowProjection(flow as unknown as Record<string, unknown>);
-    console.error('[flow-generator] Flow start failed. Flow topology (properties redacted):',
-      JSON.stringify(safeFlow, null, 2));
-    // Start failed — clean up the created flow so the endpoint isn't left registered
+    const safeFlow = safeFlowProjection(first.topology);
+    if (!tamsParts) {
+      console.error('[flow-generator] Flow start failed. Flow topology (properties redacted):',
+        JSON.stringify(safeFlow, null, 2));
+      // Start failed — clean up the created flow so the endpoint isn't left registered
+      try {
+        await strom.flows.delete(flowId);
+      } catch {
+        // ignore cleanup errors
+      }
+      throw err;
+    }
+
+    // Spec §4.6 step 2 (ADR-015 D8 / A4): the flow holds TAMS blocks, which
+    // can make Strom refuse it (a tams_key claim conflict, a TAMS-only build
+    // error). Delete it with its PAT key, and start the same flow once more
+    // without them: the program is never held back for replay capture.
+    const firstErr = truncateText(scrubbedErrorMessage(err, tamsSecrets), 200);
+    console.error('[flow-generator] Flow start failed with replay capture (TAMS) blocks; retrying without them', {
+      productionId: production._id,
+      stromFlowId: flowId,
+      firstErr,
+      flow: safeFlow,
+    });
     try {
       await strom.flows.delete(flowId);
     } catch {
       // ignore cleanup errors
     }
-    throw err;
+    // Flow B below declares the same reserved ports: drop flow A's declaration
+    // first, as deactivateStromFlow does (the program stays on air on B).
+    void unassignPortsFromFlow(portLog, flowId);
+    if (tamsKeyRecorded) await discardTamsKey(strom, production._id, flowId);
+    tamsParts = null;
+    tamsCredential = 'n/a';
+    tamsKeyRecorded = false;
+
+    let retryFlowId: string | undefined;
+    try {
+      // No PAT push for the fallback flow: it has no TAMS block (consult req. 7).
+      retryFlowId = (await createFlow(false)).id;
+      await strom.flows.start(retryFlowId);
+    } catch (retryErr) {
+      console.error('[flow-generator] Flow start without replay capture failed too', {
+        productionId: production._id,
+        firstErr,
+        retryErr: truncateText(scrubbedErrorMessage(retryErr, tamsSecrets), 200),
+      });
+      if (retryFlowId) {
+        try {
+          await strom.flows.delete(retryFlowId);
+        } catch {
+          // ignore cleanup errors
+        }
+        void unassignPortsFromFlow(portLog, retryFlowId);
+      }
+      throw retryErr;
+    }
+    flowId = retryFlowId;
+    warnings.push({
+      type: 'tams-capture-unavailable',
+      reason: 'strom-refused',
+      message: `Replay capture is off for this broadcast: Strom refused the flow with TAMS capture (${firstErr}).`,
+    });
   }
+
+  const tamsCaptureRun: TamsCaptureRun | undefined = tamsParts && tamsConnectionId
+    ? {
+        connectionId: tamsConnectionId,
+        segmentMs: tamsSettings.segmentMs,
+        credential: tamsCredential,
+        flows: tamsParts.flows,
+      }
+    : undefined;
 
   return {
     flowId,
@@ -1697,7 +1889,21 @@ export async function activateStromFlow(
     returnWhepEntries,
     previewWhepEntries,
     mixerInputMap,
+    ...(tamsCaptureRun ? { tamsCaptureRun } : {}),
+    ...(tamsKeyRecorded ? { tamsCredentialKey: flowId } : {}),
   };
+}
+
+/**
+ * `err` with `secrets` scrubbed by value from its message and stack, and no
+ * `cause` (OL-81 #647, consult req. 3). A `StromClientError` keeps its class
+ * and status; anything else becomes a plain `Error` of the same name.
+ */
+function withTamsSecretsScrubbed(err: unknown, secrets: ReadonlyArray<string>): Error {
+  if (err instanceof StromClientError) return StromClientError.withExtraScrubbed(err, secrets);
+  const copy = new Error(scrubbedErrorMessage(err, secrets));
+  if (err instanceof Error) copy.name = err.name;
+  return copy;
 }
 
 /**

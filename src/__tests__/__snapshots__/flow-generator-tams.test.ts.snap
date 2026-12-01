@@ -1,0 +1,693 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > osc: snapshot of the TAMS branches; neither the PAT nor any api_token is in the flow 1`] = `
+{
+  "blocks": [
+    {
+      "block_definition_id": "builtin.videoenc",
+      "id": "b-tams-pgm-venc-1a2b3c4d",
+      "name": "Enc TAMS PGM",
+      "position": {
+        "x": 1450,
+        "y": 50,
+      },
+      "properties": {
+        "bitrate": 4000,
+        "codec": "h264",
+        "keyframe_interval": 30,
+      },
+    },
+    {
+      "block_definition_id": "builtin.audioenc",
+      "id": "b-tams-pgm-aenc-1a2b3c4d",
+      "name": "TAMS PGM Audio",
+      "position": {
+        "x": 1450,
+        "y": 110,
+      },
+      "properties": {
+        "codec": "aac",
+      },
+    },
+    {
+      "block_definition_id": "builtin.tams_output",
+      "id": "b-tams-pgm-1a2b3c4d",
+      "name": "TAMS PGM",
+      "position": {
+        "x": 1650,
+        "y": 50,
+      },
+      "properties": {
+        "audio_labels": "PGM",
+        "auth_mode": "osc",
+        "container": "mpegts",
+        "gateway_url": "https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io",
+        "label": "Match day – PGM",
+        "num_audio_tracks": 1,
+        "num_video_tracks": 1,
+        "osc_service_id": "eyevinn-tams-gateway",
+        "retention_s": 0,
+        "segment_duration_ms": 1000,
+        "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=pgm, openlive-segment_ms=1000",
+        "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/pgm",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoformat",
+      "id": "b-tams-vfmt-0-1a2b3c4d",
+      "name": "TAMS video_in_0 format",
+      "position": {
+        "x": 1250,
+        "y": 200,
+      },
+      "properties": {
+        "resolution": "1280x720",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoenc",
+      "id": "b-tams-venc-0-1a2b3c4d",
+      "name": "TAMS video_in_0 video",
+      "position": {
+        "x": 1450,
+        "y": 200,
+      },
+      "properties": {
+        "bitrate": 4000,
+        "codec": "h264",
+        "keyframe_interval": 30,
+      },
+    },
+    {
+      "block_definition_id": "builtin.audioenc",
+      "id": "b-tams-aenc-0-1a2b3c4d",
+      "name": "TAMS video_in_0 audio",
+      "position": {
+        "x": 1450,
+        "y": 260,
+      },
+      "properties": {
+        "codec": "aac",
+      },
+    },
+    {
+      "block_definition_id": "builtin.tams_output",
+      "id": "b-tams-0-1a2b3c4d",
+      "name": "TAMS video_in_0",
+      "position": {
+        "x": 1650,
+        "y": 200,
+      },
+      "properties": {
+        "audio_labels": "SRC",
+        "auth_mode": "osc",
+        "container": "mpegts",
+        "gateway_url": "https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io",
+        "label": "Match day – Camera 1",
+        "num_audio_tracks": 1,
+        "num_video_tracks": 1,
+        "osc_service_id": "eyevinn-tams-gateway",
+        "retention_s": 0,
+        "segment_duration_ms": 1000,
+        "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=iso, openlive-source=src-cam1, openlive-input=0, openlive-segment_ms=1000",
+        "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/src/src-cam1",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoformat",
+      "id": "b-tams-vfmt-2-1a2b3c4d",
+      "name": "TAMS video_in_2 format",
+      "position": {
+        "x": 1250,
+        "y": 350,
+      },
+      "properties": {
+        "resolution": "1280x720",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoenc",
+      "id": "b-tams-venc-2-1a2b3c4d",
+      "name": "TAMS video_in_2 video",
+      "position": {
+        "x": 1450,
+        "y": 350,
+      },
+      "properties": {
+        "bitrate": 4000,
+        "codec": "h264",
+        "keyframe_interval": 30,
+      },
+    },
+    {
+      "block_definition_id": "builtin.audioenc",
+      "id": "b-tams-aenc-2-1a2b3c4d",
+      "name": "TAMS video_in_2 audio",
+      "position": {
+        "x": 1450,
+        "y": 410,
+      },
+      "properties": {
+        "codec": "aac",
+      },
+    },
+    {
+      "block_definition_id": "builtin.tams_output",
+      "id": "b-tams-2-1a2b3c4d",
+      "name": "TAMS video_in_2",
+      "position": {
+        "x": 1650,
+        "y": 350,
+      },
+      "properties": {
+        "audio_labels": "SRC",
+        "auth_mode": "osc",
+        "container": "mpegts",
+        "gateway_url": "https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io",
+        "label": "Match day – Camera, wide",
+        "num_audio_tracks": 1,
+        "num_video_tracks": 1,
+        "osc_service_id": "eyevinn-tams-gateway",
+        "retention_s": 0,
+        "segment_duration_ms": 1000,
+        "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=iso, openlive-source=src-cam2, openlive-input=2, openlive-segment_ms=1000",
+        "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/src/src-cam2",
+      },
+    },
+  ],
+  "elements": [
+    {
+      "element_type": "queue",
+      "id": "e-tams-pgm-vq-1a2b3c4d",
+      "position": [
+        1250,
+        50,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-pgm-aq-1a2b3c4d",
+      "position": [
+        1250,
+        110,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-vq-0-1a2b3c4d",
+      "position": [
+        1050,
+        200,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-aq-0-1a2b3c4d",
+      "position": [
+        1050,
+        260,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-vq-2-1a2b3c4d",
+      "position": [
+        1050,
+        350,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-aq-2-1a2b3c4d",
+      "position": [
+        1050,
+        410,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+  ],
+  "links": [
+    {
+      "from": "<builtin.vision_mixer>:pgm_out",
+      "to": "e-tams-pgm-vq-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-pgm-vq-1a2b3c4d:src",
+      "to": "b-tams-pgm-venc-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-pgm-venc-1a2b3c4d:encoded_out",
+      "to": "b-tams-pgm-1a2b3c4d:video_in_0",
+    },
+    {
+      "from": "<builtin.mixer>:main_out",
+      "to": "e-tams-pgm-aq-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-pgm-aq-1a2b3c4d:src",
+      "to": "b-tams-pgm-aenc-1a2b3c4d:audio_in",
+    },
+    {
+      "from": "b-tams-pgm-aenc-1a2b3c4d:encoded_out",
+      "to": "b-tams-pgm-1a2b3c4d:audio_in_0",
+    },
+    {
+      "from": "b-offset-0-1a2b3c4d:out",
+      "to": "e-tams-vq-0-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-vq-0-1a2b3c4d:src",
+      "to": "b-tams-vfmt-0-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-vfmt-0-1a2b3c4d:video_out",
+      "to": "b-tams-venc-0-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-venc-0-1a2b3c4d:encoded_out",
+      "to": "b-tams-0-1a2b3c4d:video_in_0",
+    },
+    {
+      "from": "b-audio-offset-0-1a2b3c4d:out",
+      "to": "e-tams-aq-0-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-aq-0-1a2b3c4d:src",
+      "to": "b-tams-aenc-0-1a2b3c4d:audio_in",
+    },
+    {
+      "from": "b-tams-aenc-0-1a2b3c4d:encoded_out",
+      "to": "b-tams-0-1a2b3c4d:audio_in_0",
+    },
+    {
+      "from": "b-offset-2-1a2b3c4d:out",
+      "to": "e-tams-vq-2-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-vq-2-1a2b3c4d:src",
+      "to": "b-tams-vfmt-2-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-vfmt-2-1a2b3c4d:video_out",
+      "to": "b-tams-venc-2-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-venc-2-1a2b3c4d:encoded_out",
+      "to": "b-tams-2-1a2b3c4d:video_in_0",
+    },
+    {
+      "from": "b-audio-offset-2-1a2b3c4d:out",
+      "to": "e-tams-aq-2-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-aq-2-1a2b3c4d:src",
+      "to": "b-tams-aenc-2-1a2b3c4d:audio_in",
+    },
+    {
+      "from": "b-tams-aenc-2-1a2b3c4d:encoded_out",
+      "to": "b-tams-2-1a2b3c4d:audio_in_0",
+    },
+  ],
+}
+`;
+
+exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > static: snapshot with api_token redacted; the token is only in the TAMS Output blocks 1`] = `
+{
+  "blocks": [
+    {
+      "block_definition_id": "builtin.videoenc",
+      "id": "b-tams-pgm-venc-1a2b3c4d",
+      "name": "Enc TAMS PGM",
+      "position": {
+        "x": 1450,
+        "y": 50,
+      },
+      "properties": {
+        "bitrate": 4000,
+        "codec": "h264",
+        "keyframe_interval": 30,
+      },
+    },
+    {
+      "block_definition_id": "builtin.audioenc",
+      "id": "b-tams-pgm-aenc-1a2b3c4d",
+      "name": "TAMS PGM Audio",
+      "position": {
+        "x": 1450,
+        "y": 110,
+      },
+      "properties": {
+        "codec": "aac",
+      },
+    },
+    {
+      "block_definition_id": "builtin.tams_output",
+      "id": "b-tams-pgm-1a2b3c4d",
+      "name": "TAMS PGM",
+      "position": {
+        "x": 1650,
+        "y": 50,
+      },
+      "properties": {
+        "api_token": "<redacted>",
+        "audio_labels": "PGM",
+        "auth_mode": "static",
+        "container": "mp4",
+        "gateway_url": "https://tams.example.com",
+        "label": "Match day – PGM",
+        "num_audio_tracks": 1,
+        "num_video_tracks": 1,
+        "retention_s": 14400,
+        "segment_duration_ms": 1000,
+        "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=pgm, openlive-segment_ms=1000",
+        "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/pgm",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoformat",
+      "id": "b-tams-vfmt-0-1a2b3c4d",
+      "name": "TAMS video_in_0 format",
+      "position": {
+        "x": 1250,
+        "y": 200,
+      },
+      "properties": {
+        "resolution": "1280x720",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoenc",
+      "id": "b-tams-venc-0-1a2b3c4d",
+      "name": "TAMS video_in_0 video",
+      "position": {
+        "x": 1450,
+        "y": 200,
+      },
+      "properties": {
+        "bitrate": 4000,
+        "codec": "h264",
+        "keyframe_interval": 30,
+      },
+    },
+    {
+      "block_definition_id": "builtin.audioenc",
+      "id": "b-tams-aenc-0-1a2b3c4d",
+      "name": "TAMS video_in_0 audio",
+      "position": {
+        "x": 1450,
+        "y": 260,
+      },
+      "properties": {
+        "codec": "aac",
+      },
+    },
+    {
+      "block_definition_id": "builtin.tams_output",
+      "id": "b-tams-0-1a2b3c4d",
+      "name": "TAMS video_in_0",
+      "position": {
+        "x": 1650,
+        "y": 200,
+      },
+      "properties": {
+        "api_token": "<redacted>",
+        "audio_labels": "SRC",
+        "auth_mode": "static",
+        "container": "mp4",
+        "gateway_url": "https://tams.example.com",
+        "label": "Match day – Camera 1",
+        "num_audio_tracks": 1,
+        "num_video_tracks": 1,
+        "retention_s": 14400,
+        "segment_duration_ms": 1000,
+        "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=iso, openlive-source=src-cam1, openlive-input=0, openlive-segment_ms=1000",
+        "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/src/src-cam1",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoformat",
+      "id": "b-tams-vfmt-2-1a2b3c4d",
+      "name": "TAMS video_in_2 format",
+      "position": {
+        "x": 1250,
+        "y": 350,
+      },
+      "properties": {
+        "resolution": "1280x720",
+      },
+    },
+    {
+      "block_definition_id": "builtin.videoenc",
+      "id": "b-tams-venc-2-1a2b3c4d",
+      "name": "TAMS video_in_2 video",
+      "position": {
+        "x": 1450,
+        "y": 350,
+      },
+      "properties": {
+        "bitrate": 4000,
+        "codec": "h264",
+        "keyframe_interval": 30,
+      },
+    },
+    {
+      "block_definition_id": "builtin.audioenc",
+      "id": "b-tams-aenc-2-1a2b3c4d",
+      "name": "TAMS video_in_2 audio",
+      "position": {
+        "x": 1450,
+        "y": 410,
+      },
+      "properties": {
+        "codec": "aac",
+      },
+    },
+    {
+      "block_definition_id": "builtin.tams_output",
+      "id": "b-tams-2-1a2b3c4d",
+      "name": "TAMS video_in_2",
+      "position": {
+        "x": 1650,
+        "y": 350,
+      },
+      "properties": {
+        "api_token": "<redacted>",
+        "audio_labels": "SRC",
+        "auth_mode": "static",
+        "container": "mp4",
+        "gateway_url": "https://tams.example.com",
+        "label": "Match day – Camera, wide",
+        "num_audio_tracks": 1,
+        "num_video_tracks": 1,
+        "retention_s": 14400,
+        "segment_duration_ms": 1000,
+        "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=iso, openlive-source=src-cam2, openlive-input=2, openlive-segment_ms=1000",
+        "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/src/src-cam2",
+      },
+    },
+  ],
+  "elements": [
+    {
+      "element_type": "queue",
+      "id": "e-tams-pgm-vq-1a2b3c4d",
+      "position": [
+        1250,
+        50,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-pgm-aq-1a2b3c4d",
+      "position": [
+        1250,
+        110,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-vq-0-1a2b3c4d",
+      "position": [
+        1050,
+        200,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-aq-0-1a2b3c4d",
+      "position": [
+        1050,
+        260,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-vq-2-1a2b3c4d",
+      "position": [
+        1050,
+        350,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+    {
+      "element_type": "queue",
+      "id": "e-tams-aq-2-1a2b3c4d",
+      "position": [
+        1050,
+        410,
+      ],
+      "properties": {
+        "leaky": "downstream",
+        "max-size-buffers": 0,
+        "max-size-bytes": 0,
+        "max-size-time": 1000000000,
+      },
+    },
+  ],
+  "links": [
+    {
+      "from": "<builtin.vision_mixer>:pgm_out",
+      "to": "e-tams-pgm-vq-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-pgm-vq-1a2b3c4d:src",
+      "to": "b-tams-pgm-venc-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-pgm-venc-1a2b3c4d:encoded_out",
+      "to": "b-tams-pgm-1a2b3c4d:video_in_0",
+    },
+    {
+      "from": "<builtin.mixer>:main_out",
+      "to": "e-tams-pgm-aq-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-pgm-aq-1a2b3c4d:src",
+      "to": "b-tams-pgm-aenc-1a2b3c4d:audio_in",
+    },
+    {
+      "from": "b-tams-pgm-aenc-1a2b3c4d:encoded_out",
+      "to": "b-tams-pgm-1a2b3c4d:audio_in_0",
+    },
+    {
+      "from": "b-offset-0-1a2b3c4d:out",
+      "to": "e-tams-vq-0-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-vq-0-1a2b3c4d:src",
+      "to": "b-tams-vfmt-0-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-vfmt-0-1a2b3c4d:video_out",
+      "to": "b-tams-venc-0-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-venc-0-1a2b3c4d:encoded_out",
+      "to": "b-tams-0-1a2b3c4d:video_in_0",
+    },
+    {
+      "from": "b-audio-offset-0-1a2b3c4d:out",
+      "to": "e-tams-aq-0-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-aq-0-1a2b3c4d:src",
+      "to": "b-tams-aenc-0-1a2b3c4d:audio_in",
+    },
+    {
+      "from": "b-tams-aenc-0-1a2b3c4d:encoded_out",
+      "to": "b-tams-0-1a2b3c4d:audio_in_0",
+    },
+    {
+      "from": "b-offset-2-1a2b3c4d:out",
+      "to": "e-tams-vq-2-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-vq-2-1a2b3c4d:src",
+      "to": "b-tams-vfmt-2-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-vfmt-2-1a2b3c4d:video_out",
+      "to": "b-tams-venc-2-1a2b3c4d:video_in",
+    },
+    {
+      "from": "b-tams-venc-2-1a2b3c4d:encoded_out",
+      "to": "b-tams-2-1a2b3c4d:video_in_0",
+    },
+    {
+      "from": "b-audio-offset-2-1a2b3c4d:out",
+      "to": "e-tams-aq-2-1a2b3c4d:sink",
+    },
+    {
+      "from": "e-tams-aq-2-1a2b3c4d:src",
+      "to": "b-tams-aenc-2-1a2b3c4d:audio_in",
+    },
+    {
+      "from": "b-tams-aenc-2-1a2b3c4d:encoded_out",
+      "to": "b-tams-2-1a2b3c4d:audio_in_0",
+    },
+  ],
+}
+`;

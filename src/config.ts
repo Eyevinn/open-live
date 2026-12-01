@@ -5,6 +5,7 @@
 import { isGuestSigningKeyAvailable } from './lib/guest-signing-key.js';
 import { resolveGpuMetering } from './lib/gpu-metering-defaults.js';
 import { FatalStartupError } from './lib/fatal-startup-error.js';
+import { setScrubSecretSource } from './lib/secret-scrub.js';
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -646,6 +647,12 @@ export const config = {
    */
   oscWorkspaceId: optionalEnv('OSC_WORKSPACE_ID'),
 } as const;
+
+// Instance secrets scrubbed BY VALUE from upstream error texts (Strom errors,
+// OSC token-service bodies) before they reach a log, a warning or a document
+// (OL-81 #647, `src/lib/secret-scrub.ts`). A getter, so a rotated value (or a
+// test's override) is used on the next call.
+setScrubSecretSource(() => [config.oscPat, config.stromToken]);
 
 /**
  * True once a guest-invite signing key is available — the env override
