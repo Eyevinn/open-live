@@ -93,15 +93,22 @@ export function normalizeTamsGatewayUrl(
 
 /**
  * True when `hostname` is an instance host of the OSC service `serviceId`:
- * `<tenant>-<name>.<serviceId>.auto.prod.osaas.io` (the form Strom's TAMS OSC
- * auth accepts, `tams/auth.rs`).
+ * `<tenant>-<name>.<serviceId>.<…>.osaas.io` with at least one label between
+ * `<serviceId>` and `osaas.io` (`auto.prod`, `auto.prod-se`, …), in any OSC
+ * region. Mirrors Strom's `service_id_of_host` (`backend/src/osc/mod.rs`):
+ * strip `.osaas.io` and read the service type from the second DNS label.
+ * Empty labels are refused.
  */
 export function isOscServiceHost(hostname: string, serviceId: string): boolean {
   if (!/^[a-z0-9-]{1,64}$/.test(serviceId)) return false;
   const host = hostname.toLowerCase().replace(/\.$/, '');
-  const suffix = `.${serviceId}.auto.prod.osaas.io`;
-  if (!host.endsWith(suffix)) return false;
-  return /^[a-z0-9]+-[a-z0-9-]+$/.test(host.slice(0, -suffix.length));
+  const labels = host.split('.');
+  // tenant-instance, serviceId, ≥1 region label, osaas, io
+  if (labels.length < 5) return false;
+  if (labels.some((l) => l === '')) return false;
+  if (labels[labels.length - 2] !== 'osaas' || labels[labels.length - 1] !== 'io') return false;
+  if (!/^[a-z0-9]+-[a-z0-9-]+$/.test(labels[0]!)) return false;
+  return labels[1] === serviceId;
 }
 
 /** Auth mode inferred from the gateway host: an OSC host (`*.osaas.io`) → `osc`, else `static`. */
