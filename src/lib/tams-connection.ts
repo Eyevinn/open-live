@@ -1,5 +1,5 @@
 /**
- * TAMS gateway connections (OL-81 ticket 1, `docs/specs/tams-capture.md` §3.1,
+ * TAMS gateway helpers for `kind: 'tams'` storage connections (OL-81 ticket 1, OL-82; `docs/specs/tams-capture.md` §3.1,
  * §5.1, §5.2, ADR-015 D7/D7a). Follows the ADR-009 connection pattern
  * (`storage-connection*.ts`) and the intercom connection's `osc` / non-`osc`
  * auth split (`intercom-connection.ts`, ADR-013).
@@ -20,7 +20,7 @@
 
 import { config } from '../config.js';
 import { z } from 'zod';
-import type { TamsConnectionDoc, TamsStorageConnectionDoc } from '../db/types.js';
+import type { TamsStorageConnectionDoc } from '../db/types.js';
 import { isEncrypted } from './srt-passphrase-crypto.js';
 import { encryptStorageSecret, decryptStorageSecret } from './storage-connection-crypto.js';
 import { tamsGatewayHost } from './url-validation.js';
@@ -197,42 +197,7 @@ export function validateTamsTarget(
 }
 
 // ---------------------------------------------------------------------------
-// Resource view (spec §3.1) — built field by field, NEVER a spread of the doc
-// ---------------------------------------------------------------------------
-
-export interface TamsConnectionView {
-  id: string;
-  name: string;
-  gatewayUrl: string;
-  authMode: TamsAuthMode;
-  modeOverridden: boolean;
-  oscServiceId?: string;
-  tokenSet: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/**
- * The public view of a connection. Field by field on purpose (repo-patterns
- * "`toApi()` spreads the whole doc"): `tokenEnc` and any future secret-bearing
- * field can never leak through it.
- */
-export function toTamsConnectionView(doc: TamsConnectionDoc): TamsConnectionView {
-  return {
-    id: doc._id,
-    name: doc.name,
-    gatewayUrl: doc.gatewayUrl,
-    authMode: doc.authMode,
-    modeOverridden: doc.modeOverridden === true,
-    ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
-    tokenSet: !!doc.tokenEnc,
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Test probe (spec §3.1 `POST /api/v1/tams-connections/:id/test`)
+// Test probe (OL-82 spec §3.1 `POST /api/v1/storage-connections/:id/test` on a `tams` connection)
 // ---------------------------------------------------------------------------
 
 export type TamsTestStage = 'credential' | 'connect' | 'auth' | 'response';
@@ -271,7 +236,7 @@ function eventStreamMechanisms(body: unknown): string[] {
  * fixed strings, never an upstream body, the token, the PAT or the SAT.
  */
 export async function testTamsConnection(
-  doc: Pick<TamsConnectionDoc | TamsStorageConnectionDoc, 'gatewayUrl' | 'authMode' | 'oscServiceId' | 'tokenEnc'>,
+  doc: Pick<TamsStorageConnectionDoc, 'gatewayUrl' | 'authMode' | 'oscServiceId' | 'tokenEnc'>,
 ): Promise<TamsTestResult> {
   try {
     normalizeTamsGatewayUrl(doc.gatewayUrl);

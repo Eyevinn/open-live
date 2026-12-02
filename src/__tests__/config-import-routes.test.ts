@@ -16,7 +16,6 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
-  seedTams,
 } from './fixtures/config-export-seed.js';
 
 const TEST_KEY = 'test-secret-key';
@@ -26,7 +25,6 @@ const stores = {
   source: [] as unknown[],
   gateway: [] as unknown[],
   'storage-connection': [] as unknown[],
-  'tams-connection': [] as unknown[],
   graphic: [] as unknown[],
   output: [] as unknown[],
   production: [] as unknown[],
@@ -66,7 +64,6 @@ vi.mock('../db/index.js', () => ({
   getSourcesDb: () => scope('source'),
   getGatewaysDb: () => scope('gateway'),
   getStorageConnectionsDb: () => scope('storage-connection'),
-  getTamsConnectionsDb: () => scope('tams-connection'),
   getGraphicsDb: () => scope('graphic'),
   getOutputsDb: () => scope('output'),
   getIntercomConnectionDb: () => intercomDb,
@@ -104,7 +101,6 @@ function seed(): void {
   stores.source = seedSources();
   stores.gateway = seedGateways();
   stores['storage-connection'] = seedStorage();
-  stores['tams-connection'] = seedTams();
   stores.graphic = seedGraphics();
   stores.output = seedOutputs();
   stores.production = [seedProduction()];

@@ -21,7 +21,6 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
-  seedTams,
 } from './fixtures/config-export-seed.js';
 
 const TEST_KEY = 'test-secret-key';
@@ -32,7 +31,6 @@ const stores = {
   source: [] as unknown[],
   gateway: [] as unknown[],
   'storage-connection': [] as unknown[],
-  'tams-connection': [] as unknown[],
   graphic: [] as unknown[],
   output: [] as unknown[],
 };
@@ -76,7 +74,6 @@ vi.mock('../db/index.js', () => ({
   getSourcesDb: () => scope('source'),
   getGatewaysDb: () => scope('gateway'),
   getStorageConnectionsDb: () => scope('storage-connection'),
-  getTamsConnectionsDb: () => scope('tams-connection'),
   getGraphicsDb: () => scope('graphic'),
   getOutputsDb: () => scope('output'),
   getIntercomConnectionDb: () => intercomDb,
@@ -115,7 +112,6 @@ beforeEach(() => {
   stores.source = seedSources();
   stores.gateway = seedGateways();
   stores['storage-connection'] = seedStorage();
-  stores['tams-connection'] = seedTams();
   stores.graphic = seedGraphics();
   stores.output = seedOutputs();
   intercomDoc = seedIntercom();
@@ -146,7 +142,7 @@ describe('GET /api/v1/config/export', () => {
     expect(file).toMatchObject({ format: 'open-live-config', schemaVersion: 1, kind: 'io' });
     expect(typeof file.openLiveVersion).toBe('string');
     expect(Number.isNaN(Date.parse(file.exportedAt))).toBe(false);
-    expect(file.sections).toEqual(['sources', 'gateways', 'storage', 'intercom', 'tams', 'graphics', 'outputs', 'recordings']);
+    expect(file.sections).toEqual(['sources', 'gateways', 'storage', 'intercom', 'graphics', 'outputs', 'recordings']);
     for (const s of file.sections) expect(file[s].length, s).toBeGreaterThan(0);
 
     // The known stream key, S3 secret, SRT passphrases and HTML auth header value are nowhere in the file…
@@ -165,12 +161,8 @@ describe('GET /api/v1/config/export', () => {
     expect(byRef(file.outputs, 'output-srt')['passphraseSet']).toBe(true);
     expect(byRef(file.sources, 'src-html')['secretSet']).toBe(true);
     expect(file.intercom[0]).toMatchObject({ secretSet: true, whipKeySet: true });
-    // TAMS connections (OL-81): the static token becomes secretSet.
-    expect(byRef(file.tams, 'tamsconn-static')).toEqual({
-      ref: 'tamsconn-static', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
-      modeOverridden: true, secretSet: true,
-    });
-    expect(byRef(file.tams, 'tamsconn-osc')).toMatchObject({ authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', secretSet: false });
+    // The OL-81 `tams` section is gone (OL-82 spec §3.5, §6).
+    expect(file).not.toHaveProperty('tams');
   });
 
   it('exports only the requested sections (comma-separated, any order)', async () => {
@@ -277,9 +269,9 @@ describe('GET /api/v1/productions/:id/config/export', () => {
     expect(deps.recordings[0].storageRef).toBe('stconn-rec');
     expect(storageRefs.has('stconn-rec')).toBe(true);
     expect(storageRefs.has('stconn-clips')).toBe(true);
-    // Replay capture (OL-81): settings with the connection by name, the capture flag, no run state.
-    expect(file.production.tamsCapture).toEqual({ enabled: true, connectionName: 'Venue TAMS', segmentMs: 500, container: 'mpegts' });
-    expect(file.production.sources.find((a: { mixerInput: string }) => a.mixerInput === 'video_in_3')).toMatchObject({ capture: true });
-    expect(file.production.sources.find((a: { mixerInput: string }) => a.mixerInput === 'video_in_0')).not.toHaveProperty('capture');
+    // No OL-81 replay-capture fields (OL-82 spec §3.5) and no run state.
+    expect(file.production).not.toHaveProperty('tamsCapture');
+    expect(file.production).not.toHaveProperty('tamsCaptureRun');
+    for (const a of file.production.sources as Array<Record<string, unknown>>) expect(a).not.toHaveProperty('capture');
   });
 });

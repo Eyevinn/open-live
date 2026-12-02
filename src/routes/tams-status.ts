@@ -1,7 +1,7 @@
 /**
  * Replay capture status of a production (OL-82 ticket 3, issue #661,
  * `docs/specs/tams-storage-output.md` §3.4; replaces the GET of
- * `/productions/:id/tams-capture`).
+ * `/productions/:id/tams-capture`, removed in ticket 4).
  *
  *   GET /api/v1/productions/:id/tams-status
  *

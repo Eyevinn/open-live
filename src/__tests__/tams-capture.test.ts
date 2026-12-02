@@ -1,39 +1,17 @@
 /**
- * Pure helpers of per-production TAMS capture (OL-81 ticket 2, issue #646,
- * `docs/specs/tams-capture.md` §3.2-§3.4, §4.1, §4.3) and the §9.1 env vars.
+ * Pure helpers of TAMS capture (OL-81 ticket 2, issue #646, OL-82;
+ * `docs/specs/tams-capture.md` §3.2, §4.1) and the §9.1 env vars.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { ProductionDoc, TamsCaptureRun } from '../db/types.js';
 import {
-  capturedVia,
-  effectiveTamsCaptureSettings,
   expectedDelayMs,
   publicTamsCaptureRun,
   stromHasTamsCapture,
   tamsCaptureStatus,
 } from '../lib/tams-capture.js';
-import { mergeTamsCaptureSettings } from '../routes/tams-capture.js';
 import { isFatalStartupError } from '../lib/fatal-startup-error.js';
-
-const DEFAULTS = { segmentMs: 1000, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 4 };
-
-describe('effectiveTamsCaptureSettings', () => {
-  it('fills every absent field with the instance default', () => {
-    expect(effectiveTamsCaptureSettings(undefined, DEFAULTS)).toEqual({
-      enabled: false, connectionId: null, program: true, segmentMs: 1000, retentionS: 0, container: 'mpegts', videoBitrateKbps: 4000,
-    });
-  });
-
-  it('keeps stored values', () => {
-    expect(
-      effectiveTamsCaptureSettings(
-        { enabled: true, connectionId: 'tamsconn-1', program: false, segmentMs: 500, retentionS: 14_400, container: 'mp4', videoBitrateKbps: 6000 },
-        DEFAULTS,
-      ),
-    ).toEqual({ enabled: true, connectionId: 'tamsconn-1', program: false, segmentMs: 500, retentionS: 14_400, container: 'mp4', videoBitrateKbps: 6000 });
-  });
-});
 
 describe('expectedDelayMs (ADR-015 latency budget)', () => {
   it.each([
@@ -57,20 +35,6 @@ describe('stromHasTamsCapture', () => {
     expect(stromHasTamsCapture([block(['segment_duration_ms'])])).toBe(false);
     expect(stromHasTamsCapture([])).toBe(false);
     expect(stromHasTamsCapture(null)).toBe(false);
-  });
-});
-
-describe('capturedVia', () => {
-  it('is the lowest stored pad of the source flagged for capture', () => {
-    const sources = [
-      { sourceId: 'src-a', mixerInput: 'video_in_10', capture: true as const },
-      { sourceId: 'src-a', mixerInput: 'video_in_2', capture: true as const },
-      { sourceId: 'src-a', mixerInput: 'video_in_1' },
-      { sourceId: 'src-b', mixerInput: 'video_in_0', capture: true as const },
-    ];
-    expect(capturedVia(sources, 'src-a')).toBe('video_in_2');
-    expect(capturedVia(sources, 'src-b')).toBe('video_in_0');
-    expect(capturedVia(sources, 'src-c')).toBeNull();
   });
 });
 
@@ -122,16 +86,6 @@ describe('publicTamsCaptureRun', () => {
     const view = publicTamsCaptureRun(run);
     expect(view.flows[0]).not.toHaveProperty('blockId');
     expect(view).toMatchObject({ outputId: 'out-tams', connectionId: 'c', segmentMs: 1000, credential: 'pushed', flows: [{ tamsKey: 'p/pgm' }] });
-  });
-});
-
-describe('mergeTamsCaptureSettings', () => {
-  const stored = { enabled: true, connectionId: 'c', segmentMs: 500, container: 'mp4' as const };
-  it('keeps omitted fields, clears null ones, sets given ones', () => {
-    expect(mergeTamsCaptureSettings(stored, { enabled: false, segmentMs: null, videoBitrateKbps: 6000 })).toEqual({
-      enabled: false, connectionId: 'c', container: 'mp4', videoBitrateKbps: 6000,
-    });
-    expect(mergeTamsCaptureSettings(undefined, { enabled: true, connectionId: 'c2' })).toEqual({ enabled: true, connectionId: 'c2' });
   });
 });
 
