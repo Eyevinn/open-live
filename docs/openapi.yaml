@@ -2075,6 +2075,50 @@ components:
       properties:
         outputId:
           type: string
+        feeds:
+          $ref: '#/components/schemas/OutputFeeds'
+
+    OutputFeeds:
+      type: object
+      description: >-
+        What a multi-feed output (`tams` today) receives from the production
+        (OL-82, `docs/specs/tams-storage-output.md` §3.3): the program and/or
+        any of the production's sources. Only on assignments of a `tams`
+        output, where it is always stored with the defaults filled in
+        (`program: true`, `sources: []`). Read at activation. A source id
+        leaves `sources` in the same write that removes it from the
+        production's last pad.
+      required: [program, sources]
+      properties:
+        program:
+          type: boolean
+        sources:
+          type: array
+          description: >-
+            Source ids (`SourceDoc._id` or a built-in id such as `Whip`,
+            `__test1__`), not mixer inputs, so swapping the source on a pad never
+            sends a different source into a ticked slot. Each must be assigned to
+            the production. De-duplicated in the given order. A source on several
+            pads is captured once, on the lowest pad with a tap.
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+
+    OutputFeedsInput:
+      type: object
+      description: '`feeds` in a request; an omitted field keeps the stored value (or the default).'
+      properties:
+        program:
+          type: boolean
+        sources:
+          type: array
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
 
     Pipeline:
       type: object
@@ -2226,17 +2270,26 @@ components:
 
     TamsCaptureSkippedWarning:
       type: object
-      description: Inputs flagged for capture that this activation leaves out (OL-81, spec §4.3).
-      required: [type, reason, mixerInputs, message]
+      description: >-
+        Sources chosen in the `tams` assignment's `feeds` that this activation
+        leaves out (OL-82, `docs/specs/tams-storage-output.md` §5.2):
+        `not-in-flow` when none of the source's pads has a post-offset tap,
+        `capped` beyond `TAMS_MAX_INPUTS`.
+      required: [type, reason, sourceIds, mixerInputs, message]
       properties:
         type:
           type: string
           enum: [tams-capture-skipped]
         reason:
           type: string
-          enum: [capped, duplicate-source, not-in-flow]
+          enum: [capped, not-in-flow]
+        sourceIds:
+          type: array
+          items:
+            type: string
         mixerInputs:
           type: array
+          description: The pads concerned.
           items:
             type: string
         message:
@@ -2482,8 +2535,14 @@ components:
             What the running activation built for replay capture (OL-81). Set on
             activate, cleared on deactivate. Internal block ids are not returned.
           properties:
+            outputId:
+              type: string
+              description: >-
+                The `tams` output this run writes for (OL-82). Absent only on a
+                run built before the upgrade.
             connectionId:
               type: string
+              description: 'The `kind: tams` storage connection the run writes to.'
             segmentMs:
               type: integer
             credential:
@@ -2649,29 +2708,36 @@ components:
             reason:
               type: string
         status:
-          type: object
-          required: [state, reason, segmentMs, connectionId, flows]
-          properties:
-            state:
-              $ref: '#/components/schemas/TamsCaptureState'
-            reason:
-              type: string
-              nullable: true
-              description: '`unavailable`: the `tams-capture-unavailable` warning reason, when one was recorded.'
-            segmentMs:
-              type: integer
-              nullable: true
-            connectionId:
-              type: string
-              nullable: true
-            flows:
-              type: array
-              description: >-
-                Per captured flow, from Strom's `TamsSegmentRegistered` / `TamsError`
-                events (kept in memory; empty after a restart until the next event).
-                `capturing` needs every flow `writing`; anything else is `degraded`.
-              items:
-                $ref: '#/components/schemas/TamsCaptureFlowStatus'
+          $ref: '#/components/schemas/TamsCaptureStatus'
+
+    TamsCaptureStatus:
+      type: object
+      required: [state, reason, segmentMs, connectionId, outputId, flows]
+      properties:
+        state:
+          $ref: '#/components/schemas/TamsCaptureState'
+        reason:
+          type: string
+          nullable: true
+          description: '`unavailable`: the `tams-capture-unavailable` warning reason, when one was recorded.'
+        segmentMs:
+          type: integer
+          nullable: true
+        connectionId:
+          type: string
+          nullable: true
+        outputId:
+          type: string
+          nullable: true
+          description: The `tams` output the run writes for, or the assigned one (OL-82).
+        flows:
+          type: array
+          description: >-
+            Per captured flow, from Strom's `TamsSegmentRegistered` / `TamsError`
+            events (kept in memory; empty after a restart until the next event).
+            `capturing` needs every flow `writing`; anything else is `degraded`.
+          items:
+            $ref: '#/components/schemas/TamsCaptureFlowStatus'
 
     TamsCaptureFlowStatus:
       type: object
@@ -4673,6 +4739,97 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/v1/productions/{id}/tams-status:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Replay capture (TAMS) status
+      description: >-
+        The production's `tams` output (the first assigned, as at activation),
+        its feeds and effective settings, the instance defaults, the expected
+        replay delay, whether the shared Strom can capture, and the capture
+        status (OL-82, `docs/specs/tams-storage-output.md` §3.4; replaces the
+        GET of `/tams-capture`). `outputId`, `feeds` and `settings` are null
+        when no `tams` output is assigned. Read-only; Studio polls it every 5 s.
+      operationId: getTamsStatus
+      tags: [Productions]
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outputId, feeds, settings, defaults, expectedDelayMs, capability, status]
+                properties:
+                  outputId:
+                    type: string
+                    nullable: true
+                  feeds:
+                    allOf:
+                      - $ref: '#/components/schemas/OutputFeeds'
+                    nullable: true
+                  settings:
+                    type: object
+                    nullable: true
+                    description: The output's settings with every absent field filled from the instance defaults.
+                    required: [segmentMs, retentionS, container, videoBitrateKbps, connectionId]
+                    properties:
+                      segmentMs:
+                        type: integer
+                      retentionS:
+                        type: integer
+                      container:
+                        type: string
+                        enum: [mpegts, mp4]
+                      videoBitrateKbps:
+                        type: integer
+                      connectionId:
+                        type: string
+                        nullable: true
+                  defaults:
+                    type: object
+                    description: The instance defaults (TAMS_* env vars).
+                    properties:
+                      segmentMs:
+                        type: integer
+                      retentionS:
+                        type: integer
+                      videoBitrateKbps:
+                        type: integer
+                      maxInputs:
+                        type: integer
+                  expectedDelayMs:
+                    type: object
+                    description: >-
+                      For the effective segment length (the default when no
+                      `tams` output is assigned), ADR-015 budget.
+                    properties:
+                      low:
+                        type: integer
+                      high:
+                        type: integer
+                  capability:
+                    type: object
+                    required: [state, reason]
+                    properties:
+                      state:
+                        type: string
+                        enum: [ok, missing, unknown]
+                      reason:
+                        type: string
+                        nullable: true
+                  status:
+                    $ref: '#/components/schemas/TamsCaptureStatus'
+        '404':
+          description: Production not found
+        '503':
+          description: Database unavailable
+
   /api/v1/productions/{id}/tams-capture:
     parameters:
       - name: id
@@ -5033,6 +5190,12 @@ paths:
           type: string
     post:
       summary: Assign output to production
+      description: >-
+        Assigns an existing output. A `tams` output (the only multi-feed type)
+        carries `feeds`, stored with the defaults filled in (`program: true`,
+        `sources: []`); at most one `tams` output per production (OL-82,
+        `docs/specs/tams-storage-output.md` §3.3). Read-modify-write with
+        retry on a CouchDB conflict.
       operationId: assignOutput
       tags: [Productions]
       requestBody:
@@ -5046,13 +5209,43 @@ paths:
                 outputId:
                   type: string
                   minLength: 1
+                feeds:
+                  $ref: '#/components/schemas/OutputFeedsInput'
       responses:
-        '200':
+        '201':
           description: Assignment created
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductionOutputAssignment'
+                type: object
+                required: [outputId]
+                properties:
+                  outputId:
+                    type: string
+                  feeds:
+                    $ref: '#/components/schemas/OutputFeeds'
+                  _rev:
+                    type: string
+        '400':
+          description: >-
+            Validation error; `Output not found`; `feeds is only valid on a tams
+            output`; `feeds.sources: <id> is not assigned to this production`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Production not found
+        '409':
+          description: >-
+            `Output already assigned`; `Only one TAMS output can be assigned to a
+            production`; or a CouchDB conflict after the retry budget.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
 
   /api/v1/productions/{id}/outputs/{outputId}:
     parameters:
@@ -5066,6 +5259,56 @@ paths:
         required: true
         schema:
           type: string
+    patch:
+      summary: Change the feeds of a multi-feed output assignment
+      description: >-
+        Sets what a `tams` output receives from the production (OL-82,
+        `docs/specs/tams-storage-output.md` §3.3). An omitted field keeps the
+        stored value. Read at activation, so `appliesFrom` is
+        `next-activation` while the production is active or activating, else
+        `now`.
+      operationId: patchOutputAssignment
+      tags: [Productions]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [feeds]
+              properties:
+                feeds:
+                  $ref: '#/components/schemas/OutputFeedsInput'
+      responses:
+        '200':
+          description: Feeds stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [outputId, feeds, appliesFrom]
+                properties:
+                  outputId:
+                    type: string
+                  feeds:
+                    $ref: '#/components/schemas/OutputFeeds'
+                  appliesFrom:
+                    type: string
+                    enum: [now, next-activation]
+        '400':
+          description: >-
+            Validation error; `feeds is only valid on a tams output`;
+            `feeds.sources: <id> is not assigned to this production`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: '`Output assignment not found`, or production not found.'
+        '409':
+          description: CouchDB conflict after the retry budget.
+        '503':
+          description: Database unavailable
     delete:
       summary: Remove output from production
       operationId: unassignOutput

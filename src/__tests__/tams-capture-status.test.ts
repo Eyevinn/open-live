@@ -44,6 +44,7 @@ const S = 1000; // segmentMs → stall threshold 5000 ms
 const T0 = Date.UTC(2026, 11, 1, 9, 0, 0);
 
 const run: TamsCaptureRun = {
+  outputId: 'output-tams-1',
   connectionId: 'tamsconn-1',
   segmentMs: S,
   credential: 'pushed',
@@ -59,7 +60,8 @@ const liveDoc = (o: Partial<ProductionDoc> = {}) =>
     status: 'active',
     stromFlowId: FLOW,
     activatedAt: new Date(T0).toISOString(),
-    tamsCapture: { enabled: true, connectionId: 'tamsconn-1' },
+    sources: [{ sourceId: 'src-2', mixerInput: 'video_in_2' }],
+    outputAssignments: [{ outputId: 'output-tams-1', feeds: { program: true, sources: ['src-2'] } }],
     tamsCaptureRun: run,
     ...o,
   }) as ProductionDoc;

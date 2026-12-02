@@ -5,6 +5,7 @@ import { getDb, getOutputsDb, getRecordingsDb, getSourcesDb } from '../db/index.
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
+import { MULTI_FEED_OUTPUT_TYPES } from '../db/types.js';
 import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, RecordingDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun } from '../db/types.js';
 import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
@@ -14,6 +15,7 @@ import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js
 import { deleteAllTamsKeys, discardTamsKey, retireActiveTamsKeys } from '../lib/tams-credentials.js';
 import { startTamsCaptureTracking, stopTamsCaptureTracking, tamsRuntimeLookup } from '../services/tams-capture-state.js';
 import { expandToStoredPadIndex } from '../lib/mixer-input-map.js';
+import { FEEDS_SOURCE_ID_MAX, FEEDS_SOURCES_MAX, firstUnassignedFeedSource, mergeFeeds, withSourcesPruned } from '../lib/output-feeds.js';
 import { PREVIEW_STREAM_TYPES } from '../lib/commentator-preview.js';
 import { setTally, broadcast, getSubscriberCount, getWatcherCount } from '../services/tally.service.js';
 import { clearProductionPflState } from '../services/pfl-state.js';
@@ -194,24 +196,25 @@ export async function updateProductionDoc(
 export async function mutateProductionDoc(
   productionId: string,
   mutate: (doc: ProductionDoc) => ProductionDoc | null,
-): Promise<void> {
+): Promise<{ doc: ProductionDoc; rev: string } | null> {
   for (let attempt = 0; attempt < MAX_DB_WRITE_RETRIES; attempt++) {
     try {
       const doc = await getDb().get(productionId);
       const next = mutate(doc);
-      if (next === null) return;
+      if (next === null) return null;
       const updated: ProductionDoc = {
         ...next,
         updatedAt: new Date().toISOString(),
       };
-      await getDb().insert(updated);
-      return;
+      const response = await getDb().insert(updated);
+      return { doc: updated, rev: response?.rev };
     } catch (err) {
       // CouchDB 409 = revision conflict — retry after re-read
       if (isConflict(err) && attempt < MAX_DB_WRITE_RETRIES - 1) continue;
       throw err;
     }
   }
+  return null;
 }
 
 /**
@@ -875,7 +878,7 @@ async function runActivationFlow(
     // later rules as before.
     // Replay capture's TAMS events (OL-81 #648, spec tams-capture.md §4.6
     // step 4) come over the same socket from the first segment on.
-    if (outputDocs.some((o) => o.outputType === 'recording') || doc.tamsCapture?.enabled === true) {
+    if (outputDocs.some((o) => o.outputType === 'recording' || o.outputType === 'tams')) {
       recorderEventsHold = holdRecorderEvents();
       await recorderEventsHold.ready(RECORDER_EVENTS_READY_MS);
     }
@@ -1416,13 +1419,62 @@ const GraphicAssignmentInput = z.object({
   dskInput: dskInputSchema,
 });
 
+/** `feeds` of a multi-feed output assignment (OL-82 spec §3.3); an omitted field keeps (or defaults). */
+const OutputFeedsInput = z.object({
+  program: z.boolean().optional(),
+  sources: z.array(z.string().min(1).max(FEEDS_SOURCE_ID_MAX)).max(FEEDS_SOURCES_MAX).optional(),
+});
+
 const OutputAssignmentInput = z.object({
   outputId: z.string().min(1),
+  feeds: OutputFeedsInput.optional(),
 });
+
+const OutputAssignmentPatchInput = z.object({
+  feeds: OutputFeedsInput,
+});
+
+/** A refusal decided on the freshly read doc inside `mutateProductionDoc`. */
+class AssignmentRefusal extends Error {
+  constructor(readonly statusCode: number, message: string) {
+    super(message);
+    this.name = 'AssignmentRefusal';
+  }
+}
+
+const VIRTUAL_WHEP_OUTPUT_ID = '__whep__';
 
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
+
+/**
+ * An output's id and type, or null when it does not exist. `__whep__` is the
+ * virtual WHEP output (no document). Other read errors are thrown.
+ */
+async function loadOutputType(outputId: string): Promise<Pick<OutputDoc, '_id' | 'outputType'> | null> {
+  if (outputId === VIRTUAL_WHEP_OUTPUT_ID) return { _id: outputId, outputType: 'whep' };
+  try {
+    const od = await getOutputsDb().get(outputId);
+    return { _id: od._id, outputType: od.outputType };
+  } catch (err) {
+    if (isDocNotFoundError(err)) return null;
+    throw err;
+  }
+}
+
+/** The response for a failed output-assignment write (refusal, gone, conflict, DB down). */
+function sendAssignmentWriteError(reply: FastifyReply, log: FastifyBaseLogger, err: unknown, route: string) {
+  if (err instanceof AssignmentRefusal) {
+    return reply.status(err.statusCode).send({ error: err.message, statusCode: err.statusCode });
+  }
+  if (isDocNotFoundError(err)) return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+  if (isConflict(err)) {
+    return reply.status(409).send({ error: 'The production was changed concurrently; try again', statusCode: 409 });
+  }
+  log.warn({ err }, `${route} — DB write failed`);
+  return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+}
 
 const productionsRoutes: FastifyPluginAsync = async (fastify) => {
   // List all productions
@@ -1582,7 +1634,10 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.status(402).send({ error: gate.message, statusCode: 402 });
       }
 
-      // Guard: reject if any non-WHEP output is already active in another production
+      // Guard: reject if any non-WHEP output is already active in another
+      // production. A `tams` output is shared too: each production writes its
+      // own flows (`tams_key` starts with the production id), so two may run
+      // with the same one at once (OL-82 spec §3.3, OQ11).
       if (doc.outputAssignments && doc.outputAssignments.length > 0) {
         // findTrusted: literal selector written here, no request data (#257)
         const otherActiveProds = await getDb().findTrusted({
@@ -1599,7 +1654,7 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
           if (!activeOutputIds.has(assignment.outputId)) continue;
           let outputDoc: OutputDoc | undefined;
           try { outputDoc = await getOutputsDb().get(assignment.outputId); } catch { continue; }
-          if (outputDoc.outputType === 'whep') continue;
+          if (outputDoc.outputType === 'whep' || outputDoc.outputType === 'tams') continue;
           const conflictProd = otherActiveProds.docs.find((p) =>
             ((p as unknown as ProductionDoc).outputAssignments ?? []).some((a) => a.outputId === assignment.outputId),
           ) as unknown as ProductionDoc | undefined;
@@ -1813,7 +1868,9 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
           ? doc.sources.map((s, i) => (i === existing ? assignment : s))
           : [...doc.sources, assignment];
         const sources = [...unsorted].sort((a, b) => a.mixerInput.localeCompare(b.mixerInput));
-        const updated: ProductionDoc = { ...doc, sources, updatedAt: new Date().toISOString() };
+        // The replaced source leaves every `feeds.sources` in this same write
+        // when it is on no other pad; the new one starts unticked (OL-82 spec §3.3).
+        const updated: ProductionDoc = { ...withSourcesPruned(doc, sources), updatedAt: new Date().toISOString() };
         const response = await getDb().insert(updated);
         return reply.status(201).send({ ...assignment, _rev: response.rev });
       } catch (err) {
@@ -1838,9 +1895,10 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
           const doc = await getDb().get(req.params.id);
           const exists = doc.sources.some((s) => s.mixerInput === req.params.mixerInput);
           if (!exists) return reply.status(404).send({ error: 'Source assignment not found', statusCode: 404 });
+          // A source on no other pad leaves every `feeds.sources` in this same
+          // write (OL-82 spec §3.3).
           const updated: ProductionDoc = {
-            ...doc,
-            sources: doc.sources.filter((s) => s.mixerInput !== req.params.mixerInput),
+            ...withSourcesPruned(doc, doc.sources.filter((s) => s.mixerInput !== req.params.mixerInput)),
             updatedAt: new Date().toISOString(),
           };
           await getDb().insert(updated);
@@ -1956,22 +2014,121 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
-  // Assign an output to a production
+  // Assign an output to a production. A multi-feed output (`tams`) carries
+  // `feeds`, stored with the defaults filled in; at most one `tams` output per
+  // production (OL-82 spec §3.3).
   fastify.post<{ Params: { id: string } }>('/api/v1/productions/:id/outputs', async (req, reply) => {
     const body = OutputAssignmentInput.parse(req.body);
+    let doc: ProductionDoc;
     try {
-      const doc = await getDb().get(req.params.id);
-      const already = (doc.outputAssignments ?? []).some((o) => o.outputId === body.outputId);
-      if (already) return reply.status(409).send({ error: 'Output already assigned', statusCode: 409 });
-      const assignment: ProductionOutputAssignment = { outputId: body.outputId };
-      const outputAssignments = [...(doc.outputAssignments ?? []), assignment];
-      const updated: ProductionDoc = { ...doc, outputAssignments, updatedAt: new Date().toISOString() };
-      const response = await getDb().insert(updated);
-      return reply.status(201).send({ ...assignment, _rev: response.rev });
-    } catch {
-      return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+      doc = await getDb().get(req.params.id);
+    } catch (err) {
+      if (isDocNotFoundError(err)) return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+      req.log.warn({ err }, 'POST /productions/:id/outputs — DB read failed');
+      return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+    }
+    // The output, and the type of every output already assigned (for the one-tams check).
+    let output: Pick<OutputDoc, '_id' | 'outputType'>;
+    const assignedTypes = new Map<string, OutputDoc['outputType']>();
+    try {
+      const loaded = await loadOutputType(body.outputId);
+      if (!loaded) return reply.status(400).send({ error: 'Output not found', statusCode: 400 });
+      output = loaded;
+      for (const a of doc.outputAssignments ?? []) {
+        const t = await loadOutputType(a.outputId);
+        if (t) assignedTypes.set(a.outputId, t.outputType);
+      }
+    } catch (err) {
+      req.log.warn({ err }, 'POST /productions/:id/outputs — output read failed');
+      return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+    }
+    const multiFeed = MULTI_FEED_OUTPUT_TYPES.has(output.outputType);
+    try {
+      const written = await mutateProductionDoc(req.params.id, (fresh) => {
+        const current = fresh.outputAssignments ?? [];
+        if (current.some((o) => o.outputId === body.outputId)) {
+          throw new AssignmentRefusal(409, 'Output already assigned');
+        }
+        if (body.feeds !== undefined && !multiFeed) {
+          throw new AssignmentRefusal(400, 'feeds is only valid on a tams output');
+        }
+        if (output.outputType === 'tams' && current.some((o) => assignedTypes.get(o.outputId) === 'tams' || o.feeds !== undefined)) {
+          throw new AssignmentRefusal(409, 'Only one TAMS output can be assigned to a production');
+        }
+        const assignment: ProductionOutputAssignment = { outputId: body.outputId };
+        if (multiFeed) {
+          const feeds = mergeFeeds(undefined, body.feeds);
+          const unknown = firstUnassignedFeedSource(feeds, fresh.sources);
+          if (unknown !== null) throw new AssignmentRefusal(400, `feeds.sources: ${unknown} is not assigned to this production`);
+          assignment.feeds = feeds;
+        }
+        return { ...fresh, outputAssignments: [...current, assignment] };
+      });
+      const stored = written?.doc.outputAssignments?.find((o) => o.outputId === body.outputId);
+      return reply.status(201).send({
+        outputId: body.outputId,
+        ...(stored?.feeds ? { feeds: stored.feeds } : {}),
+        _rev: written?.rev,
+      });
+    } catch (err) {
+      return sendAssignmentWriteError(reply, req.log, err, 'POST /productions/:id/outputs');
     }
   });
+
+  // Change the feeds of a multi-feed output assignment (OL-82 spec §3.3). Read
+  // at activation: a change made while the production is on air applies from
+  // the next one.
+  fastify.patch<{ Params: { id: string; outputId: string } }>(
+    '/api/v1/productions/:id/outputs/:outputId',
+    async (req, reply) => {
+      const body = OutputAssignmentPatchInput.parse(req.body);
+      let doc: ProductionDoc;
+      try {
+        doc = await getDb().get(req.params.id);
+      } catch (err) {
+        if (isDocNotFoundError(err)) return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+        req.log.warn({ err }, 'PATCH /productions/:id/outputs/:outputId — DB read failed');
+        return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+      }
+      if (!(doc.outputAssignments ?? []).some((o) => o.outputId === req.params.outputId)) {
+        return reply.status(404).send({ error: 'Output assignment not found', statusCode: 404 });
+      }
+      let output: Pick<OutputDoc, '_id' | 'outputType'> | null;
+      try {
+        output = await loadOutputType(req.params.outputId);
+      } catch (err) {
+        req.log.warn({ err }, 'PATCH /productions/:id/outputs/:outputId — output read failed');
+        return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+      }
+      if (!output || !MULTI_FEED_OUTPUT_TYPES.has(output.outputType)) {
+        return reply.status(400).send({ error: 'feeds is only valid on a tams output', statusCode: 400 });
+      }
+      try {
+        const written = await mutateProductionDoc(req.params.id, (fresh) => {
+          const current = fresh.outputAssignments ?? [];
+          const existing = current.find((o) => o.outputId === req.params.outputId);
+          if (!existing) throw new AssignmentRefusal(404, 'Output assignment not found');
+          const feeds = mergeFeeds(existing.feeds, body.feeds);
+          const unknown = firstUnassignedFeedSource(feeds, fresh.sources);
+          if (unknown !== null) throw new AssignmentRefusal(400, `feeds.sources: ${unknown} is not assigned to this production`);
+          return {
+            ...fresh,
+            outputAssignments: current.map((o) => (o.outputId === req.params.outputId ? { ...o, feeds } : o)),
+          };
+        });
+        const stored = written?.doc;
+        const feeds = stored?.outputAssignments?.find((o) => o.outputId === req.params.outputId)?.feeds;
+        const live = (stored ?? doc).status === 'active' || (stored ?? doc).status === 'activating';
+        return reply.send({
+          outputId: req.params.outputId,
+          feeds,
+          appliesFrom: live ? 'next-activation' : 'now',
+        });
+      } catch (err) {
+        return sendAssignmentWriteError(reply, req.log, err, 'PATCH /productions/:id/outputs/:outputId');
+      }
+    },
+  );
 
   // Remove an output assignment
   fastify.delete<{ Params: { id: string; outputId: string } }>(

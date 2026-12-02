@@ -16,7 +16,7 @@
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { ProductionDoc, TamsConnectionDoc } from '../db/types.js';
+import type { OutputDoc, ProductionDoc, TamsStorageConnectionDoc } from '../db/types.js';
 
 const PAT = 'pat-SENTINEL-647-e2e-tenant-personal-access-token';
 const STATIC_TOKEN = 'tams-SENTINEL-647-e2e-static-token';
@@ -62,6 +62,7 @@ vi.mock('../db/index.js', () => ({
   getGraphicsDb: () => db,
   getRecordingsDb: () => db,
   getTamsConnectionsDb: () => db,
+  getStorageConnectionsDb: () => db,
   connectDb: vi.fn().mockResolvedValue(undefined),
   isDbReady: vi.fn().mockResolvedValue(true),
   isDbConnected: vi.fn().mockReturnValue(true),
@@ -141,18 +142,22 @@ const OSC_URL = 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io';
 
 function seed(connectionId: 'tamsconn-osc' | 'tamsconn-static', encrypt: (t: string) => string) {
   docs.clear();
-  const conn: TamsConnectionDoc[] = [
-    { _id: 'tamsconn-osc', type: 'tams-connection', name: 'OSC', gatewayUrl: OSC_URL, authMode: 'osc', modeOverridden: false,
+  const conn: TamsStorageConnectionDoc[] = [
+    { _id: 'tamsconn-osc', type: 'storage-connection', kind: 'tams', name: 'OSC', gatewayUrl: OSC_URL, authMode: 'osc', modeOverridden: false,
       oscServiceId: 'eyevinn-tams-gateway', createdAt: '', updatedAt: '' },
-    { _id: 'tamsconn-static', type: 'tams-connection', name: 'Static', gatewayUrl: 'https://tams.example.com', authMode: 'static',
+    { _id: 'tamsconn-static', type: 'storage-connection', kind: 'tams', name: 'Static', gatewayUrl: 'https://tams.example.com', authMode: 'static',
       modeOverridden: false, tokenEnc: encrypt(STATIC_TOKEN), createdAt: '', updatedAt: '' },
   ];
   for (const c of conn) docs.set(c._id, { ...c, _rev: '1-a' });
+  const output: OutputDoc = {
+    _id: 'output-tams-1', type: 'output', name: 'Replay', outputType: 'tams', connectionId, createdAt: '', updatedAt: '',
+  };
+  docs.set(output._id, { ...output, _rev: '1-a' });
   docs.set('src-cam1', { _id: 'src-cam1', _rev: '1-a', type: 'source', name: 'Camera 1', address: 'srt://10.0.0.1:9001?mode=caller', streamType: 'srt', status: 'active' });
   const prod: ProductionDoc = {
     _id: PROD_ID, _rev: '1-a', type: 'production', name: 'Secrets', status: 'inactive',
-    sources: [{ sourceId: 'src-cam1', mixerInput: 'video_in_0', capture: true }],
-    tamsCapture: { enabled: true, connectionId },
+    sources: [{ sourceId: 'src-cam1', mixerInput: 'video_in_0' }],
+    outputAssignments: [{ outputId: 'output-tams-1', feeds: { program: true, sources: ['src-cam1'] } }],
     tally: { pgm: null, pvw: null },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   } as unknown as ProductionDoc;
@@ -241,7 +246,7 @@ async function activateAndSettle(): Promise<Record<string, unknown>> {
   }
   // Let the run's tail (key discard on failure paths) finish.
   for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
-  for (const url of [`/api/v1/productions/${PROD_ID}`, '/api/v1/productions']) {
+  for (const url of [`/api/v1/productions/${PROD_ID}`, '/api/v1/productions', `/api/v1/productions/${PROD_ID}/tams-status`]) {
     const r = await app.inject({ method: 'GET', url });
     expect(r.statusCode).toBe(200);
     responses.push(r.body);

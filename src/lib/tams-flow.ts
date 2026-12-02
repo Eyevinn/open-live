@@ -92,79 +92,72 @@ export function tamsLabel(productionName: string, name: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// §4.3 — which inputs are captured
+// OL-82 §5.2 (replaces tams-capture.md §4.3) — which sources are captured
 // ---------------------------------------------------------------------------
 
 export interface TamsInputSelection {
-  /** Captured assignments, ascending stored pad index. */
+  /** The capturing assignment of each captured source, ascending stored pad index. */
   selected: ProductionSourceAssignment[];
-  /** One `tams-capture-skipped` warning per reason with at least one input. */
+  /** One `tams-capture-skipped` warning per reason with at least one source. */
   warnings: ActivationWarning[];
 }
 
 /**
- * Spec §4.3, from the assignments that are in the flow (`liveAssignments`), in
- * ascending stored pad index:
- *  1. `capture: true` and the input has a post-offset video pad (`hasTap`),
- *     else `not-in-flow`;
- *  2. one per `sourceId`: the lowest stored pad wins, others `duplicate-source`;
- *  3. at most `maxInputs` (0 = program only), the rest `capped`.
+ * OL-82 spec §5.2, from the assignments that are in the flow
+ * (`liveAssignments`), for each source id in the `tams` assignment's
+ * `feeds.sources` that is assigned:
+ *  1. its pads in ascending stored pad index; the first pad with a
+ *     post-offset video tap (`hasTap`) captures it. No pad has one:
+ *     `not-in-flow`;
+ *  2. the captured sources are ordered by that pad index and capped at
+ *     `maxInputs` (0 = program only); the rest are `capped`.
+ * A source on two pads is captured once, on the lowest pad with a tap (OL-81's
+ * de-duplication, no longer a warning). An id that is not assigned is ignored
+ * without a warning (`source-missing` covers a missing source document).
  */
 export function selectTamsInputs(
   assignments: readonly ProductionSourceAssignment[],
+  sourceIds: readonly string[],
   hasTap: (mixerInput: string) => boolean,
   maxInputs: number,
 ): TamsInputSelection {
-  const flagged = assignments
-    .filter((a) => a.capture === true)
-    .sort((a, b) => storedPadIndex(a.mixerInput) - storedPadIndex(b.mixerInput));
-  const selected: ProductionSourceAssignment[] = [];
-  const skipped: Record<'not-in-flow' | 'duplicate-source' | 'capped', string[]> = {
-    'not-in-flow': [],
-    'duplicate-source': [],
-    capped: [],
-  };
-  const seen = new Set<string>();
-  for (const a of flagged) {
-    if (!hasTap(a.mixerInput)) {
-      skipped['not-in-flow'].push(a.mixerInput);
-      continue;
+  const byPad = [...assignments].sort((a, b) => storedPadIndex(a.mixerInput) - storedPadIndex(b.mixerInput));
+  const captured: ProductionSourceAssignment[] = [];
+  const notInFlow: { sourceIds: string[]; mixerInputs: string[] } = { sourceIds: [], mixerInputs: [] };
+  for (const sourceId of new Set(sourceIds)) {
+    const pads = byPad.filter((a) => a.sourceId === sourceId);
+    if (pads.length === 0) continue;
+    const via = pads.find((a) => hasTap(a.mixerInput));
+    if (via) {
+      captured.push(via);
+    } else {
+      notInFlow.sourceIds.push(sourceId);
+      notInFlow.mixerInputs.push(...pads.map((a) => a.mixerInput));
     }
-    if (seen.has(a.sourceId)) {
-      skipped['duplicate-source'].push(a.mixerInput);
-      continue;
-    }
-    seen.add(a.sourceId);
-    if (selected.length >= maxInputs) {
-      skipped.capped.push(a.mixerInput);
-      continue;
-    }
-    selected.push(a);
   }
+  captured.sort((a, b) => storedPadIndex(a.mixerInput) - storedPadIndex(b.mixerInput));
+  const selected = captured.slice(0, Math.max(0, maxInputs));
+  const capped = captured.slice(selected.length);
+
   const warnings: ActivationWarning[] = [];
   const list = (xs: string[]) => xs.join(', ');
-  if (skipped['not-in-flow'].length > 0) {
+  if (notInFlow.mixerInputs.length > 0) {
     warnings.push({
       type: 'tams-capture-skipped',
       reason: 'not-in-flow',
-      mixerInputs: skipped['not-in-flow'],
-      message: `Replay capture skipped ${list(skipped['not-in-flow'])}: the input is not wired to the mixer in this broadcast.`,
+      sourceIds: notInFlow.sourceIds,
+      mixerInputs: notInFlow.mixerInputs,
+      message: `Replay capture skipped ${list(notInFlow.mixerInputs)}: the input is not wired to the mixer in this broadcast.`,
     });
   }
-  if (skipped['duplicate-source'].length > 0) {
-    warnings.push({
-      type: 'tams-capture-skipped',
-      reason: 'duplicate-source',
-      mixerInputs: skipped['duplicate-source'],
-      message: `Replay capture skipped ${list(skipped['duplicate-source'])}: the same source is already captured on a lower input.`,
-    });
-  }
-  if (skipped.capped.length > 0) {
+  if (capped.length > 0) {
+    const mixerInputs = capped.map((a) => a.mixerInput);
     warnings.push({
       type: 'tams-capture-skipped',
       reason: 'capped',
-      mixerInputs: skipped.capped,
-      message: `Replay capture skipped ${list(skipped.capped)}: at most ${maxInputs} input(s) are captured per production (TAMS_MAX_INPUTS).`,
+      sourceIds: capped.map((a) => a.sourceId),
+      mixerInputs,
+      message: `Replay capture skipped ${list(mixerInputs)}: at most ${maxInputs} input(s) are captured per production (TAMS_MAX_INPUTS).`,
     });
   }
   return { selected, warnings };

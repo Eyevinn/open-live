@@ -14,7 +14,9 @@
 
 import { config } from '../config.js';
 import type {
+  OutputFeeds,
   ProductionDoc,
+  ProductionOutputAssignment,
   ProductionSourceAssignment,
   TamsCaptureRun,
   TamsCaptureSettings,
@@ -223,12 +225,55 @@ export interface TamsCaptureStatus {
   reason: TamsCaptureUnavailableReason | null;
   segmentMs: number | null;
   connectionId: string | null;
+  /** The `tams` output the run writes for, or the assigned one (OL-82 spec §3.4). */
+  outputId: string | null;
   flows: TamsCaptureFlowStatus[];
 }
 
 /**
- * The capture state (spec §3.2):
- *  - `off`: not active, or capture not asked for;
+ * The production's `tams` assignment as far as the status needs it (OL-82
+ * spec §3.4, §5.1): the output and its connection. Callers that have read the
+ * `OutputDoc` pass it; without it the status falls back to the assignment that
+ * carries `feeds` (only `tams` assignments do, `MULTI_FEED_OUTPUT_TYPES`).
+ */
+export interface TamsStatusOutput {
+  outputId: string;
+  connectionId: string | null;
+  /** The assignment's feeds with the defaults filled in. */
+  feeds?: OutputFeeds;
+}
+
+/**
+ * The first output assignment with `feeds` (a `tams` one: `feeds` is only
+ * stored on `MULTI_FEED_OUTPUT_TYPES`, and `tams` is the only one).
+ */
+export function feedsAssignment(
+  doc: Pick<ProductionDoc, 'outputAssignments'>,
+): (ProductionOutputAssignment & { feeds: OutputFeeds }) | undefined {
+  return (doc.outputAssignments ?? []).find(
+    (a): a is ProductionOutputAssignment & { feeds: OutputFeeds } => a.feeds !== undefined,
+  );
+}
+
+/**
+ * Whether the production asks for capture through its `tams` assignment:
+ * program on, or a chosen source still on one of its pads (OL-82 spec §5.1
+ * step 5: neither = nothing asked for, status `off`).
+ */
+export function tamsCaptureAsked(
+  feeds: OutputFeeds | undefined,
+  sources: readonly ProductionSourceAssignment[],
+): boolean {
+  if (!feeds) return false;
+  if (feeds.program) return true;
+  const assigned = new Set(sources.map((s) => s.sourceId));
+  return feeds.sources.some((id) => assigned.has(id));
+}
+
+/**
+ * The capture state (spec §3.2, OL-82 spec §3.4):
+ *  - `off`: not active, or capture not asked for (no `tams` output assigned,
+ *    or its `feeds` choose nothing);
  *  - `unavailable`: active, capture asked for, nothing built (`reason` from the
  *    activation's `tams-capture-unavailable` warning when there is one);
  *  - a built run (`tamsCaptureRun`): `capturing` when every flow is `writing`,
@@ -236,14 +281,19 @@ export interface TamsCaptureStatus {
  *    storage refuses every write reads `degraded`, never `capturing`.
  * Per-flow state comes from Strom events through `runtime` (callers pass
  * `tamsRuntimeLookup`); without it every flow reads `starting`/`stalled`.
+ * `output` is the assigned `tams` output when the caller has read it.
  */
 export function tamsCaptureStatus(
-  doc: Pick<ProductionDoc, 'status' | 'tamsCapture' | 'tamsCaptureRun' | 'activationWarnings' | 'stromFlowId' | 'activatedAt'>,
+  doc: Pick<ProductionDoc, 'status' | 'sources' | 'outputAssignments' | 'tamsCaptureRun' | 'activationWarnings' | 'stromFlowId' | 'activatedAt'>,
   runtime: TamsRuntimeLookup = NO_TAMS_RUNTIME,
   nowMs: number = Date.now(),
+  output?: TamsStatusOutput | null,
 ): TamsCaptureStatus {
   const run = doc.tamsCaptureRun;
-  if (doc.status !== 'active') return { state: 'off', reason: null, segmentMs: null, connectionId: null, flows: [] };
+  const assignment = feedsAssignment(doc);
+  const outputId = run?.outputId ?? output?.outputId ?? assignment?.outputId ?? null;
+  const off: TamsCaptureStatus = { state: 'off', reason: null, segmentMs: null, connectionId: null, outputId, flows: [] };
+  if (doc.status !== 'active') return off;
   if (run && run.flows.length > 0) {
     const activeMs = doc.activatedAt ? Date.parse(doc.activatedAt) : NaN;
     const trackedMs = doc.stromFlowId ? runtime.trackedSinceMs(doc.stromFlowId) : undefined;
@@ -270,22 +320,25 @@ export function tamsCaptureStatus(
       reason: null,
       segmentMs: run.segmentMs,
       connectionId: run.connectionId,
+      outputId,
       flows,
     };
   }
+  const connectionId = output?.connectionId ?? null;
   const warning = doc.activationWarnings?.find((w) => w.type === 'tams-capture-unavailable');
   if (warning && warning.type === 'tams-capture-unavailable') {
-    return { state: 'unavailable', reason: warning.reason, segmentMs: null, connectionId: doc.tamsCapture?.connectionId ?? null, flows: [] };
+    return { state: 'unavailable', reason: warning.reason, segmentMs: null, connectionId, outputId, flows: [] };
   }
-  if (doc.tamsCapture?.enabled === true) {
-    return { state: 'unavailable', reason: null, segmentMs: null, connectionId: doc.tamsCapture.connectionId ?? null, flows: [] };
+  if (tamsCaptureAsked(output?.feeds ?? assignment?.feeds, doc.sources ?? [])) {
+    return { state: 'unavailable', reason: null, segmentMs: null, connectionId, outputId, flows: [] };
   }
-  return { state: 'off', reason: null, segmentMs: null, connectionId: null, flows: [] };
+  return off;
 }
 
 /** `tamsCaptureRun` without the internal `flows[].blockId` (spec §3.4). */
 export function publicTamsCaptureRun(run: TamsCaptureRun): Omit<TamsCaptureRun, 'flows'> & { flows: Array<Omit<TamsCaptureRun['flows'][number], 'blockId'>> } {
   return {
+    ...(run.outputId !== undefined ? { outputId: run.outputId } : {}),
     connectionId: run.connectionId,
     segmentMs: run.segmentMs,
     credential: run.credential,

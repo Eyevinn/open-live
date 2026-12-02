@@ -1,6 +1,10 @@
 /**
  * Replay capture to TAMS in the flow generator (OL-81 ticket 3, issue #647,
- * `docs/specs/tams-capture.md` §4.1-§4.6, ADR-015 A11, A12, A14).
+ * `docs/specs/tams-capture.md` §4.1-§4.6, ADR-015 A11, A12, A14), driven since
+ * OL-82 ticket 3 (#661, `tams-storage-output.md` §5) by the production's
+ * `tams` output (settings, `kind: 'tams'` storage connection) and the
+ * assignment's `feeds`. The block snapshots are the ones OL-81 recorded for
+ * the same choice, unchanged.
  *
  * Strom, CouchDB and the OSC token service are mocked. Covers: the capability
  * check, connection resolution (missing, invalid host, no PAT, SAT refused,
@@ -16,7 +20,7 @@
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
-import type { ProductionDoc, TamsConnectionDoc, TamsCredentialKey } from '../db/types.js';
+import type { OutputDoc, OutputFeeds, ProductionDoc, TamsOutputSettings, TamsStorageConnectionDoc, TamsCredentialKey } from '../db/types.js';
 
 process.env['STORAGE_CONNECTION_KEY'] = Buffer.alloc(32, 9).toString('base64');
 
@@ -33,7 +37,8 @@ const sources: Record<string, unknown> = {
   'src-cam1': { _id: 'src-cam1', type: 'source', name: 'Camera 1', address: 'srt://10.0.0.1:9001?mode=caller', streamType: 'srt', status: 'active' },
   'src-cam2': { _id: 'src-cam2', type: 'source', name: 'Camera, wide', address: 'srt://10.0.0.2:9002?mode=caller', streamType: 'srt', status: 'active' },
 };
-const connections = new Map<string, TamsConnectionDoc>();
+const connections = new Map<string, TamsStorageConnectionDoc>();
+const outputs = new Map<string, OutputDoc>();
 const productions = new Map<string, ProductionDoc>();
 let productionInsertFails = false;
 
@@ -44,7 +49,7 @@ vi.mock('../db/index.js', () => ({
     ),
   }),
   getGraphicsDb: () => ({ get: vi.fn().mockRejectedValue(new Error('not found')) }),
-  getTamsConnectionsDb: () => ({
+  getStorageConnectionsDb: () => ({
     get: vi.fn().mockImplementation((id: string) => {
       const doc = connections.get(id);
       return doc ? Promise.resolve({ ...doc }) : Promise.reject(Object.assign(new Error('missing'), { statusCode: 404 }));
@@ -116,7 +121,26 @@ function makeStrom(opts: { blocks?: unknown[]; startFails?: number; setPat?: () 
   return { strom, created };
 }
 
-function makeProduction(overrides: Partial<ProductionDoc> = {}): ProductionDoc {
+/** The production's `tams` output and the feeds chosen for it (OL-82 spec §5.1). */
+interface TamsChoice extends TamsOutputSettings {
+  connectionId?: string;
+  feeds?: Partial<OutputFeeds>;
+}
+
+const TAMS_OUTPUT_ID = 'output-tams-1';
+
+/**
+ * A production with a `tams` output assigned (`tams` = null: none). Defaults:
+ * the osc connection, 1 s segments, program and both cameras.
+ */
+function makeProduction(overrides: Partial<ProductionDoc> = {}, tams: TamsChoice | null = {}): ProductionDoc {
+  const { connectionId = 'tamsconn-osc', feeds, ...settings } = tams ?? {};
+  if (tams) {
+    outputs.set(TAMS_OUTPUT_ID, {
+      _id: TAMS_OUTPUT_ID, type: 'output', name: 'Replay', outputType: 'tams', connectionId,
+      tams: { segmentMs: 1000, ...settings }, createdAt: '', updatedAt: '',
+    });
+  }
   return {
     _id: 'prod-1a2b3c4d-0000-4000-8000-000000000001',
     _rev: '1-abc',
@@ -124,13 +148,15 @@ function makeProduction(overrides: Partial<ProductionDoc> = {}): ProductionDoc {
     name: 'Match day',
     status: 'inactive',
     sources: [
-      { sourceId: 'src-cam1', mixerInput: 'video_in_0', capture: true },
-      { sourceId: 'src-cam2', mixerInput: 'video_in_2', capture: true },
+      { sourceId: 'src-cam1', mixerInput: 'video_in_0' },
+      { sourceId: 'src-cam2', mixerInput: 'video_in_2' },
       { sourceId: '__test1__', mixerInput: 'video_in_3' },
     ],
     graphicAssignments: [],
     values: { pgm_resolution: '1280x720', pgm_framerate: '30000/1001' },
-    tamsCapture: { enabled: true, connectionId: 'tamsconn-osc', segmentMs: 1000 },
+    outputAssignments: tams
+      ? [{ outputId: TAMS_OUTPUT_ID, feeds: { program: true, sources: ['src-cam1', 'src-cam2'], ...feeds } }]
+      : [],
     pipeline: { stromConfig: null, status: 'stopped' },
     graphics: [],
     macros: [],
@@ -185,14 +211,15 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   connections.clear();
+  outputs.clear();
   productions.clear();
   productionInsertFails = false;
   connections.set('tamsconn-osc', {
-    _id: 'tamsconn-osc', type: 'tams-connection', name: 'OSC', gatewayUrl: OSC_URL, authMode: 'osc',
+    _id: 'tamsconn-osc', type: 'storage-connection', kind: 'tams', name: 'OSC', gatewayUrl: OSC_URL, authMode: 'osc',
     modeOverridden: false, oscServiceId: 'eyevinn-tams-gateway', createdAt: '', updatedAt: '',
   });
   connections.set('tamsconn-static', {
-    _id: 'tamsconn-static', type: 'tams-connection', name: 'Static', gatewayUrl: STATIC_URL, authMode: 'static',
+    _id: 'tamsconn-static', type: 'storage-connection', kind: 'tams', name: 'Static', gatewayUrl: STATIC_URL, authMode: 'static',
     modeOverridden: false, tokenEnc: encryptTamsToken(STATIC_TOKEN), createdAt: '', updatedAt: '',
   });
   mutableConfig['oscPat'] = PAT;
@@ -218,9 +245,14 @@ afterEach(() => {
   }
 });
 
+/** The assigned output documents, in assignment order, as `runActivationFlow` loads them. */
+function outputDocsOf(production: ProductionDoc): OutputDoc[] {
+  return (production.outputAssignments ?? []).flatMap((a) => (outputs.has(a.outputId) ? [outputs.get(a.outputId)!] : []));
+}
+
 async function activate(production: ProductionDoc, strom: ReturnType<typeof makeStrom>['strom']) {
   productions.set(production._id, structuredClone(production));
-  return activateStromFlow(production, strom as never);
+  return activateStromFlow(production, strom as never, undefined, outputDocsOf(production));
 }
 
 describe('capability check and connection resolution (spec §4.1, §4.2)', () => {
@@ -241,17 +273,56 @@ describe('capability check and connection resolution (spec §4.1, §4.2)', () =>
     expect(res.warnings).toContainEqual(expect.objectContaining({ reason: 'strom-capability-missing' }));
   });
 
-  it('capture disabled: Strom block list is not read and nothing is added', async () => {
+  it('no tams output assigned: Strom block list is not read and nothing is added', async () => {
     const { strom, created } = makeStrom();
-    const res = await activate(makeProduction({ tamsCapture: { enabled: false, connectionId: 'tamsconn-osc' } }), strom);
+    const res = await activate(makeProduction({}, null), strom);
     expect(strom.blocks.list).not.toHaveBeenCalled();
     expect(tamsOnly(created[0]!).blocks).toEqual([]);
     expect(res.warnings.filter((w) => w.type.startsWith('tams'))).toEqual([]);
+    expect(res.tamsCaptureRun).toBeUndefined();
+  });
+
+  it('feeds choose nothing (program off, no source, or only unassigned ones): off, no warning, nothing read (OQ15)', async () => {
+    for (const sources of [[], ['src-not-on-a-pad']]) {
+      const { strom, created } = makeStrom();
+      const res = await activate(makeProduction({}, { feeds: { program: false, sources } }), strom);
+      expect(strom.blocks.list).not.toHaveBeenCalled();
+      expect(getOscServiceToken).not.toHaveBeenCalled();
+      expect(tamsOnly(created[0]!).blocks).toEqual([]);
+      expect(res.warnings.filter((w) => w.type.startsWith('tams'))).toEqual([]);
+    }
+  });
+
+  it('a tams output pointing at an s3 storage connection: connection-missing', async () => {
+    connections.set('stconn-s3', { _id: 'stconn-s3', type: 'storage-connection', endpoint: 's3.example.com' } as unknown as TamsStorageConnectionDoc);
+    const { strom, created } = makeStrom();
+    const res = await activate(makeProduction({}, { connectionId: 'stconn-s3' }), strom);
+    expect(res.warnings).toContainEqual(expect.objectContaining({ type: 'tams-capture-unavailable', reason: 'connection-missing' }));
+    expect(tamsOnly(created[0]!).blocks).toEqual([]);
+  });
+
+  it('a second tams output (direct database edit) is ignored with a log line; the first one is used', async () => {
+    const production = makeProduction({}, { segmentMs: 2000 });
+    outputs.set('output-tams-2', { ...outputs.get(TAMS_OUTPUT_ID)!, _id: 'output-tams-2', tams: { segmentMs: 500 } });
+    production.outputAssignments!.push({ outputId: 'output-tams-2', feeds: { program: true, sources: [] } });
+    const { strom } = makeStrom();
+    const res = await activate(production, strom);
+    expect(res.tamsCaptureRun).toMatchObject({ outputId: TAMS_OUTPUT_ID, segmentMs: 2000 });
+    expect(res.tamsCaptureRun?.flows).toHaveLength(3);
+    expect(consoleLines.some((l) => l.includes('More than one tams output') && l.includes('output-tams-2'))).toBe(true);
+  });
+
+  it('a tams assignment stored without feeds (before OL-82 ticket 3) captures program only', async () => {
+    const production = makeProduction();
+    production.outputAssignments = [{ outputId: TAMS_OUTPUT_ID }];
+    const { strom } = makeStrom();
+    const res = await activate(production, strom);
+    expect(res.tamsCaptureRun?.flows).toEqual([expect.objectContaining({ role: 'pgm' })]);
   });
 
   it('a deleted connection: connection-missing', async () => {
     const { strom } = makeStrom();
-    const res = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-gone' } }), strom);
+    const res = await activate(makeProduction({}, { connectionId: 'tamsconn-gone' }), strom);
     expect(res.warnings).toContainEqual(expect.objectContaining({ type: 'tams-capture-unavailable', reason: 'connection-missing' }));
   });
 
@@ -266,7 +337,7 @@ describe('capability check and connection resolution (spec §4.1, §4.2)', () =>
   it('a static connection pointing at an OSC host is refused (validateTamsTarget re-run)', async () => {
     connections.set('tamsconn-static', { ...connections.get('tamsconn-static')!, gatewayUrl: OSC_URL });
     const { strom } = makeStrom();
-    const res = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-static' } }), strom);
+    const res = await activate(makeProduction({}, { connectionId: 'tamsconn-static' }), strom);
     expect(res.warnings).toContainEqual(expect.objectContaining({ reason: 'connection-invalid' }));
   });
 
@@ -302,29 +373,28 @@ describe('capability check and connection resolution (spec §4.1, §4.2)', () =>
   it('a static token that does not decrypt: connection-invalid, no ciphertext in the message', async () => {
     connections.set('tamsconn-static', { ...connections.get('tamsconn-static')!, tokenEnc: 'encv1:broken' });
     const { strom } = makeStrom();
-    const res = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-static' } }), strom);
+    const res = await activate(makeProduction({}, { connectionId: 'tamsconn-static' }), strom);
     const w = res.warnings.find((x) => x.type === 'tams-capture-unavailable');
     expect(w).toMatchObject({ reason: 'connection-invalid' });
     expect(JSON.stringify(w)).not.toContain('encv1');
   });
 });
 
-describe('selection (spec §4.3)', () => {
-  it('not-in-flow, duplicate-source and capped are reported per reason', async () => {
+describe('selection (OL-82 spec §5.2)', () => {
+  it('a source on two pads is captured once on the lowest; capped is reported with source ids; a missing source is ignored', async () => {
     mutableConfig['tamsMaxInputs'] = 1;
     const { strom } = makeStrom();
     const res = await activate(makeProduction({
       sources: [
-        { sourceId: 'src-cam1', mixerInput: 'video_in_0', capture: true },
-        { sourceId: 'src-cam1', mixerInput: 'video_in_1', capture: true },
-        { sourceId: 'src-cam2', mixerInput: 'video_in_2', capture: true },
-        { sourceId: 'src-gone', mixerInput: 'video_in_4', capture: true },
+        { sourceId: 'src-cam1', mixerInput: 'video_in_0' },
+        { sourceId: 'src-cam1', mixerInput: 'video_in_1' },
+        { sourceId: 'src-cam2', mixerInput: 'video_in_2' },
+        { sourceId: 'src-gone', mixerInput: 'video_in_4' },
       ],
-    }), strom);
+    }, { feeds: { sources: ['src-cam2', 'src-cam1', 'src-gone'] } }), strom);
     const skipped = res.warnings.filter((w) => w.type === 'tams-capture-skipped');
     expect(skipped).toEqual([
-      expect.objectContaining({ reason: 'duplicate-source', mixerInputs: ['video_in_1'] }),
-      expect.objectContaining({ reason: 'capped', mixerInputs: ['video_in_2'] }),
+      expect.objectContaining({ reason: 'capped', sourceIds: ['src-cam2'], mixerInputs: ['video_in_2'] }),
     ]);
     // A source that no longer exists is left out of the flow before selection (source-missing).
     expect(res.tamsCaptureRun?.flows.map((f) => f.mixerInput)).toEqual([null, 'video_in_0']);
@@ -349,6 +419,7 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     expect(json).not.toContain('sat-SENTINEL-647');
     expect(tamsOnly(flow)).toMatchSnapshot();
     expect(res.tamsCaptureRun).toEqual({
+      outputId: TAMS_OUTPUT_ID,
       connectionId: 'tamsconn-osc',
       segmentMs: 1000,
       credential: 'pushed',
@@ -363,7 +434,7 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
 
   it('static: snapshot with api_token redacted; the token is only in the TAMS Output blocks', async () => {
     const { strom, created } = makeStrom();
-    const res = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-static', retentionS: 14400, container: 'mp4' } }), strom);
+    const res = await activate(makeProduction({}, { connectionId: 'tamsconn-static', retentionS: 14400, container: 'mp4' }), strom);
     const flow = created[0]!;
     const holders = flow.blocks.filter((b) => JSON.stringify(b).includes(STATIC_TOKEN));
     expect(holders.map((b) => b['block_definition_id'])).toEqual(['builtin.tams_output', 'builtin.tams_output', 'builtin.tams_output']);
@@ -379,11 +450,11 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     const { strom, created } = makeStrom();
     await activate(makeProduction({
       sources: [
-        { sourceId: 'src-cam1', mixerInput: 'video_in_0', capture: true },
+        { sourceId: 'src-cam1', mixerInput: 'video_in_0' },
         // A test pattern source is produced at 1920x1080 by its own format block.
-        { sourceId: '__test1__', mixerInput: 'video_in_1', capture: true },
+        { sourceId: '__test1__', mixerInput: 'video_in_1' },
       ],
-    }), strom);
+    }, { feeds: { sources: ['src-cam1', '__test1__'] } }), strom);
     const flow = created[0]!;
     for (const n of [0, 1]) {
       const sfx = '1a2b3c4d';
@@ -400,7 +471,7 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
 
   it('A12 + A14: dot-free tags; openlive-input only on iso flows; GOP from segment length', async () => {
     const { strom, created } = makeStrom();
-    await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-osc', segmentMs: 500 } }), strom);
+    await activate(makeProduction({}, { connectionId: 'tamsconn-osc', segmentMs: 500 }), strom);
     const flow = created[0]!;
     const pgmTags = props(flow, 'b-tams-pgm-1a2b3c4d')['tags'] as string;
     const isoTags = props(flow, 'b-tams-2-1a2b3c4d')['tags'] as string;
@@ -486,7 +557,7 @@ describe('PAT push (spec §4.6 step 1, consult req. 2, 6, 9)', () => {
     });
     const production = makeProduction();
     productions.set(production._id, structuredClone(production));
-    const res = await activateStromFlow(production, strom as never, undefined, undefined, { signal: ac.signal });
+    const res = await activateStromFlow(production, strom as never, undefined, outputDocsOf(production), { signal: ac.signal });
     expect(strom.osc.setPat).toHaveBeenCalledTimes(1);
     expect(res.tamsCaptureRun?.credential).toBe('pending');
   });
@@ -526,7 +597,7 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
 
   it('static: the decrypted token is scrubbed from the Strom error in the warning', async () => {
     const { strom } = makeStrom({ startFails: 1 });
-    const res = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-static' } }), strom);
+    const res = await activate(makeProduction({}, { connectionId: 'tamsconn-static' }), strom);
     const w = res.warnings.find((x) => x.type === 'tams-capture-unavailable')!;
     expect(w.message).toContain('[REDACTED]');
     expect(w.message).not.toContain(STATIC_TOKEN);
@@ -565,7 +636,7 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
       { cause: new Error(`body ${STATIC_TOKEN}`) },
     );
     strom.flows.create.mockRejectedValueOnce(original);
-    const err = await activate(makeProduction({ tamsCapture: { enabled: true, connectionId: 'tamsconn-static' } }), strom)
+    const err = await activate(makeProduction({}, { connectionId: 'tamsconn-static' }), strom)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(StromClientError);
     expect((err as InstanceType<typeof StromClientError>).status).toBe(422);
@@ -576,7 +647,7 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
 
   it('a flow without TAMS blocks keeps the existing failure path (no retry)', async () => {
     const { strom, created } = makeStrom({ startFails: 1 });
-    await expect(activate(makeProduction({ tamsCapture: { enabled: false } }), strom)).rejects.toThrow();
+    await expect(activate(makeProduction({}, null), strom)).rejects.toThrow();
     expect(created).toHaveLength(1);
   });
 });
