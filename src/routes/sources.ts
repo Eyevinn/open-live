@@ -1,8 +1,10 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { getSourcesDb, getGatewaysDb, getDb } from '../db/index.js';
-import type { SourceDoc, ProductionDoc, HtmlSourceAuth } from '../db/types.js';
+import { getSourcesDb, getGatewaysDb, getDb, getStorageConnectionsDb } from '../db/index.js';
+import { type SourceDoc, type ProductionDoc, type HtmlSourceAuth, storageKind } from '../db/types.js';
+import { isDocNotFoundError } from '../lib/db-errors.js';
+import { DEFAULT_CONNECTION_ID } from '../lib/storage-connection.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';
 import { graphicUrl, srtUrl } from '../lib/url-validation.js';
 import { deserializeClipReference } from '../lib/clip-reference.js';
@@ -230,6 +232,32 @@ async function isSourceInActiveProduction(sourceId: string): Promise<string | nu
 }
 
 /**
+ * Why a clip address's storage connection cannot back a clip, or null (OL-82
+ * spec §3.1 picker table). Only an `s3` reference with a `connectionId` that
+ * RESOLVES is checked: an unknown id stays a Cue-time error, as before
+ * (`clip-reference.ts`); a resolving `tams` connection is refused. An invalid
+ * address is left to the address validation.
+ */
+async function clipConnectionKindError(address: string): Promise<string | null> {
+  let connectionId: string | undefined;
+  try {
+    const ref = deserializeClipReference(address);
+    if (ref.type === 's3') connectionId = ref.connectionId;
+  } catch {
+    return null;
+  }
+  if (!connectionId || connectionId === DEFAULT_CONNECTION_ID) return null;
+  let kind: string;
+  try {
+    kind = storageKind(await getStorageConnectionsDb().get(connectionId));
+  } catch (err) {
+    if (isDocNotFoundError(err)) return null;
+    throw err;
+  }
+  return kind === 's3' ? null : `Storage connection ${connectionId} is a tams connection; a clip needs an s3 connection`;
+}
+
+/**
  * Name of an active production in which the clip source is currently `playing`
  * in some slot (per the in-memory clip-state registry, which tracks the loaded
  * source id as `clipId`), or null. Editing a clip source's address is allowed
@@ -364,6 +392,10 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
     if (body.audioStreamIndex !== undefined && !isSrt) {
       return reply.status(400).send({ error: 'audioStreamIndex is only valid for srt/efp sources', statusCode: 400 });
     }
+    if (body.streamType === 'clip') {
+      const kindError = await clipConnectionKindError(body.address);
+      if (kindError) return reply.status(400).send({ error: kindError, statusCode: 400 });
+    }
     const id = `src-${randomUUID()}`;
     const buildDoc = (address: string): SourceDoc => {
       const now = new Date().toISOString();
@@ -456,6 +488,10 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
         } catch (err) {
           return reply.status(400).send({ error: err instanceof Error ? err.message : 'Invalid source address' });
         }
+      }
+      if (effectiveStreamType === 'clip' && effectiveAddress && (body.address !== undefined || body.streamType !== undefined)) {
+        const kindError = await clipConnectionKindError(effectiveAddress);
+        if (kindError) return reply.status(400).send({ error: kindError, statusCode: 400 });
       }
       // An SRT address that holds something on the shared Strom (listener port,
       // relay id) is resolved and checked whenever the address or the stream

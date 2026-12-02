@@ -735,12 +735,27 @@ export type StorageConnectionRole = 'clip' | 'recording' | 'both';
  * `src/lib/storage-connection-crypto.ts`), NEVER returned by any route (the API
  * exposes only `secretKeySet: boolean`), and NEVER logged (`secret` substring
  * redaction in `src/lib/log-redact.ts` and the Fastify logger redact paths).
+ *
+ * OL-82 (`docs/specs/tams-storage-output.md` §4.1): the document is a union on
+ * `kind` — `s3` (absent on every older document) or `tams` (a TAMS gateway).
+ * Code decides the kind only through {@link storageKind}; every S3 path throws
+ * `StorageConnectionKindError` for a `tams` document.
  */
-export interface StorageConnectionDoc {
-  _id: string;              // "stconn-<uuid>"
+export type StorageConnectionKind = 's3' | 'tams';
+
+/** Fields shared by every storage-connection kind (OL-82, `docs/specs/tams-storage-output.md` §4.1). */
+interface StorageConnectionBase {
+  _id: string;              // "stconn-<uuid>" (same id scheme for both kinds)
   _rev?: string;
   type: 'storage-connection';
   name: string;
+  createdAt: string;        // ISO 8601
+  updatedAt: string;        // ISO 8601
+}
+
+/** An S3-compatible object store. `kind` is absent on every document written before OL-82 = 's3'. */
+export interface S3StorageConnectionDoc extends StorageConnectionBase {
+  kind?: 's3';
   endpoint: string;         // host[:port], scheme stripped (as MinioTarget.endpoint)
   useSsl: boolean;
   region: string;
@@ -748,8 +763,40 @@ export interface StorageConnectionDoc {
   secretKeyEnc: string;     // "encv1:<base64url(iv|tag|ciphertext)>" — NEVER plaintext, NEVER returned
   defaultBucket?: string;
   role: StorageConnectionRole;
-  createdAt: string;        // ISO 8601
-  updatedAt: string;        // ISO 8601
+}
+
+/**
+ * A TAMS gateway (OL-82 ticket 1; the fields of the OL-81 `TamsConnectionDoc`).
+ * `kind` is immutable after create. `tokenEnc` is a credential: `encv1:`
+ * ciphertext under the storage-connection key source
+ * (`src/lib/storage-connection-crypto.ts`), NEVER plaintext, NEVER returned (the
+ * view exposes only `tokenSet`), redacted in logs (`tokenEnc`).
+ */
+export interface TamsStorageConnectionDoc extends StorageConnectionBase {
+  kind: 'tams';
+  gatewayUrl: string;        // normalised, no trailing slash
+  authMode: 'osc' | 'static';
+  /** True when `authMode` was given explicitly rather than inferred from the host. */
+  modeOverridden: boolean;
+  oscServiceId?: string;     // osc only; default 'eyevinn-tams-gateway'
+  tokenEnc?: string;         // static only; "encv1:…", NEVER plaintext, NEVER returned
+}
+
+export type StorageConnectionDoc = S3StorageConnectionDoc | TamsStorageConnectionDoc;
+
+/** The only way code decides a connection's kind (absent = `s3`). */
+export function storageKind(doc: Pick<StorageConnectionDoc, 'kind'>): StorageConnectionKind {
+  return doc.kind === 'tams' ? 'tams' : 's3';
+}
+
+/** Type guard over {@link storageKind}. */
+export function isTamsStorageConnection(doc: StorageConnectionDoc): doc is TamsStorageConnectionDoc {
+  return storageKind(doc) === 'tams';
+}
+
+/** Type guard over {@link storageKind}. */
+export function isS3StorageConnection(doc: StorageConnectionDoc): doc is S3StorageConnectionDoc {
+  return storageKind(doc) === 's3';
 }
 
 // --------------- Intercom connection (issue #617, OL-47) ---------------
@@ -795,7 +842,7 @@ export interface IntercomConnectionDoc {
  * for a SAT of `oscServiceId`; `static` sends the optional `tokenEnc` token.
  *
  * `tokenEnc` is a credential: `encv1:` AES-256-GCM ciphertext
- * (`src/lib/tams-connection.ts`, `TAMS_CONNECTION_KEY` override, else the
+ * (`src/lib/tams-connection.ts`, `STORAGE_CONNECTION_KEY` since OL-82, else the
  * shared stored credential key), NEVER plaintext, NEVER returned by any route
  * (the view exposes only `tokenSet: boolean`, built field by field) and
  * redacted in logs (`tokenEnc`, `src/lib/log-redact.ts` + Fastify redact paths).

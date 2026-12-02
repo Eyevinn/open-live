@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { StorageConnectionDoc, SourceDoc } from '../db/types.js';
+import type { S3StorageConnectionDoc, SourceDoc } from '../db/types.js';
 
 const TEST_API_KEY = 'test-secret-key';
 process.env['API_KEY'] = TEST_API_KEY;
@@ -22,7 +22,7 @@ process.env['MINIO_ACCESS_KEY'] = 'AKIADEFAULT';
 process.env['MINIO_SECRET_KEY'] = 'defaultsecret';
 process.env['MINIO_BUCKET'] = 'default-bucket';
 
-const store = new Map<string, StorageConnectionDoc>();
+const store = new Map<string, S3StorageConnectionDoc>();
 const sourcesDocs: Array<Pick<SourceDoc, 'address'>> = [];
 const outputsDocs: Array<Record<string, unknown>> = [];
 const recordingsDocs: Array<Record<string, unknown>> = [];
@@ -33,7 +33,7 @@ const storageDb = {
     if (!doc) throw Object.assign(new Error('not_found'), { statusCode: 404 });
     return doc;
   }),
-  insert: vi.fn(async (doc: StorageConnectionDoc) => {
+  insert: vi.fn(async (doc: S3StorageConnectionDoc) => {
     store.set(doc._id, { ...doc, _rev: '1-x' });
     return { ok: true, id: doc._id, rev: '1-x' };
   }),

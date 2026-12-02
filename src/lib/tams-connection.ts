@@ -5,20 +5,24 @@
  * auth split (`intercom-connection.ts`, ADR-013).
  *
  * Secrets: a `static` connection's optional token is encrypted at rest as
- * `encv1:` AES-256-GCM in the SHARED credential-key family (ADR-009 D1) with its
- * own override env var `TAMS_CONNECTION_KEY`; unset = the backend-generated
- * stored credential key, so OSC instances need no key. Same gotcha as storage
- * connections (repo-patterns): a deployment that sets `SRT_PASSPHRASE_KEY` but
- * not `TAMS_CONNECTION_KEY` has no key for TAMS tokens and fails closed in
- * production. An `osc` connection holds no secret: the instance's own OSC PAT
- * (`config.oscPat`) is exchanged for a SAT of `oscServiceId` when needed.
+ * `encv1:` AES-256-GCM with the STORAGE-CONNECTION key source (OL-82,
+ * `docs/specs/tams-storage-output.md` §9.1): `STORAGE_CONNECTION_KEY`, else the
+ * shared backend-generated stored credential key, so OSC instances need no key.
+ * `TAMS_CONNECTION_KEY` is no longer read (startup warning only). Same gotcha
+ * as storage connections (repo-patterns): a deployment that sets
+ * `SRT_PASSPHRASE_KEY` but not `STORAGE_CONNECTION_KEY` has no key for TAMS
+ * tokens and fails closed in production. An `osc` connection holds no secret:
+ * the instance's own OSC PAT (`config.oscPat`) is exchanged for a SAT of
+ * `oscServiceId` when needed.
  *
  * NEVER log or return a decrypted token, the PAT or a SAT from this module.
  */
 
 import { config } from '../config.js';
-import type { TamsConnectionDoc } from '../db/types.js';
-import { type KeySource, encryptPassphrase, decryptPassphrase } from './srt-passphrase-crypto.js';
+import { z } from 'zod';
+import type { TamsConnectionDoc, TamsStorageConnectionDoc } from '../db/types.js';
+import { isEncrypted } from './srt-passphrase-crypto.js';
+import { encryptStorageSecret, decryptStorageSecret } from './storage-connection-crypto.js';
 import { tamsGatewayHost } from './url-validation.js';
 import { isOscHost } from './intercom-connection.js';
 import { getOscServiceToken } from './strom-token.js';
@@ -43,23 +47,57 @@ export class TamsConnectionInputError extends Error {
 // Secrets at rest (shared credential-encryption key family, ADR-009 D1)
 // ---------------------------------------------------------------------------
 
-/**
- * Key source for TAMS tokens: the `TAMS_CONNECTION_KEY` env override, falling
- * back to the SHARED backend-generated credential key (like storage, SRT, HTML).
- */
-export const TAMS_CONNECTION_KEY_SOURCE: KeySource = {
-  envVar: 'TAMS_CONNECTION_KEY',
-  allowStoredKeyFallback: true,
-};
+/** The env var OL-81 read for the token key; removed by OL-82 (startup warning only). */
+export const REMOVED_TAMS_KEY_ENV_VAR = 'TAMS_CONNECTION_KEY';
 
-/** Encrypt a static gateway token into an `encv1:` bundle. */
-export function encryptTamsToken(plaintext: string): string {
-  return encryptPassphrase(plaintext, TAMS_CONNECTION_KEY_SOURCE);
+/** The startup warning text. Names the variables only, never a value. */
+export const TAMS_CONNECTION_KEY_WARNING =
+  'TAMS_CONNECTION_KEY is no longer read; TAMS tokens use STORAGE_CONNECTION_KEY';
+
+/**
+ * Warn once (at startup) when the removed `TAMS_CONNECTION_KEY` is still set.
+ * Returns whether it warned. The value is never read into the message.
+ */
+export function warnIfTamsConnectionKeySet(
+  warn: (msg: string) => void,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!env[REMOVED_TAMS_KEY_ENV_VAR]) return false;
+  warn(TAMS_CONNECTION_KEY_WARNING);
+  return true;
 }
 
-/** Decrypt an `encv1:` gateway token (fail-closed). */
+/**
+ * Validation of a write-only static token (OL-82 ticket 1, security
+ * requirements 1 and 12): 1-4096 visible ASCII characters (it ends up in an
+ * `Authorization` header, so no whitespace, control characters or CR/LF), and
+ * never a value starting with `encv1:` — `encryptPassphrase` would store such a
+ * value unchanged and the probe would decrypt it with the storage key and send
+ * the plaintext to a caller-chosen gateway (a ciphertext oracle across the
+ * shared key family).
+ */
+export const TAMS_TOKEN_ENCV1_ERROR = 'token must not start with "encv1:"';
+export const tamsTokenSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  .regex(/^[\x21-\x7e]+$/, 'token must be visible ASCII characters only (no whitespace or control characters)')
+  .refine((v) => !isEncrypted(v), TAMS_TOKEN_ENCV1_ERROR);
+
+/**
+ * Encrypt a static gateway token into an `encv1:` bundle with the
+ * storage-connection key source. Refuses an `encv1:` input (see
+ * {@link tamsTokenSchema}) as a last line of defence. In production with no
+ * key configured this throws a `ConfigurationError` (503), so nothing is written.
+ */
+export function encryptTamsToken(plaintext: string): string {
+  if (isEncrypted(plaintext)) throw new TamsConnectionInputError(TAMS_TOKEN_ENCV1_ERROR);
+  return encryptStorageSecret(plaintext);
+}
+
+/** Decrypt an `encv1:` gateway token with the storage-connection key source (fail-closed). */
 export function decryptTamsToken(value: string): string {
-  return decryptPassphrase(value, TAMS_CONNECTION_KEY_SOURCE);
+  return decryptStorageSecret(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +270,9 @@ function eventStreamMechanisms(body: unknown): string[] {
  * have changed since the connection was saved). Never throws; error texts are
  * fixed strings, never an upstream body, the token, the PAT or the SAT.
  */
-export async function testTamsConnection(doc: TamsConnectionDoc): Promise<TamsTestResult> {
+export async function testTamsConnection(
+  doc: Pick<TamsConnectionDoc | TamsStorageConnectionDoc, 'gatewayUrl' | 'authMode' | 'oscServiceId' | 'tokenEnc'>,
+): Promise<TamsTestResult> {
   try {
     normalizeTamsGatewayUrl(doc.gatewayUrl);
   } catch (err) {

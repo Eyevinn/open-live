@@ -33,7 +33,7 @@ import type { StromClient, PlayerStateResponse } from './strom.js';
 import type { ClipReference, ClipState, ProductionDoc, SourceDoc } from '../db/types.js';
 import { deserializeClipReference } from './clip-reference.js';
 import { type MinioTarget } from './recording-uploader.js';
-import { resolveStorageTarget, StorageConnectionNotFoundError } from './storage-connection.js';
+import { resolveStorageTarget, StorageConnectionKindError, StorageConnectionNotFoundError } from './storage-connection.js';
 import { httpUrlOnly } from './url-validation.js';
 import { config } from '../config.js';
 import { markClipPlayPending } from '../services/clip-state.service.js';
@@ -184,6 +184,10 @@ export async function resolveClipFile(source: SourceDoc): Promise<string> {
           // A connectionId that no longer resolves is a Cue-time error, the same
           // place a bad bucket surfaces today (spec §2.9).
           throw new ClipNotFoundError(err.message);
+        }
+        if (err instanceof StorageConnectionKindError) {
+          // A tams gateway cannot back a clip (OL-82): fail closed at Cue.
+          throw new ClipNotFoundError(`Storage connection ${err.connectionId} is a tams connection; a clip needs an s3 connection`);
         }
         throw err;
       }

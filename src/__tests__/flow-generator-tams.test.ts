@@ -18,7 +18,7 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { ProductionDoc, TamsConnectionDoc, TamsCredentialKey } from '../db/types.js';
 
-process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 9).toString('base64');
+process.env['STORAGE_CONNECTION_KEY'] = Buffer.alloc(32, 9).toString('base64');
 
 const PAT = 'pat-SENTINEL-647-osc-personal-access-token';
 const STATIC_TOKEN = 'tams-SENTINEL-647-static-gateway-token';

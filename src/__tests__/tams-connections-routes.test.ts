@@ -24,7 +24,7 @@ const CREW_BEARER = 'test-api-key-645';
 process.env['API_KEY'] = CREW_BEARER;
 process.env['LOG_LEVEL'] = 'trace';
 // Active encryption so tokenEnc is real ciphertext (not the dev plaintext no-op).
-process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 7).toString('base64');
+process.env['STORAGE_CONNECTION_KEY'] = Buffer.alloc(32, 7).toString('base64');
 delete process.env['OSC_PAT'];
 delete process.env['OSC_ACCESS_TOKEN'];
 

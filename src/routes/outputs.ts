@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { getOutputsDb, getDb, getStorageConnectionsDb } from '../db/index.js';
-import type { OutputDoc, ProductionDoc, OutputStatus, RtmpDestination, StorageConnectionDoc } from '../db/types.js';
+import { type OutputDoc, type ProductionDoc, type OutputStatus, type RtmpDestination, type StorageConnectionDoc, isS3StorageConnection } from '../db/types.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';
 import { deriveOutputStatus } from '../lib/production-health.js';
 import { srtUrl } from '../lib/url-validation.js';
@@ -98,6 +98,10 @@ async function recordingTargetError(connectionId: string | undefined): Promise<s
     // 404, or an id that names a document of another type (the type guard).
     if (isDocNotFoundError(err)) return 'Storage connection not found';
     throw err;
+  }
+  // A recording writes to S3; a TAMS gateway is not a recording target (OL-82).
+  if (!isS3StorageConnection(conn)) {
+    return `Storage connection ${connectionId} is a tams connection; a recording needs an s3 connection`;
   }
   // Recordings upload into the connection's default bucket (resolveStorageTarget).
   return conn.defaultBucket ? null : 'Storage connection has no default bucket';

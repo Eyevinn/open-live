@@ -33,7 +33,7 @@ import type {
   OutputDoc,
   ProductionDoc,
   SourceDoc,
-  StorageConnectionDoc,
+  S3StorageConnectionDoc,
   TamsCaptureSettings,
   TamsConnectionDoc,
 } from '../db/types.js';
@@ -427,7 +427,12 @@ export function toGatewayItem(doc: GatewayDoc): GatewayItem {
   return { ref: doc._id, name: doc.name };
 }
 
-export function toStorageItem(doc: StorageConnectionDoc): StorageItem {
+/**
+ * An `s3` storage connection as a file item. `tams` connections are not in the
+ * config file until OL-82 ticket 5: `loadConfigData` leaves them out, and the
+ * type only accepts an `s3` document.
+ */
+export function toStorageItem(doc: S3StorageConnectionDoc): StorageItem {
   return {
     ref: doc._id,
     name: doc.name,
@@ -516,7 +521,8 @@ export function toOutputItem(doc: OutputDoc): OutputItem {
 export interface ConfigData {
   sources: SourceDoc[];
   gateways: GatewayDoc[];
-  storage: StorageConnectionDoc[];
+  /** `s3` storage connections only: `tams` connections join the file format in OL-82 ticket 5. */
+  storage: S3StorageConnectionDoc[];
   intercom?: IntercomConnectionDoc;
   /** TAMS connections (OL-81). Absent = none. */
   tams?: TamsConnectionDoc[];

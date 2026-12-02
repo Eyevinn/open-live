@@ -12,9 +12,19 @@
  * only `secretKeySet: boolean`) and NEVER logged. Operator-supplied endpoints are
  * SSRF-gated by `TRUSTED_STORAGE_HOSTS` (ADR-009 Decision 2). A connection
  * referenced by a source, output, or recording cannot be deleted (§2.6).
+ *
+ * OL-82 ticket 1 (`docs/specs/tams-storage-output.md` §3.1): a connection has a
+ * `kind` (`s3` | `tams`; absent = `s3`; immutable after create). A `tams`
+ * connection is a TAMS gateway; its optional static `token` is write-only,
+ * encrypted with the storage-connection key source and exposed only as
+ * `tokenSet`. Views and stored documents are built per kind, field by field —
+ * never a spread of the request body or of the stored doc. Logs on the `tams`
+ * paths carry `{ connectionId, kind, authMode, tokenSet }` only, and a DB
+ * failure logs its status and message, never the raw nano error (which carries
+ * the request, and so the document, in `err.request`).
  */
 
-import type { FastifyPluginAsync } from 'fastify';
+import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import {
@@ -23,7 +33,17 @@ import {
   getOutputsDb,
   getRecordingsDb,
 } from '../db/index.js';
-import type { StorageConnectionDoc, SourceDoc, OutputDoc, RecordingDoc } from '../db/types.js';
+import {
+  type StorageConnectionDoc,
+  type StorageConnectionKind,
+  type S3StorageConnectionDoc,
+  type TamsStorageConnectionDoc,
+  type SourceDoc,
+  type OutputDoc,
+  type RecordingDoc,
+  isTamsStorageConnection,
+  storageKind,
+} from '../db/types.js';
 import { config } from '../config.js';
 import { minioTargetFromConfig, normalizeS3Endpoint } from '../lib/recording-uploader.js';
 import { storageEndpointHost } from '../lib/url-validation.js';
@@ -37,13 +57,36 @@ import {
   getStorageCapacityCached,
   clearStorageCapacityCache,
   StorageConnectionNotFoundError,
+  StorageConnectionKindError,
   StorageListError,
   DEFAULT_CONNECTION_ID,
+  targetFromConnectionDoc,
 } from '../lib/storage-connection.js';
+import {
+  TamsConnectionInputError,
+  DEFAULT_TAMS_OSC_SERVICE_ID,
+  encryptTamsToken,
+  inferTamsAuthMode,
+  normalizeTamsGatewayUrl,
+  tamsTokenSchema,
+  testTamsConnection,
+  validateTamsTarget,
+  type TamsAuthMode,
+} from '../lib/tams-connection.js';
 
 const roleEnum = z.enum(['clip', 'recording', 'both']);
+const kindEnum = z.enum(['s3', 'tams']);
+const KIND_ERROR = 'kind must be s3 or tams';
+
+/** Fields that only apply to an `s3` connection. */
+const S3_FIELDS = ['endpoint', 'region', 'useSsl', 'accessKey', 'secretKey', 'defaultBucket', 'role'] as const;
+/** Fields that only apply to a `tams` connection. */
+const TAMS_FIELDS = ['gatewayUrl', 'authMode', 'oscServiceId', 'token'] as const;
+/** Stored ciphertext fields: never accepted from a client, on any kind. */
+const STORED_SECRET_FIELDS = ['tokenEnc', 'secretKeyEnc'] as const;
 
 const CreateInput = z.object({
+  kind: z.literal('s3').optional(),
   name: z.string().min(1).max(256),
   endpoint: z.string().min(1).max(512),
   region: z.string().max(64).optional(),
@@ -55,6 +98,7 @@ const CreateInput = z.object({
 });
 
 const PatchInput = z.object({
+  kind: z.literal('s3').optional(),
   name: z.string().min(1).max(256).optional(),
   endpoint: z.string().min(1).max(512).optional(),
   region: z.string().max(64).optional(),
@@ -64,6 +108,36 @@ const PatchInput = z.object({
   defaultBucket: z.string().min(1).max(256).optional(),
   role: roleEnum.optional(),
 });
+
+const authModeEnum = z.enum(['osc', 'static']);
+const oscServiceIdSchema = z.string().regex(/^[a-z0-9-]{1,64}$/, 'oscServiceId must match ^[a-z0-9-]{1,64}$');
+
+/** `kind: 'tams'` create body (spec §3.1). Strict: an unknown field is a 400. */
+const TamsCreateInput = z
+  .object({
+    kind: z.literal('tams'),
+    name: z.string().min(1).max(256),
+    gatewayUrl: z.string().min(1).max(2048),
+    authMode: authModeEnum.optional(),
+    oscServiceId: oscServiceIdSchema.optional(),
+    token: tamsTokenSchema.optional(),
+  })
+  .strict();
+
+/** `tams` patch body: any subset of the create fields; `token: null` clears the token. */
+const TamsPatchInput = z
+  .object({
+    kind: z.literal('tams').optional(),
+    name: z.string().min(1).max(256).optional(),
+    gatewayUrl: z.string().min(1).max(2048).optional(),
+    authMode: authModeEnum.optional(),
+    oscServiceId: oscServiceIdSchema.optional(),
+    token: tamsTokenSchema.nullable().optional(),
+  })
+  .strict();
+
+const TOKEN_IN_OSC =
+  'token is refused with authMode osc: osc uses this instance’s OSC access token (use authMode static for a token)';
 
 const TestInput = z.object({
   bucket: z.string().min(1).max(256).optional(),
@@ -77,10 +151,11 @@ const ObjectsQuery = z.object({
   maxKeys: z.coerce.number().int().positive().optional(),
 });
 
-/** Public resource view — NEVER includes the secret key (spec §2.1). */
-function toApi(doc: StorageConnectionDoc): Record<string, unknown> {
+/** Public `s3` view — NEVER includes the secret key (spec §2.1). */
+function toS3Api(doc: S3StorageConnectionDoc): Record<string, unknown> {
   return {
     id: doc._id,
+    kind: 's3',
     name: doc.name,
     endpoint: doc.endpoint,
     region: doc.region,
@@ -95,6 +170,83 @@ function toApi(doc: StorageConnectionDoc): Record<string, unknown> {
 }
 
 /**
+ * Public `tams` view (OL-82 spec §3.1). Built field by field on purpose
+ * (repo-patterns "`toApi()` spreads the whole doc"): `tokenEnc` and any future
+ * secret-bearing field can never leak through it. Only `tokenSet` says whether
+ * a token is stored.
+ */
+function toTamsApi(doc: TamsStorageConnectionDoc): Record<string, unknown> {
+  return {
+    id: doc._id,
+    kind: 'tams',
+    name: doc.name,
+    gatewayUrl: doc.gatewayUrl,
+    authMode: doc.authMode,
+    modeOverridden: doc.modeOverridden === true,
+    ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
+    tokenSet: !!doc.tokenEnc,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
+/** The view of the document's kind. */
+function toApi(doc: StorageConnectionDoc): Record<string, unknown> {
+  return isTamsStorageConnection(doc) ? toTamsApi(doc) : toS3Api(doc);
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Field checks that must run on the RAW body, before zod strips unknown keys
+ * (security requirement 7): stored ciphertext fields are refused on any kind,
+ * and a field of the other kind is a 400. Returns the error or null.
+ */
+function wrongKindFieldError(raw: unknown, kind: StorageConnectionKind): string | null {
+  if (!isPlainObject(raw)) return null; // zod reports the shape error
+  for (const f of STORED_SECRET_FIELDS) {
+    if (f in raw) return `${f} cannot be set`;
+  }
+  if (kind === 'tams') {
+    for (const f of S3_FIELDS) if (f in raw) return `${f} does not apply to a tams connection`;
+  } else {
+    for (const f of TAMS_FIELDS) if (f in raw) return `${f} does not apply to an s3 connection`;
+  }
+  return null;
+}
+
+/** Same origin check used to decide whether a stored token may follow a gatewayUrl change. */
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Loggable fields of a DB error: its status and message only. A nano error
+ * carries the request it failed on (`err.request`, the whole document body),
+ * so it is never logged as `{ err }` on a write path.
+ */
+function dbErrorFields(err: unknown): { statusCode?: number; error: string } {
+  const statusCode = (err as { statusCode?: unknown } | null)?.statusCode;
+  const message = err instanceof Error ? err.message : 'unknown error';
+  return {
+    ...(typeof statusCode === 'number' ? { statusCode } : {}),
+    error: message.length > 200 ? `${message.slice(0, 200)}…` : message,
+  };
+}
+
+function badRequest(reply: FastifyReply, error: string) {
+  return reply.status(400).send({ error, statusCode: 400 });
+}
+
+const NOT_FOR_TAMS = 'Not available for a tams connection';
+
+/**
  * Synthetic read-only view of the env-derived default connection, or null when
  * no env storage is configured (spec §2.3). Never a stored document; the access
  * key id is not a secret and is surfaced, the secret never is.
@@ -104,6 +256,7 @@ function defaultConnectionView(): Record<string, unknown> | null {
   if (!t) return null;
   return {
     id: DEFAULT_CONNECTION_ID,
+    kind: 's3',
     name: 'Default (instance storage)',
     endpoint: t.endpoint,
     region: t.region,
@@ -131,9 +284,126 @@ export function validateEndpoint(rawEndpoint: string, useSslHint: boolean | unde
 }
 
 const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
-  // Create.
+  /** Create a `tams` connection (spec §3.1). The body has passed the raw-field checks. */
+  async function createTams(raw: unknown, reply: FastifyReply) {
+    const body = TamsCreateInput.parse(raw);
+    let target: ReturnType<typeof validateTamsTarget>;
+    try {
+      target = validateTamsTarget(body);
+    } catch (err) {
+      if (err instanceof TamsConnectionInputError) return badRequest(reply, err.message);
+      throw err;
+    }
+    if (target.authMode === 'osc' && body.token !== undefined) return badRequest(reply, TOKEN_IN_OSC);
+    const now = new Date().toISOString();
+    // Encrypt before anything is written: with no key in production this throws
+    // a ConfigurationError (503) and nothing is stored.
+    const tokenEnc = target.authMode === 'static' && body.token !== undefined ? encryptTamsToken(body.token) : undefined;
+    const doc: TamsStorageConnectionDoc = {
+      _id: `stconn-${randomUUID()}`,
+      type: 'storage-connection',
+      kind: 'tams',
+      name: body.name,
+      gatewayUrl: target.gatewayUrl,
+      authMode: target.authMode,
+      modeOverridden: target.modeOverridden,
+      ...(target.oscServiceId ? { oscServiceId: target.oscServiceId } : {}),
+      ...(tokenEnc ? { tokenEnc } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await getStorageConnectionsDb().insert(doc);
+    } catch (err) {
+      fastify.log.warn(
+        { connectionId: doc._id, kind: 'tams', ...dbErrorFields(err) },
+        'POST /api/v1/storage-connections — DB write failed',
+      );
+      return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+    }
+    fastify.log.info(
+      { connectionId: doc._id, kind: 'tams', authMode: doc.authMode, tokenSet: !!doc.tokenEnc },
+      'Storage connection created',
+    );
+    return reply.status(201).send(toApi(doc));
+  }
+
+  /**
+   * Patch a `tams` connection (spec §3.1, OL-81 rules). The stored document is
+   * built explicitly, never `{ ...doc, ...patch }`. Token: `osc` never holds
+   * one (switching to `osc` clears it); `static`: `null` clears, a value
+   * replaces, omitted keeps the stored ciphertext only while the mode stays
+   * `static` and the gateway origin is unchanged.
+   */
+  async function patchTams(doc: TamsStorageConnectionDoc, raw: unknown, reply: FastifyReply) {
+    const body = TamsPatchInput.parse(raw);
+    const gatewayUrl = body.gatewayUrl ?? doc.gatewayUrl;
+    let target: ReturnType<typeof validateTamsTarget>;
+    try {
+      // An explicit mode wins; a stored explicit mode is kept; otherwise the
+      // mode is (re-)inferred from the (possibly new) host.
+      const mode: TamsAuthMode =
+        body.authMode ?? (doc.modeOverridden ? doc.authMode : inferTamsAuthMode(normalizeTamsGatewayUrl(gatewayUrl).hostname));
+      const oscServiceId = mode === 'osc' ? (body.oscServiceId ?? doc.oscServiceId) : body.oscServiceId;
+      target = validateTamsTarget({ gatewayUrl, authMode: mode, oscServiceId });
+    } catch (err) {
+      if (err instanceof TamsConnectionInputError) return badRequest(reply, err.message);
+      throw err;
+    }
+    if (target.authMode === 'osc' && typeof body.token === 'string') return badRequest(reply, TOKEN_IN_OSC);
+
+    let tokenEnc: string | undefined;
+    if (target.authMode === 'static') {
+      if (typeof body.token === 'string') tokenEnc = encryptTamsToken(body.token);
+      else if (body.token === undefined && doc.authMode === 'static' && sameOrigin(doc.gatewayUrl, target.gatewayUrl)) {
+        tokenEnc = doc.tokenEnc;
+      }
+    }
+
+    const updated: TamsStorageConnectionDoc = {
+      _id: doc._id,
+      ...(doc._rev ? { _rev: doc._rev } : {}),
+      type: 'storage-connection',
+      kind: 'tams',
+      name: body.name ?? doc.name,
+      gatewayUrl: target.gatewayUrl,
+      authMode: target.authMode,
+      modeOverridden: body.authMode !== undefined || doc.modeOverridden === true,
+      ...(target.oscServiceId ? { oscServiceId: target.oscServiceId } : {}),
+      ...(tokenEnc ? { tokenEnc } : {}),
+      createdAt: doc.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await getStorageConnectionsDb().insert(updated);
+    } catch (err) {
+      if ((err as { statusCode?: number } | null)?.statusCode === 409) {
+        return reply.status(409).send({ error: 'The storage connection was changed concurrently; retry', statusCode: 409 });
+      }
+      fastify.log.warn(
+        { connectionId: doc._id, kind: 'tams', ...dbErrorFields(err) },
+        'PATCH /api/v1/storage-connections/:id — DB write failed',
+      );
+      return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+    }
+    fastify.log.info(
+      { connectionId: updated._id, kind: 'tams', authMode: updated.authMode, tokenSet: !!updated.tokenEnc },
+      'Storage connection updated',
+    );
+    return reply.send(toApi(updated));
+  }
+
+  // Create. The body is a union on `kind`; absent = `s3` (existing clients unchanged).
   fastify.post('/api/v1/storage-connections', async (req, reply) => {
-    const body = CreateInput.parse(req.body);
+    const raw = req.body;
+    const kindParsed = kindEnum.optional().safeParse(isPlainObject(raw) ? raw['kind'] : undefined);
+    if (!kindParsed.success) return badRequest(reply, KIND_ERROR);
+    const kind = kindParsed.data ?? 's3';
+    const fieldError = wrongKindFieldError(raw, kind);
+    if (fieldError) return badRequest(reply, fieldError);
+    if (kind === 'tams') return createTams(raw, reply);
+
+    const body = CreateInput.parse(raw);
     let endpoint: string;
     let useSsl: boolean;
     try {
@@ -143,7 +413,7 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.status(400).send({ error: err instanceof Error ? err.message : 'Invalid storage connection', statusCode: 400 });
     }
     const now = new Date().toISOString();
-    const doc: StorageConnectionDoc = {
+    const doc: S3StorageConnectionDoc = {
       _id: `stconn-${randomUUID()}`,
       type: 'storage-connection',
       name: body.name,
@@ -161,14 +431,23 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
     try {
       await getStorageConnectionsDb().insert(doc);
     } catch (err) {
-      fastify.log.warn({ err }, 'POST /api/v1/storage-connections — DB write failed');
+      fastify.log.warn({ connectionId: doc._id, kind: 's3', ...dbErrorFields(err) }, 'POST /api/v1/storage-connections — DB write failed');
       return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
     }
     return reply.status(201).send(toApi(doc));
   });
 
   // List (includes the synthetic default entry when env storage is configured).
-  fastify.get('/api/v1/storage-connections', async (_req, reply) => {
+  // `?kind=s3|tams` filters; the `default` entry counts as `s3`. The query value
+  // is validated against the enum and never put into a selector.
+  fastify.get<{ Querystring: Record<string, unknown> }>('/api/v1/storage-connections', async (req, reply) => {
+    let kind: StorageConnectionKind | undefined;
+    const rawKind = (req.query ?? {})['kind'];
+    if (rawKind !== undefined) {
+      const parsed = kindEnum.safeParse(rawKind);
+      if (!parsed.success) return badRequest(reply, KIND_ERROR);
+      kind = parsed.data;
+    }
     let result: Awaited<ReturnType<ReturnType<typeof getStorageConnectionsDb>['find']>>;
     try {
       result = await getStorageConnectionsDb().find({ selector: { type: 'storage-connection' }, limit: 500 });
@@ -176,8 +455,9 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
       fastify.log.warn({ err }, 'GET /api/v1/storage-connections — DB query failed');
       return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
     }
-    const views = (Array.isArray(result?.docs) ? result.docs : []).map(toApi);
-    const def = defaultConnectionView();
+    const docs = Array.isArray(result?.docs) ? result.docs : [];
+    const views = docs.filter((d) => kind === undefined || storageKind(d) === kind).map(toApi);
+    const def = kind === 'tams' ? null : defaultConnectionView();
     return reply.send(def ? [def, ...views] : views);
   });
 
@@ -196,19 +476,30 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
     }
   });
 
-  // Update (secret optional — omitted keeps the stored ciphertext).
+  // Update. `kind` cannot change; fields are validated against the stored kind.
   fastify.patch<{ Params: { id: string } }>('/api/v1/storage-connections/:id', async (req, reply) => {
     if (req.params.id === DEFAULT_CONNECTION_ID) {
       return reply.status(403).send({ error: 'The default connection is read-only', statusCode: 403 });
     }
-    const body = PatchInput.parse(req.body);
     let doc: StorageConnectionDoc;
     try {
       doc = await getStorageConnectionsDb().get(req.params.id);
     } catch {
       return reply.status(404).send({ error: 'Storage connection not found', statusCode: 404 });
     }
-    const patch: Partial<StorageConnectionDoc> = {};
+    const raw = req.body ?? {};
+    const kind = storageKind(doc);
+    if (isPlainObject(raw) && raw['kind'] !== undefined && raw['kind'] !== kind) {
+      return badRequest(reply, 'kind cannot be changed; create a new connection');
+    }
+    const fieldError = wrongKindFieldError(raw, kind);
+    if (fieldError) return badRequest(reply, fieldError);
+    if (isTamsStorageConnection(doc)) return patchTams(doc, raw, reply);
+    const s3Doc = doc as S3StorageConnectionDoc;
+
+    // s3: secret optional — omitted keeps the stored ciphertext.
+    const body = PatchInput.parse(raw);
+    const patch: Partial<S3StorageConnectionDoc> = {};
     try {
       if (body.endpoint !== undefined) {
         const { endpoint, useSsl } = validateEndpoint(body.endpoint, body.useSsl);
@@ -232,11 +523,11 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
     // ciphertext (the key is never round-tripped through the client).
     if (body.secretKey !== undefined) patch.secretKeyEnc = encryptStorageSecret(body.secretKey);
 
-    const updated: StorageConnectionDoc = { ...doc, ...patch, updatedAt: new Date().toISOString() };
+    const updated: S3StorageConnectionDoc = { ...s3Doc, ...patch, updatedAt: new Date().toISOString() };
     try {
       await getStorageConnectionsDb().insert(updated);
     } catch (err) {
-      fastify.log.warn({ err }, 'PATCH /api/v1/storage-connections/:id — DB write failed');
+      fastify.log.warn({ connectionId: doc._id, kind: 's3', ...dbErrorFields(err) }, 'PATCH /api/v1/storage-connections/:id — DB write failed');
       return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
     }
     // Endpoint/credentials/bucket may have changed — drop any cached capacity.
@@ -280,21 +571,43 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
       return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
     }
     clearStorageCapacityCache(doc._id);
+    if (isTamsStorageConnection(doc)) {
+      fastify.log.info({ connectionId: doc._id, kind: 'tams' }, 'Storage connection deleted');
+    }
     return reply.status(204).send();
   });
 
-  // Test connection — structured probe result at HTTP 200 (spec §2.7).
+  // Test connection — structured probe result at HTTP 200 (spec §2.7), per kind.
   fastify.post<{ Params: { id: string } }>('/api/v1/storage-connections/:id/test', async (req, reply) => {
-    const body = TestInput.parse(req.body ?? {});
-    let target;
-    try {
-      target = await resolveStorageTarget(req.params.id, body.bucket);
-    } catch (err) {
-      if (err instanceof StorageConnectionNotFoundError) {
+    const id = req.params.id;
+    let doc: StorageConnectionDoc | undefined;
+    if (id !== DEFAULT_CONNECTION_ID) {
+      try {
+        doc = await getStorageConnectionsDb().get(id);
+      } catch {
         return reply.status(404).send({ error: 'Storage connection not found', statusCode: 404 });
       }
-      throw err;
     }
+
+    if (doc && isTamsStorageConnection(doc)) {
+      // The tams probe takes no options: the body must be empty or `{}`. There
+      // is no `from: 'strom'` proxy path for a gateway.
+      const raw: unknown = req.body;
+      if (raw !== undefined && raw !== null) {
+        if (!isPlainObject(raw)) return badRequest(reply, 'The request body must be empty for a tams connection');
+        if ('bucket' in raw || 'from' in raw) return badRequest(reply, 'bucket and from do not apply to a tams connection');
+        if (Object.keys(raw).length > 0) return badRequest(reply, 'The request body must be empty for a tams connection');
+      }
+      const result = await testTamsConnection(doc);
+      fastify.log.info(
+        { connectionId: doc._id, kind: 'tams', authMode: doc.authMode, tokenSet: !!doc.tokenEnc, ok: result.ok, stage: result.stage },
+        'Storage connection tested',
+      );
+      return reply.send(result);
+    }
+
+    const body = TestInput.parse(req.body ?? {});
+    const target = doc ? targetFromConnectionDoc(doc, body.bucket) : await resolveStorageTarget(DEFAULT_CONNECTION_ID, body.bucket);
     if (!target) {
       return reply.status(400).send({
         error: 'No bucket to test — provide "bucket" or set the connection defaultBucket',
@@ -315,6 +628,7 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
       if (err instanceof StorageConnectionNotFoundError) {
         return reply.status(404).send({ error: 'Storage connection not found', statusCode: 404 });
       }
+      if (err instanceof StorageConnectionKindError) return badRequest(reply, NOT_FOR_TAMS);
       throw err;
     }
     const result = await getStorageCapacityCached(req.params.id, conn, { maxKeys: config.storageListMaxKeys });
@@ -333,6 +647,7 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
         if (err instanceof StorageConnectionNotFoundError) {
           return reply.status(404).send({ error: 'Storage connection not found', statusCode: 404 });
         }
+        if (err instanceof StorageConnectionKindError) return badRequest(reply, NOT_FOR_TAMS);
         throw err;
       }
       if (!target) {

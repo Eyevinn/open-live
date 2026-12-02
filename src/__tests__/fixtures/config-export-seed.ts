@@ -13,7 +13,7 @@ import type {
   OutputDoc,
   ProductionDoc,
   SourceDoc,
-  StorageConnectionDoc,
+  S3StorageConnectionDoc,
   TamsConnectionDoc,
 } from '../../db/types.js';
 
@@ -110,7 +110,7 @@ export function seedGateways(): GatewayDoc[] {
   ];
 }
 
-export function seedStorage(): StorageConnectionDoc[] {
+export function seedStorage(): S3StorageConnectionDoc[] {
   return [
     {
       _id: 'stconn-clips', type: 'storage-connection', name: 'Clip bucket', endpoint: 's3.example.com', useSsl: true,

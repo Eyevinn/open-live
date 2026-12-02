@@ -9,7 +9,11 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import type { TamsConnectionDoc } from '../db/types.js';
 import {
   DEFAULT_TAMS_OSC_SERVICE_ID,
-  TAMS_CONNECTION_KEY_SOURCE,
+  TAMS_CONNECTION_KEY_WARNING,
+  TAMS_TOKEN_ENCV1_ERROR,
+  TamsConnectionInputError,
+  tamsTokenSchema,
+  warnIfTamsConnectionKeySet,
   decryptTamsToken,
   encryptTamsToken,
   inferTamsAuthMode,
@@ -17,19 +21,17 @@ import {
   toTamsConnectionView,
   validateTamsTarget,
 } from '../lib/tams-connection.js';
-import { resetKeyCache } from '../lib/srt-passphrase-crypto.js';
+import { encryptPassphrase, resetKeyCache } from '../lib/srt-passphrase-crypto.js';
+import { decryptStorageSecret, encryptStorageSecret } from '../lib/storage-connection-crypto.js';
 
 const OSC_HOST = 'acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io';
 const OSC_HOST_SE = 'olivedev-openreplaytams.eyevinn-tams-gateway.auto.prod-se.osaas.io';
 
-describe('token encryption', () => {
+describe('token encryption (OL-82: storage-connection key source)', () => {
   beforeEach(() => {
     resetKeyCache();
-    process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 5).toString('base64');
-  });
-
-  it('uses TAMS_CONNECTION_KEY with the shared stored-key fallback', () => {
-    expect(TAMS_CONNECTION_KEY_SOURCE).toEqual({ envVar: 'TAMS_CONNECTION_KEY', allowStoredKeyFallback: true });
+    delete process.env['TAMS_CONNECTION_KEY'];
+    process.env['STORAGE_CONNECTION_KEY'] = Buffer.alloc(32, 5).toString('base64');
   });
 
   it('round-trips through encv1: and never contains the plaintext', () => {
@@ -39,11 +41,68 @@ describe('token encryption', () => {
     expect(decryptTamsToken(enc)).toBe('plain-token');
   });
 
-  it('a different key cannot decrypt (fail closed)', () => {
+  it('uses the STORAGE_CONNECTION_KEY source: interchangeable with storage secrets', () => {
+    expect(decryptStorageSecret(encryptTamsToken('plain-token'))).toBe('plain-token');
+    expect(decryptTamsToken(encryptStorageSecret('plain-token'))).toBe('plain-token');
+  });
+
+  it('ignores TAMS_CONNECTION_KEY entirely', () => {
+    process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 9).toString('base64');
     const enc = encryptTamsToken('plain-token');
     resetKeyCache();
-    process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 6).toString('base64');
-    expect(() => decryptTamsToken(enc)).toThrow();
+    delete process.env['TAMS_CONNECTION_KEY'];
+    expect(decryptTamsToken(enc)).toBe('plain-token');
+  });
+
+  it('an OL-81 token encrypted under TAMS_CONNECTION_KEY no longer decrypts (fail closed, set it again)', () => {
+    // How OL-81 stored it: the TAMS_CONNECTION_KEY key source.
+    process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 9).toString('base64');
+    const ol81 = encryptPassphrase('plain-token', { envVar: 'TAMS_CONNECTION_KEY', allowStoredKeyFallback: true });
+    expect(ol81.startsWith('encv1:')).toBe(true);
+    expect(() => decryptTamsToken(ol81)).toThrow();
+  });
+
+  it('refuses to "encrypt" an encv1: value (no ciphertext oracle)', () => {
+    const ciphertext = encryptStorageSecret('s3-secret-key');
+    expect(() => encryptTamsToken(ciphertext)).toThrow(TamsConnectionInputError);
+    expect(() => encryptTamsToken(ciphertext)).toThrow(TAMS_TOKEN_ENCV1_ERROR);
+  });
+});
+
+describe('tamsTokenSchema', () => {
+  it('accepts 1-4096 visible ASCII characters', () => {
+    expect(tamsTokenSchema.safeParse('a').success).toBe(true);
+    expect(tamsTokenSchema.safeParse('A-z_0.9~!#$%&*+/=?^`{|}').success).toBe(true);
+    expect(tamsTokenSchema.safeParse('x'.repeat(4096)).success).toBe(true);
+  });
+
+  it('refuses empty, too long, whitespace, control characters and CR/LF', () => {
+    for (const bad of ['', 'x'.repeat(4097), 'a b', 'a\tb', 'a\r\nX-Injected: 1', 'a\nb', 'a\u0000b', 'a\u007fb', 'tök']) {
+      expect(tamsTokenSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('refuses an encv1: value', () => {
+    const r = tamsTokenSchema.safeParse('encv1:AAAA');
+    expect(r.success).toBe(false);
+    expect(r.error?.issues.map((i) => i.message)).toContain(TAMS_TOKEN_ENCV1_ERROR);
+  });
+});
+
+describe('warnIfTamsConnectionKeySet', () => {
+  it('warns once with the variable names only, never the value', () => {
+    const value = 'SENTINEL-old-tams-key-value-0123456789';
+    const lines: string[] = [];
+    expect(warnIfTamsConnectionKeySet((m) => lines.push(m), { TAMS_CONNECTION_KEY: value })).toBe(true);
+    expect(lines).toEqual([TAMS_CONNECTION_KEY_WARNING]);
+    expect(lines.join('\n')).not.toContain(value);
+    expect(lines[0]).toBe('TAMS_CONNECTION_KEY is no longer read; TAMS tokens use STORAGE_CONNECTION_KEY');
+  });
+
+  it('is silent when the variable is not set', () => {
+    const lines: string[] = [];
+    expect(warnIfTamsConnectionKeySet((m) => lines.push(m), {})).toBe(false);
+    expect(lines).toEqual([]);
   });
 });
 
