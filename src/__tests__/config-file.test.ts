@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import type { S3StorageConnectionDoc } from '../db/types.js';
 import {
   CONFIG_FILE_FORMAT,
   CONFIG_SCHEMA_VERSION,
@@ -144,7 +145,7 @@ describe('buildIoConfigFile', () => {
 
   it('reports secretSet false when no secret is stored', () => {
     const data = seedData();
-    data.storage[0]!.secretKeyEnc = '';
+    (data.storage[0] as S3StorageConnectionDoc).secretKeyEnc = '';
     data.outputs.find((o) => o._id === 'output-rtmp')!.rtmp!.streamKeyEnc = undefined;
     data.sources.find((s) => s._id === 'src-html')!.authHeaderValueEnc = undefined;
     data.intercom = { ...data.intercom!, mode: 'osc', tokenEnc: undefined, whipKeyEnc: undefined };

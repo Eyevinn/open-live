@@ -815,7 +815,8 @@ the intercom connection's `keepSecret`): moving `gatewayUrl` to another host wit
 it. `toProductionView` strips `tamsCredentialKeys` and every `tamsCaptureRun.flows[].blockId`; a new
 internal TAMS field must be stripped there too. `parseIntRangeEnv` (`src/config.ts`) throws
 `FatalStartupError` for an out-of-range value (spec §9.1), so every setting parsed with it fails
-startup without a retry loop.
+startup without a retry loop. Config files no longer carry `tamsCapture`/`capture` (OL-82 ticket 5;
+see "Config files carry TAMS").
 
 ## OL-81 TAMS shapes are gone: refused at the API, dropped at startup, guarded by a grep test
 
@@ -870,7 +871,7 @@ segments drain); production delete deletes every key on Strom first (`deleteAllT
 sweep (`services/tams-credential-sweep.ts`, only with `config.oscPat`) re-pushes every unexpired
 key every round whether Strom lists it or not, and deletes expired ones.
 
-## `tams` outputs: view built field by field, kept out of config files until OL-82 ticket 5
+## `tams` outputs: view built field by field
 
 An `outputType: 'tams'` output (OL-82 ticket 2, #660) does not go through the spreading `toApi()`
 path in `src/routes/outputs.ts`: `toTamsApi()` builds the view field by field (`tams`,
@@ -880,10 +881,8 @@ PATCH builds the stored doc explicitly too (no `{ ...doc, ...patch }`). Its `con
 a `kind: 'tams'` storage connection (`tamsTargetError`; `default` is the env S3 store and is
 refused). The storage-connection delete count (`countReferences`) selects outputs by
 `connectionId` only and filters `recording`/`tams` in memory, so `find()` needs no `$in`.
-Until ticket 5 the config file has no `tams` output: `loadConfigData` drops them (typed
-`FileOutputDoc`), so an export never writes one and a production file drops its assignment of one
-like an assignment of a deleted output. The flow generator skips a `tams` assignment explicitly;
-ticket 3 builds its TAMS blocks from the output and the assignment's `feeds`.
+The flow generator skips a `tams` assignment explicitly; ticket 3 builds its TAMS blocks from the
+output and the assignment's `feeds`.
 
 ## `feeds` on output assignments: source ids, pruned in the same write, one `tams` per production
 
@@ -903,3 +902,22 @@ mutate callback for checks that must hold on the fresh doc. The activation guard
 active in another production" skips `tams` like `whep`. The OL-81 parity snapshot
 (`__tests__/tams-ol81-parity.test.ts`) compares against a flow JSON recorded from the OL-81 code
 (`__tests__/fixtures/tams-ol81-parity.json`); never regenerate that fixture from the new code.
+
+## Config files carry TAMS in `storage` and `outputs`, and refuse the OL-81 layout
+
+Since OL-82 ticket 5 (#663, spec `tams-storage-output.md` §6) there is no `tams` section: a TAMS
+gateway is a `kind: 'tams'` item in `storage` (`StorageItemSchema` is a `z.preprocess` that defaults
+an absent `kind` to `s3`, wrapping a discriminated union; `unknownFields()` runs the preprocess
+before walking, or an old `s3` item would report nothing), a `tams` output is in `outputs` with
+`storageRef` (required) and `tams` (always written, `{}` = every default), and the production's
+`tams` assignment always carries `feeds` with sources as `sourceRef`/`builtinSource`. Three rules:
+storage matching is per kind (identity and the name fallback both include `kind`), so a file item
+never matches, and a replace never rewrites, a connection of the other kind; `feeds.sources` are
+filtered to sources on the production's pads both on export and on apply (the pruning rule), and a
+file naming one that is not assigned is a 400, not a dropped entry; and a file with the OL-81
+layout (top-level `tams`, `"tams"` in `sections`, `production.tamsCapture`, `capture` on a source
+assignment) is refused before planning by `hasOl81Layout()` on the raw body — that check is the
+one place outside the OL-81 clean-up that names those keys, so `lib/config-import-plan.ts` is on
+`ol81-removed-grep.test.ts`'s `ALLOWED` list. AC7's round trip
+(`__tests__/config-tams.test.ts`) builds the restored instance from the apply's writes and compares
+the two exports with refs renamed through `refMap` and the secret markers cleared.

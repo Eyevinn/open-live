@@ -14,11 +14,16 @@
  *    gateway name + gateway input.
  *  - output / recording: output type + URL with the passphrase removed; RTMP by
  *    platform + ingest URL.
- *  - graphic: URL. storage connection: endpoint + access key + default bucket.
- *  - intercom: always the single connection. gateway: name. TAMS connection:
- *    gateway URL (names are unique case-insensitively, so a same-name one conflicts).
- * An item with no identity value (a WHIP source has an empty address, a WHEP
- * or recording output has no URL) is matched by type + name instead.
+ *  - graphic: URL. storage connection: per `kind` — `s3` by endpoint + access
+ *    key + default bucket, `tams` by normalised gateway URL (OL-82 §6); a
+ *    same-name connection of the same kind is the fallback.
+ *  - intercom: always the single connection. gateway: name.
+ * An item with no identity value (a WHIP source has an empty address, a WHEP,
+ * recording or `tams` output has no URL) is matched by type + name instead.
+ *
+ * A file in the TAMS layout of an OL-81 development build (a `tams` section,
+ * `production.tamsCapture` or a source assignment's `capture`) is refused
+ * before planning (`ol81LayoutError`).
  *
  * Status: the same item with the same settings is `identical`; the same item
  * with other settings, or another item with the same name, is a `conflict`;
@@ -28,7 +33,8 @@
  */
 
 import { z, type ZodTypeAny } from 'zod';
-import type { ProductionDoc } from '../db/types.js';
+import { MULTI_FEED_OUTPUT_TYPES, type OutputType, type ProductionDoc } from '../db/types.js';
+import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
 import {
   BUILTIN_SOURCE_IDS,
   CONFIG_FILE_FORMAT,
@@ -183,7 +189,13 @@ export function unknownFields(schema: ZodTypeAny, value: unknown, path: Readonly
     return unknownFields(schema.unwrap() as ZodTypeAny, value, path, out);
   }
   if (schema instanceof z.ZodDefault) return unknownFields(schema._def.innerType as ZodTypeAny, value, path, out);
-  if (schema instanceof z.ZodEffects) return unknownFields(schema.innerType() as ZodTypeAny, value, path, out);
+  if (schema instanceof z.ZodEffects) {
+    // A preprocess (the storage item's absent-`kind` default) runs first, so
+    // the inner schema sees the value it will parse.
+    const effect = schema._def.effect as { type: string; transform?: (v: unknown, ctx: unknown) => unknown };
+    const inner = effect.type === 'preprocess' && effect.transform ? effect.transform(value, { addIssue: () => undefined, path: [] }) : value;
+    return unknownFields(schema.innerType() as ZodTypeAny, inner, path, out);
+  }
   if (schema instanceof z.ZodArray) {
     if (Array.isArray(value)) value.forEach((v, i) => unknownFields(schema.element as ZodTypeAny, v, [...path, i], out));
     return out;
@@ -314,9 +326,31 @@ function outputKey(item: OutputItem): string {
   return key(item.outputType, url);
 }
 
-const storageKey = (item: StorageItem): string => key(item.endpoint, item.accessKey, item.defaultBucket);
+/**
+ * A TAMS gateway URL in comparable form: scheme and host lower-cased (as
+ * `new URL` does), default port dropped, trailing `/` removed. The stored
+ * URL is already normalised this way by the create route; a hand-edited file
+ * may not be.
+ */
+export function normaliseGatewayUrl(url: string): string {
+  try {
+    const u = new URL(url.trim());
+    return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return url.trim().replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/** A storage connection is the same connection when it is the same kind and points at the same place. */
+const storageKey = (item: StorageItem): string =>
+  item.kind === 'tams'
+    ? key('tams', normaliseGatewayUrl(item.gatewayUrl))
+    : key('s3', item.endpoint, item.accessKey, item.defaultBucket);
+/** Storage names are not unique and never match across kinds (a kind cannot change). */
+const storageNameKey = (item: StorageItem): string => key(item.kind, item.name);
 const graphicKey = (item: GraphicItem): string => key(item.url);
 const gatewayKey = (item: GatewayItem): string => key(item.name);
+
 // ---------------------------------------------------------------------------
 // Secrets
 // ---------------------------------------------------------------------------
@@ -331,9 +365,11 @@ export function needsSecret(kind: PlanItemKind, item: unknown): string[] {
       if (s.secretSet) fields.push('auth.header.value');
       break;
     }
-    case 'storage':
-      if ((item as StorageItem).secretSet) fields.push('secretKey');
+    case 'storage': {
+      const s = item as StorageItem;
+      if (s.secretSet) fields.push(s.kind === 'tams' ? 'token' : 'secretKey');
       break;
+    }
     case 'intercom': {
       const i = item as IntercomItem;
       if (i.secretSet) fields.push('apiKey');
@@ -367,8 +403,18 @@ function normaliseFileItem(kind: PlanItemKind, item: unknown): unknown {
     if (stripped.address === s.address) return item;
     return { ...s, address: stripped.address, passphraseSet: !!s.passphraseSet || stripped.passphraseSet };
   }
+  if (kind === 'storage') {
+    const s = item as StorageItem;
+    if (s.kind !== 'tams') return item;
+    // The stored URL is normalised by the create route, and an OSC connection always shows its service id.
+    const gatewayUrl = normaliseGatewayUrl(s.gatewayUrl);
+    const oscServiceId = s.authMode === 'osc' ? (s.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID) : s.oscServiceId;
+    return { ...s, gatewayUrl, ...(oscServiceId !== undefined ? { oscServiceId } : {}) };
+  }
   if (kind === 'output' || kind === 'recording') {
     const o = item as OutputItem;
+    // A `tams` output's settings are written always (`{}` = every instance default).
+    if (o.outputType === 'tams' && o.tams === undefined) return { ...o, tams: {} };
     if (!SRT_OUTPUT_TYPES.has(o.outputType) || o.url === undefined) return item;
     const stripped = stripSrtPassphrase(o.url);
     if (stripped.address === o.url) return item;
@@ -411,6 +457,27 @@ function checkEnvelope(raw: unknown): string | undefined {
   return undefined;
 }
 
+/** The `400` for a file in the OL-81 TAMS layout (spec tams-storage-output.md §6). */
+export const OL81_LAYOUT_ERROR =
+  'This file uses the TAMS layout of an OL-81 development build (tams section, tamsCapture or capture), ' +
+  'which this version no longer reads. Export it again from this version.';
+
+/**
+ * Whether the raw body has the OL-81 TAMS layout: a top-level `tams` key,
+ * `"tams"` in `sections`, `production.tamsCapture`, or a `capture` key on a
+ * production source assignment. Read from the raw body because zod strips
+ * unknown keys (repo-patterns "Config import plan").
+ */
+export function hasOl81Layout(raw: Record<string, unknown>): boolean {
+  if (Object.prototype.hasOwnProperty.call(raw, 'tams')) return true;
+  if (Array.isArray(raw['sections']) && raw['sections'].includes('tams')) return true;
+  const prod = raw['production'];
+  if (!isPlainObject(prod)) return false;
+  if (Object.prototype.hasOwnProperty.call(prod, 'tamsCapture')) return true;
+  const sources = prod['sources'];
+  return Array.isArray(sources) && sources.some((s) => isPlainObject(s) && Object.prototype.hasOwnProperty.call(s, 'capture'));
+}
+
 /**
  * References in a production that do not resolve to an item in the file. The
  * production is not a plan line, so these refuse the whole file.
@@ -433,6 +500,7 @@ function danglingProductionRefs(prod: ProductionItem, refsByKind: Map<PlanItemKi
     if (!has('output', o.outputRef) && !has('recording', o.outputRef)) {
       out.push(`production.outputAssignments[${i}].outputRef "${o.outputRef}"`);
     }
+    o.feeds?.sources.forEach((t, j) => checkTarget(t, `production.outputAssignments[${i}].feeds.sources[${j}]`));
   });
   prod.macros.forEach((m, mi) =>
     m.actions.forEach((a, ai) => {
@@ -441,6 +509,39 @@ function danglingProductionRefs(prod: ProductionItem, refsByKind: Map<PlanItemKi
       if (a.overlayRef !== undefined && !overlays.has(a.overlayRef)) out.push(`${path}.overlayRef "${a.overlayRef}"`);
     }),
   );
+  return out;
+}
+
+/**
+ * The production's `feeds` against the file's own items (OL-82 §3.3, §6), as
+ * the assign route checks them: `feeds` only on a `tams` output, one `tams`
+ * output per production, and every `feeds.sources` entry assigned to a pad of
+ * this production. `outputTypes` holds the output type of each valid output
+ * item by ref (an invalid one is reported on its own plan line).
+ */
+function productionFeedsErrors(prod: ProductionItem, outputTypes: ReadonlyMap<string, OutputType>): string[] {
+  const out: string[] = [];
+  const target = (t: { sourceRef?: string; builtinSource?: string }) => (t.sourceRef !== undefined ? `ref:${t.sourceRef}` : `builtin:${t.builtinSource ?? ''}`);
+  const assigned = new Set(prod.sources.map(target));
+  let multiFeed = 0;
+  prod.outputAssignments.forEach((o, i) => {
+    const type = outputTypes.get(o.outputRef);
+    if (type === undefined) return;
+    const path = `production.outputAssignments[${i}]`;
+    if (type === 'tams' && ++multiFeed === 2) out.push(`${path}: only one TAMS output can be assigned to a production`);
+    if (!o.feeds) return;
+    if (!MULTI_FEED_OUTPUT_TYPES.has(type)) {
+      out.push(`${path}.feeds: feeds is only valid on a tams output`);
+      return;
+    }
+    o.feeds.sources.forEach((t, j) => {
+      if (t.sourceRef === undefined && t.builtinSource === undefined) {
+        out.push(`${path}.feeds.sources[${j}]: needs a sourceRef or builtinSource`);
+      } else if (!assigned.has(target(t))) {
+        out.push(`${path}.feeds.sources[${j}]: ${t.sourceRef ?? t.builtinSource} is not assigned in this production`);
+      }
+    });
+  });
   return out;
 }
 
@@ -455,7 +556,21 @@ function semanticError(kind: PlanItemKind, item: unknown): string | undefined {
     return 'rtmp: an RTMP output needs a platform and ingest URL';
   }
   if (kind === 'recording' && (item as OutputItem).outputType !== 'recording') return 'outputType: recordings must have outputType "recording"';
+  if (kind === 'storage' && (item as StorageItem).kind === 'tams') {
+    const s = item as StorageItem & { kind: 'tams' };
+    if (s.authMode !== 'osc' && s.oscServiceId !== undefined) return 'oscServiceId: only used with authMode osc';
+  }
   if (kind === 'output' && (item as OutputItem).outputType === 'recording') return 'outputType: recording outputs belong in recordings';
+  if (kind === 'output' || kind === 'recording') {
+    const o = item as OutputItem;
+    if (o.outputType === 'tams') {
+      if (o.storageRef === undefined) return 'storageRef: required on a tams output (a tams storage connection)';
+      if (o.url !== undefined) return 'url: not valid on a tams output';
+      if (o.rtmp !== undefined) return 'rtmp: not valid on a tams output';
+    } else {
+      if (o.tams !== undefined) return 'tams: only valid on a tams output';
+    }
+  }
   return undefined;
 }
 
@@ -473,6 +588,7 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
   const envelopeError = checkEnvelope(raw);
   if (envelopeError) return { ok: false, error: envelopeError };
   const file = raw as Record<string, unknown>;
+  if (hasOl81Layout(file)) return { ok: false, error: OL81_LAYOUT_ERROR };
   const isProduction = file['kind'] === 'production';
 
   const envelope = (isProduction ? ProductionEnvelopeSchema : IoEnvelopeSchema).safeParse(file);
@@ -523,6 +639,12 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
     if (valid.has(ref)) return undefined;
     return allRefsByKind.get(kind)?.has(ref) ? `${what} "${ref}" points at an invalid item` : `${what} "${ref}" is not in the file`;
   };
+  /** A `tams` output needs a `tams` connection; a recording output or a clip an `s3` one (OL-82 §6). */
+  const kindError = (what: string, ref: string, wanted: 's3' | 'tams'): string | undefined => {
+    const kind = fileStorage.get(ref)?.kind;
+    if (kind === wanted) return undefined;
+    return wanted === 'tams' ? `${what}: ${ref} is not a tams storage connection` : `${what}: ${ref} is a tams storage connection, not an s3 one`;
+  };
   for (const p of parsed) {
     if (p.item === undefined) continue;
     let reason: string | undefined;
@@ -530,10 +652,13 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
       const s = p.item as SourceItem;
       if (s.gatewayRef !== undefined) reason = refError('gatewayRef', s.gatewayRef, 'gateway', fileGateways);
       if (!reason && s.clip?.type === 's3' && s.clip.storageRef !== undefined) {
-        reason = refError('clip.storageRef', s.clip.storageRef, 'storage', fileStorage);
+        reason = refError('clip.storageRef', s.clip.storageRef, 'storage', fileStorage)
+          ?? kindError('clip.storageRef', s.clip.storageRef, 's3');
       }
     } else if ((p.kind === 'output' || p.kind === 'recording') && (p.item as OutputItem).storageRef !== undefined) {
-      reason = refError('storageRef', (p.item as OutputItem).storageRef!, 'storage', fileStorage);
+      const o = p.item as OutputItem;
+      reason = refError('storageRef', o.storageRef!, 'storage', fileStorage)
+        ?? kindError('storageRef', o.storageRef!, o.outputType === 'tams' ? 'tams' : 's3');
     }
     if (reason) {
       p.line = { ...p.line, status: 'invalid', reason };
@@ -549,6 +674,11 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
     if (dangling.length > 0) {
       return { ok: false, error: `Invalid config file: the production points at items not in the file: ${dangling.join(', ')}` };
     }
+    const outputTypes = new Map(
+      [...valid('output'), ...valid('recording')].map((p) => [(p.item as OutputItem).ref, (p.item as OutputItem).outputType] as const),
+    );
+    const feedsErrors = productionFeedsErrors(prod, outputTypes);
+    if (feedsErrors.length > 0) return { ok: false, error: `Invalid config file: ${feedsErrors.join('; ')}` };
     const existing = data.productions.find((p) => p.name === prod.name);
     production = { ref: prod.ref, name: prod.name, nameTaken: !!existing };
     if (existing) {
@@ -636,11 +766,11 @@ export function analyseConfigImport(raw: unknown, data: PlanData): ImportAnalysi
     if (same) gatewayMap.set(item.ref, same.ref);
   }
 
-  const storageByName = byName(data.storage.map(toStorageItem));
+  const storageByName = groupBy(data.storage.map(toStorageItem), storageNameKey);
   for (const p of valid('storage')) {
     const item = p.item as StorageItem;
     const identity = pick(existingStorage.get(storageKey(item)), item.name);
-    const same = decide(p, identity, identity ? undefined : pick(storageByName.get(item.name), item.name));
+    const same = decide(p, identity, identity ? undefined : pick(storageByName.get(storageNameKey(item)), item.name));
     if (same) storageMap.set(item.ref, same.ref);
   }
 

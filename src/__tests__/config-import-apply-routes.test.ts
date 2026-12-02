@@ -20,6 +20,8 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
+  seedTamsOutput,
+  seedTamsStorage,
 } from './fixtures/config-export-seed.js';
 
 const TEST_KEY = 'test-secret-key';
@@ -133,9 +135,9 @@ function seed(): void {
   const withRev = <T extends object>(docs: T[]) => docs.map((d) => ({ ...d, _rev: '1-seed' }) as unknown as Doc);
   stores.source = withRev(seedSources());
   stores.gateway = withRev(seedGateways());
-  stores['storage-connection'] = withRev(seedStorage());
+  stores['storage-connection'] = withRev([...seedStorage(), ...seedTamsStorage()]);
   stores.graphic = withRev(seedGraphics());
-  stores.output = withRev(seedOutputs());
+  stores.output = withRev([...seedOutputs(), seedTamsOutput()]);
   stores.production = withRev([seedProduction()]);
   stores['intercom-connection'] = withRev([seedIntercom()]);
 }
@@ -200,12 +202,12 @@ describe('POST /api/v1/config/import/apply', () => {
 
     expect(stores.source).toHaveLength(seedSources().length);
     expect(stores.gateway).toHaveLength(1);
-    expect(stores['storage-connection']).toHaveLength(2);
+    expect(stores['storage-connection']).toHaveLength(4);
     expect(stores.graphic).toHaveLength(2);
-    expect(stores.output).toHaveLength(seedOutputs().length);
+    expect(stores.output).toHaveLength(seedOutputs().length + 1);
     expect(stores['intercom-connection']).toHaveLength(1);
     expect(r.reused).toEqual([]);
-    expect(r.created).toHaveLength(seedSources().length + 1 + 2 + 2 + seedOutputs().length + 1);
+    expect(r.created).toHaveLength(seedSources().length + 1 + 4 + 2 + seedOutputs().length + 1 + 1);
 
     // Ids are not reused; references go through refMap.
     expect(r.refMap['src-srt']).toMatch(/^src-/);
@@ -229,6 +231,19 @@ describe('POST /api/v1/config/import/apply', () => {
       [ref('output-rtmp')]: ['rtmp.streamKey'],
       [ref('output-rtmp-enc')]: ['rtmp.streamKey'],
       [ref('gw-venue')]: ['token'],
+      [ref('stconn-tams-static')]: ['token'],
+    });
+    // TAMS storage connections (OL-82 §6) are restored without their token, with the same target,
+    // and the tams output points at the restored connection.
+    expect(byId('storage-connection', ref('stconn-tams-static'))).toMatchObject({
+      type: 'storage-connection', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
+      modeOverridden: true,
+    });
+    expect(byId('storage-connection', ref('stconn-tams-static'))).not.toHaveProperty('tokenEnc');
+    expect(byId('storage-connection', ref('stconn-tams-osc'))).toMatchObject({ kind: 'tams', authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway' });
+    expect(byId('storage-connection', ref('stconn-clips'))).toMatchObject({ kind: 's3' });
+    expect(byId('output', ref('output-tams'))).toMatchObject({
+      outputType: 'tams', connectionId: ref('stconn-tams-static'), tams: { segmentMs: 500, container: 'mpegts' },
     });
 
     // Created without secrets: none of the seeded secret values or ciphertexts is stored.
@@ -302,7 +317,7 @@ describe('POST /api/v1/config/import/apply', () => {
       const out = byId('output', 'output-srt')!;
       expect(out['url']).toBe('srt://:9500?mode=listener&passphrase=still-set');
       expect(out['createdAt']).toBe('2026-11-01T10:00:00.000Z');
-      expect(stores.output).toHaveLength(seedOutputs().length);
+      expect(stores.output).toHaveLength(seedOutputs().length + 1);
       const prod = byId('production', 'prod-show')!;
       expect(prod['outputAssignments']).toContainEqual({ outputId: 'output-srt' });
       expect(insert).toHaveBeenCalledTimes(1);
@@ -441,7 +456,11 @@ describe('POST /api/v1/config/import/apply', () => {
     expect(prod['tamsCaptureRun']).toBeUndefined();
     expect(prod['tamsCredentialKeys']).toBeUndefined();
     expect(prod['graphicAssignments']).toEqual([{ graphicId: m('gfx-score'), dskInput: 'dsk_in_0' }]);
-    expect(prod['outputAssignments']).toEqual([{ outputId: m('output-srt') }, { outputId: m('output-rtmp') }, { outputId: m('output-rec') }]);
+    // The tams assignment's feeds name this instance's source ids (OL-82 §6).
+    expect(prod['outputAssignments']).toEqual([
+      { outputId: m('output-srt') }, { outputId: m('output-rtmp') }, { outputId: m('output-rec') },
+      { outputId: m('output-tams'), feeds: { program: true, sources: [m('src-srt'), 'Whip'] } },
+    ]);
     expect(prod['pipConfigs']).toEqual(original.pipConfigs);
     expect(prod['values']).toEqual(original.values);
     expect(prod['audioProcessing']).toEqual(original.audioProcessing);

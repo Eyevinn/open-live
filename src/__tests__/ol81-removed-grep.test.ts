@@ -20,7 +20,7 @@ const SRC = join(__dirname, '..');
  * Modules allowed to name the OL-81 shapes. A config-file guard that refuses an
  * old file by its raw keys (OL-82 ticket 5, spec §6) belongs here too.
  */
-const ALLOWED = new Set(['services/cleanup-ol81-tams.ts']);
+const ALLOWED = new Set(['services/cleanup-ol81-tams.ts', 'lib/config-import-plan.ts']);
 
 const PATTERNS: Array<[string, RegExp]> = [
   ['tamsCapture', /\btamsCapture\b/],

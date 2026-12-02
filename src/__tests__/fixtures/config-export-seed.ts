@@ -10,11 +10,12 @@ import type {
   GatewayDoc,
   GraphicDoc,
   IntercomConnectionDoc,
+  OutputDoc,
   ProductionDoc,
   SourceDoc,
   S3StorageConnectionDoc,
+  TamsStorageConnectionDoc,
 } from '../../db/types.js';
-import type { FileOutputDoc } from '../../lib/config-file.js';
 
 export const SECRETS = {
   srtSourcePassphrase: 'SrtSourcePass-7f3a9c',
@@ -25,6 +26,7 @@ export const SECRETS = {
   intercomToken: 'IntercomApiKey-0c0ffee',
   intercomWhipKey: 'IntercomWhipKey-badf00d',
   gatewayTokenHash: 'gwhash-3b1c2d4e5f',
+  tamsToken: 'TamsStaticToken-77ee99',
 } as const;
 
 /** `encv1:` ciphertexts stored for the encrypted variants. */
@@ -130,6 +132,32 @@ export function seedIntercom(): IntercomConnectionDoc {
   };
 }
 
+/**
+ * `tams` storage connections (OL-82): one OSC, one static with a token stored
+ * in the worst case (plaintext).
+ */
+export function seedTamsStorage(): TamsStorageConnectionDoc[] {
+  return [
+    {
+      _id: 'stconn-tams-osc', type: 'storage-connection', kind: 'tams', name: 'OSC replay store',
+      gatewayUrl: 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io', authMode: 'osc', modeOverridden: false,
+      oscServiceId: 'eyevinn-tams-gateway', createdAt: T, updatedAt: T,
+    },
+    {
+      _id: 'stconn-tams-static', type: 'storage-connection', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com',
+      authMode: 'static', modeOverridden: true, tokenEnc: SECRETS.tamsToken, createdAt: T, updatedAt: T,
+    },
+  ];
+}
+
+/** A `tams` output writing to the static `tams` connection (OL-82). */
+export function seedTamsOutput(): OutputDoc {
+  return {
+    _id: 'output-tams', type: 'output', name: 'Replay', outputType: 'tams', connectionId: 'stconn-tams-static',
+    tams: { segmentMs: 500, container: 'mpegts' }, createdAt: T, updatedAt: T,
+  };
+}
+
 export function seedGraphics(): GraphicDoc[] {
   return [
     { _id: 'gfx-score', type: 'graphic', name: 'Score bug', url: 'https://graphics.example.com/bug', createdAt: T, updatedAt: T },
@@ -137,7 +165,7 @@ export function seedGraphics(): GraphicDoc[] {
   ];
 }
 
-export function seedOutputs(): FileOutputDoc[] {
+export function seedOutputs(): OutputDoc[] {
   return [
     {
       _id: 'output-srt', type: 'output', name: 'Program SRT', outputType: 'mpegtssrt',
@@ -169,7 +197,11 @@ export function seedProduction(): ProductionDoc {
       { sourceId: 'src-deleted', mixerInput: 'video_in_4' },
     ],
     graphicAssignments: [{ graphicId: 'gfx-score', dskInput: 'dsk_in_0' }, { graphicId: 'gfx-gone', dskInput: 'dsk_in_1' }],
-    outputAssignments: [{ outputId: 'output-srt' }, { outputId: 'output-rtmp' }, { outputId: 'output-rec' }, { outputId: 'output-gone' }],
+    outputAssignments: [
+      { outputId: 'output-srt' }, { outputId: 'output-rtmp' }, { outputId: 'output-rec' }, { outputId: 'output-gone' },
+      // A `tams` output (in the data only with `seedTamsOutput()`); `src-deleted` has no source document.
+      { outputId: 'output-tams', feeds: { program: true, sources: ['src-srt', 'Whip', 'src-deleted'] } },
+    ],
     whepOutputUrls: [{ outputId: 'output-whep', url: RUNTIME_VALUES.whepOutputUrl }],
     pipConfigs: [{ bg: 0, zones: [{ rect: { x: 0.6, y: 0.6, w: 0.3, h: 0.3 }, capacity: 1, sources: [1] }], transforms: {} }],
     stromFlowId: RUNTIME_VALUES.stromFlowId,
@@ -205,7 +237,7 @@ export function seedProduction(): ProductionDoc {
     activatedAt: T,
     gpuHours: { '2026-11-01T10': 1 },
     tamsCaptureRun: {
-      connectionId: 'tamsconn-static', segmentMs: 500, credential: 'n/a',
+      connectionId: 'stconn-tams-static', segmentMs: 500, credential: 'n/a',
       flows: [{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'prod-show/pgm', label: 'Evening show – PGM', blockId: RUNTIME_VALUES.tamsBlockId }],
     },
     tamsCredentialKeys: [{ stromFlowId: RUNTIME_VALUES.tamsFlowKey, retireAt: null }],

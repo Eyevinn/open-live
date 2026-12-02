@@ -10,8 +10,12 @@
  * Rules the builders follow (all from #636):
  *  - Every item carries its exported document id as `ref`; every reference
  *    inside the file (production assignments, macro targets, a source's
- *    gateway, a clip source's or recording output's storage connection) points
- *    at a `ref` in the same file.
+ *    gateway, a clip source's, recording output's or `tams` output's storage
+ *    connection) points at a `ref` in the same file.
+ *  - TAMS (OL-82, `docs/specs/tams-storage-output.md` §6) is a storage
+ *    connection of `kind: 'tams'` in `storage` and an output of type `tams` in
+ *    `outputs`; the production's `tams` output assignment carries `feeds`
+ *    (the program and the sources it captures, by source reference).
  *  - Secrets are never written. A secret field becomes `secretSet: boolean`
  *    (`whipKeySet` for the intercom connection's second key). The SRT
  *    passphrase lives inside a source's `address` / an SRT output's `url`: the
@@ -25,25 +29,41 @@
 
 import { readFileSync } from 'fs';
 import { z } from 'zod';
-import type {
-  GatewayDoc,
-  GraphicDoc,
-  IntercomConnectionDoc,
-  MacroAction,
-  OutputDoc,
-  OutputType,
-  ProductionDoc,
-  SourceDoc,
-  S3StorageConnectionDoc,
+import {
+  MULTI_FEED_OUTPUT_TYPES,
+  isTamsStorageConnection,
+  type GatewayDoc,
+  type GraphicDoc,
+  type IntercomConnectionDoc,
+  type MacroAction,
+  type OutputDoc,
+  type OutputFeeds,
+  type ProductionDoc,
+  type SourceDoc,
+  type StorageConnectionDoc,
+  type TamsOutputSettings,
 } from '../db/types.js';
 import { VIRTUAL_SOURCES } from './audio-channels.js';
 import { DEFAULT_CONNECTION_ID } from './storage-connection.js';
+import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
+import {
+  TAMS_RETENTION_S_MAX,
+  TAMS_RETENTION_S_MIN,
+  TAMS_SEGMENT_MS_MAX,
+  TAMS_SEGMENT_MS_MIN,
+  TAMS_VIDEO_BITRATE_KBPS_MAX,
+  TAMS_VIDEO_BITRATE_KBPS_MIN,
+} from './tams-capture.js';
+import { DEFAULT_TAMS_FEEDS, FEEDS_SOURCES_MAX } from './output-feeds.js';
 
 export const CONFIG_FILE_FORMAT = 'open-live-config';
 /** The highest file `schemaVersion` this server reads and the one it writes. */
 export const CONFIG_SCHEMA_VERSION = 1;
 
-/** I/O file sections, in the order they are written. */
+/**
+ * I/O file sections, in the order they are written. TAMS has no section of its
+ * own (OL-82 §6): its gateways are in `storage` and its outputs in `outputs`.
+ */
 export const IO_SECTIONS = ['sources', 'gateways', 'storage', 'intercom', 'graphics', 'outputs', 'recordings'] as const;
 export type IoSection = (typeof IO_SECTIONS)[number];
 
@@ -110,8 +130,10 @@ export const SourceItemSchema = z.object({
 /** A gateway's per-gateway token is never written; a restored gateway is issued a new one. */
 export const GatewayItemSchema = z.object({ ref, name });
 
-export const StorageItemSchema = z.object({
+/** An S3-compatible storage connection. */
+export const S3StorageItemSchema = z.object({
   ref,
+  kind: z.literal('s3'),
   name,
   endpoint: z.string().min(1),
   useSsl: z.boolean(),
@@ -122,6 +144,36 @@ export const StorageItemSchema = z.object({
   /** Whether a secret key is stored. */
   secretSet: z.boolean(),
 });
+
+/**
+ * A TAMS gateway storage connection (OL-82 §6). The static token is never
+ * written; `secretSet` says whether one is stored.
+ */
+export const TamsStorageItemSchema = z.object({
+  ref,
+  kind: z.literal('tams'),
+  name,
+  gatewayUrl: z.string().min(1).max(2048),
+  authMode: z.enum(['osc', 'static']),
+  modeOverridden: z.boolean(),
+  /** `osc` only. */
+  oscServiceId: z.string().regex(/^[a-z0-9-]{1,64}$/).optional(),
+  /** Whether a static token is stored. */
+  secretSet: z.boolean(),
+});
+
+/** A storage item without `kind` is an `s3` one (files are written with `kind` always). */
+function withStorageKind(value: unknown): unknown {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && (value as { kind?: unknown }).kind === undefined
+    ? { ...value, kind: 's3' }
+    : value;
+}
+
+/** A storage connection, a union on `kind` (absent = `s3`). */
+export const StorageItemSchema = z.preprocess(
+  withStorageKind,
+  z.discriminatedUnion('kind', [S3StorageItemSchema, TamsStorageItemSchema]),
+);
 
 export const IntercomItemSchema = z.object({
   ref,
@@ -136,10 +188,27 @@ export const IntercomItemSchema = z.object({
 
 export const GraphicItemSchema = z.object({ ref, name, url: z.string().min(1) });
 
+/**
+ * A `tams` output's writing settings (OL-82 §3.2, §6); absent field = the
+ * instance default, as stored.
+ */
+export const TamsOutputSettingsItemSchema = z.object({
+  segmentMs: z.number().int().min(TAMS_SEGMENT_MS_MIN).max(TAMS_SEGMENT_MS_MAX).optional(),
+  retentionS: z
+    .number()
+    .int()
+    .refine((v) => v === 0 || (v >= TAMS_RETENTION_S_MIN && v <= TAMS_RETENTION_S_MAX), {
+      message: `retentionS must be 0 or ${TAMS_RETENTION_S_MIN} to ${TAMS_RETENTION_S_MAX}`,
+    })
+    .optional(),
+  container: z.enum(['mpegts', 'mp4']).optional(),
+  videoBitrateKbps: z.number().int().min(TAMS_VIDEO_BITRATE_KBPS_MIN).max(TAMS_VIDEO_BITRATE_KBPS_MAX).optional(),
+});
+
 export const OutputItemSchema = z.object({
   ref,
   name,
-  outputType: z.enum(['mpegtssrt', 'efpsrt', 'whep', 'recording', 'rtmp']),
+  outputType: z.enum(['mpegtssrt', 'efpsrt', 'whep', 'recording', 'rtmp', 'tams']),
   /** SRT outputs: the `passphrase=` parameter removed. */
   url: z.string().optional(),
   /** SRT outputs only: whether the stored URL carried a passphrase. */
@@ -153,8 +222,14 @@ export const OutputItemSchema = z.object({
     .optional(),
   /** RTMP outputs only: whether a stream key is stored. */
   secretSet: z.boolean().optional(),
-  /** Recording outputs only: the storage connection's `ref`. Absent = the default (env) storage. */
+  /**
+   * Recording outputs: the (`s3`) storage connection's `ref`; absent = the
+   * default (env) storage. `tams` outputs: the `tams` storage connection's
+   * `ref`, required.
+   */
   storageRef: ref.optional(),
+  /** `tams` outputs only: the writing settings. */
+  tams: TamsOutputSettingsItemSchema.optional(),
 });
 
 const sourceTarget = {
@@ -172,6 +247,21 @@ export const ProductionSourceAssignmentItemSchema = z.object({
     .optional(),
   commentatorPreview: z.boolean().optional(),
   record: z.enum(['off', 'transcode']).optional(),
+});
+
+/**
+ * What a multi-feed (`tams`) output assignment receives (OL-82 §3.3, §6): the
+ * program and/or sources, each referenced like everywhere else in the file.
+ */
+export const OutputFeedsItemSchema = z.object({
+  program: z.boolean(),
+  sources: z.array(z.object(sourceTarget)).max(FEEDS_SOURCES_MAX),
+});
+
+export const OutputAssignmentItemSchema = z.object({
+  outputRef: ref,
+  /** Only on an assignment of a `tams` output. */
+  feeds: OutputFeedsItemSchema.optional(),
 });
 
 export const MacroActionItemSchema = z.object({
@@ -193,7 +283,7 @@ export const ProductionItemSchema = z.object({
   graphicAssignments: z.array(z.object({ graphicRef: ref, dskInput: z.string().min(1).max(20) })),
   /** The production's own overlays. `active` is not saved: they restore as off. */
   graphics: z.array(z.object({ ref, name: z.string(), template: z.string(), params: z.record(z.unknown()) })),
-  outputAssignments: z.array(z.object({ outputRef: ref })),
+  outputAssignments: z.array(OutputAssignmentItemSchema),
   /** Kept as stored: zones and transforms use mixer input numbers from the template, not ids. */
   pipConfigs: z.array(
     z.object({
@@ -261,7 +351,10 @@ export const ConfigFileSchema = z.discriminatedUnion('kind', [IoConfigFileSchema
 export type SourceItem = z.infer<typeof SourceItemSchema>;
 export type GatewayItem = z.infer<typeof GatewayItemSchema>;
 export type StorageItem = z.infer<typeof StorageItemSchema>;
+export type S3StorageItem = z.infer<typeof S3StorageItemSchema>;
+export type TamsStorageItem = z.infer<typeof TamsStorageItemSchema>;
 export type IntercomItem = z.infer<typeof IntercomItemSchema>;
+export type OutputFeedsItem = z.infer<typeof OutputFeedsItemSchema>;
 export type GraphicItem = z.infer<typeof GraphicItemSchema>;
 export type OutputItem = z.infer<typeof OutputItemSchema>;
 export type ProductionItem = z.infer<typeof ProductionItemSchema>;
@@ -382,14 +475,23 @@ export function toGatewayItem(doc: GatewayDoc): GatewayItem {
   return { ref: doc._id, name: doc.name };
 }
 
-/**
- * An `s3` storage connection as a file item. `tams` connections are not in the
- * config file until OL-82 ticket 5: `loadConfigData` leaves them out, and the
- * type only accepts an `s3` document.
- */
-export function toStorageItem(doc: S3StorageConnectionDoc): StorageItem {
+/** A storage connection as a file item, field by field per `kind` (always written). */
+export function toStorageItem(doc: StorageConnectionDoc): StorageItem {
+  if (isTamsStorageConnection(doc)) {
+    return {
+      ref: doc._id,
+      kind: 'tams',
+      name: doc.name,
+      gatewayUrl: doc.gatewayUrl,
+      authMode: doc.authMode,
+      modeOverridden: doc.modeOverridden === true,
+      ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
+      secretSet: !!doc.tokenEnc,
+    };
+  }
   return {
     ref: doc._id,
+    kind: 's3',
     name: doc.name,
     endpoint: doc.endpoint,
     useSsl: doc.useSsl,
@@ -416,14 +518,21 @@ export function toGraphicItem(doc: GraphicDoc): GraphicItem {
   return { ref: doc._id, name: doc.name, url: doc.url };
 }
 
-/**
- * An output the config file can hold. `tams` outputs join the file format in
- * OL-82 ticket 5: until then `loadConfigData` leaves them out, so an export
- * never writes one and an import plan never matches or reuses one.
- */
-export type FileOutputDoc = OutputDoc & { outputType: Exclude<OutputType, 'tams'> };
+const TAMS_SETTING_KEYS = ['segmentMs', 'retentionS', 'container', 'videoBitrateKbps'] as const;
 
-export function toOutputItem(doc: FileOutputDoc): OutputItem {
+/** A `tams` output's stored settings, field by field (never a spread). */
+export function tamsSettingsItem(settings: TamsOutputSettings | undefined): TamsOutputSettings {
+  const out: Record<string, unknown> = {};
+  for (const k of TAMS_SETTING_KEYS) if (settings?.[k] !== undefined) out[k] = settings[k];
+  return out as TamsOutputSettings;
+}
+
+/** The storage connection an output writes to: a recording output's (absent = default) or a `tams` output's. */
+function outputStorageId(doc: OutputDoc): string | undefined {
+  return doc.outputType === 'recording' || doc.outputType === 'tams' ? storageId(doc.connectionId) : undefined;
+}
+
+export function toOutputItem(doc: OutputDoc): OutputItem {
   const item: OutputItem = { ref: doc._id, name: doc.name, outputType: doc.outputType };
   if (doc.url !== undefined) {
     if (SRT_OUTPUT_TYPES.has(doc.outputType)) {
@@ -440,8 +549,9 @@ export function toOutputItem(doc: FileOutputDoc): OutputItem {
     item.rtmp = { platform: doc.rtmp.platform, ingestUrl: doc.rtmp.ingestUrl };
     item.secretSet = !!doc.rtmp.streamKeyEnc;
   }
-  const sRef = doc.outputType === 'recording' ? storageId(doc.connectionId) : undefined;
+  const sRef = outputStorageId(doc);
   if (sRef) item.storageRef = sRef;
+  if (doc.outputType === 'tams') item.tams = tamsSettingsItem(doc.tams);
   return item;
 }
 
@@ -453,12 +563,11 @@ export function toOutputItem(doc: FileOutputDoc): OutputItem {
 export interface ConfigData {
   sources: SourceDoc[];
   gateways: GatewayDoc[];
-  /** `s3` storage connections only: `tams` connections join the file format in OL-82 ticket 5. */
-  storage: S3StorageConnectionDoc[];
+  /** Storage connections of every kind (`s3` and `tams`). */
+  storage: StorageConnectionDoc[];
   intercom?: IntercomConnectionDoc;
   graphics: GraphicDoc[];
-  /** Every output except `tams` outputs (OL-82 ticket 5, see {@link FileOutputDoc}). */
-  outputs: FileOutputDoc[];
+  outputs: OutputDoc[];
 }
 
 export interface ExportMeta {
@@ -500,13 +609,13 @@ function sortByName<T extends { name: string; ref: string }>(items: T[]): T[] {
 
 /**
  * Collect the dependency arrays for a set of sources and outputs. A source's
- * gateway and a clip source's or recording output's storage connection are
- * always included, so every reference in the file resolves.
+ * gateway and a clip source's, recording output's or `tams` output's storage
+ * connection are always included, so every reference in the file resolves.
  */
 function collectIo(
   data: ConfigData,
   sources: SourceDoc[],
-  outputs: FileOutputDoc[],
+  outputs: OutputDoc[],
   extra: { gatewayIds?: Iterable<string>; storageIds?: Iterable<string> } = {},
 ) {
   const gatewaysById = byId(data.gateways);
@@ -519,7 +628,7 @@ function collectIo(
     if (sid) storageIds.add(sid);
   }
   for (const o of outputs) {
-    const sid = o.outputType === 'recording' ? storageId(o.connectionId) : undefined;
+    const sid = outputStorageId(o);
     if (sid) storageIds.add(sid);
   }
   return {
@@ -626,11 +735,29 @@ export function buildProductionConfigFile(
     return [{ graphicRef: g.graphicId, dskInput: g.dskInput }];
   });
 
+  // `feeds` name sources by id; only those on a pad written above are kept
+  // (activation ignores the others too), so every entry resolves in the file.
+  const assignedTargets = new Set(sources.map((s) => s.sourceRef ?? s.builtinSource));
+  const feedsItem = (feeds: OutputFeeds | undefined): OutputFeedsItem => {
+    const f = feeds ?? DEFAULT_TAMS_FEEDS;
+    const seen = new Set<string>();
+    const feedSources: OutputFeedsItem['sources'] = [];
+    for (const id of f.sources) {
+      if (seen.has(id) || !assignedTargets.has(id)) continue;
+      seen.add(id);
+      feedSources.push(isBuiltin(id) ? { builtinSource: id } : { sourceRef: id });
+    }
+    return { program: f.program, sources: feedSources };
+  };
+
   const usedOutputs = new Set<string>();
   const outputAssignments = (prod.outputAssignments ?? []).flatMap((o) => {
-    if (!outputsById.has(o.outputId) || usedOutputs.has(o.outputId)) return [];
+    const output = outputsById.get(o.outputId);
+    if (!output || usedOutputs.has(o.outputId)) return [];
     usedOutputs.add(o.outputId);
-    return [{ outputRef: o.outputId }];
+    // A multi-feed (`tams`) assignment always carries its feeds; one stored
+    // without them reads as the defaults, as at activation.
+    return [MULTI_FEED_OUTPUT_TYPES.has(output.outputType) ? { outputRef: o.outputId, feeds: feedsItem(o.feeds) } : { outputRef: o.outputId }];
   });
 
   const production: ProductionItem = {

@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import type { S3StorageConnectionDoc } from '../db/types.js';
 import {
   CONFIG_SCHEMA_VERSION,
   buildIoConfigFile,
@@ -355,7 +356,7 @@ describe('planConfigImport — matching per item type', () => {
   it('storage: matched by endpoint + access key + default bucket', () => {
     const data = seedData();
     const file = ioFile(data);
-    const s = data.storage.find((x) => x._id === 'stconn-clips')!;
+    const s = (data.storage.find((x) => x._id === 'stconn-clips') as S3StorageConnectionDoc);
     s.region = 'eu-west-1';
     expect(line(plan(file, data), 'stconn-clips')).toMatchObject({ status: 'conflict', differingFields: ['region'] });
     s.region = 'eu-north-1';
@@ -368,7 +369,7 @@ describe('planConfigImport — matching per item type', () => {
   it('storage: a stored secret missing on the instance is identical and listed in needsSecret', () => {
     const data = seedData();
     const file = ioFile(data);
-    data.storage.find((x) => x._id === 'stconn-clips')!.secretKeyEnc = '';
+    (data.storage.find((x) => x._id === 'stconn-clips') as S3StorageConnectionDoc).secretKeyEnc = '';
     const l = line(plan(file, data), 'stconn-clips');
     expect(l).toMatchObject({ status: 'identical', existingId: 'stconn-clips', needsSecret: ['secretKey'] });
     expect(l.differingFields).toBeUndefined();
@@ -384,7 +385,7 @@ describe('planConfigImport — matching per item type', () => {
       kind: 'storage', ref: 'stconn-clips', name: fileStorage.name, status: 'identical', existingId: 'stconn-clips',
     });
     // A real setting differs and the secret is missing: conflict on the setting only, plus needsSecret.
-    const stored = data.storage.find((x) => x._id === 'stconn-clips')!;
+    const stored = (data.storage.find((x) => x._id === 'stconn-clips') as S3StorageConnectionDoc);
     fileStorage.secretSet = true;
     stored.secretKeyEnc = '';
     stored.region = 'eu-west-1';

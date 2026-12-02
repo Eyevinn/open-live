@@ -1099,6 +1099,10 @@ components:
 
     ConfigSection:
       type: string
+      description: >-
+        TAMS has no section of its own (OL-82, `tams-storage-output.md` §6): a
+        TAMS gateway is a `kind: tams` item in `storage` and a `tams` output is
+        in `outputs`. `sections=tams` on export is a 400.
       enum: [sources, gateways, storage, intercom, graphics, outputs, recordings]
 
     ConfigClipItem:
@@ -1192,11 +1196,31 @@ components:
           type: string
 
     ConfigStorageItem:
+      description: >-
+        A storage connection, a union on `kind` (OL-82 §6). `kind` is always
+        written; an item without it is read as `s3`. Matched on import per
+        kind: `s3` by endpoint + access key + default bucket, `tams` by
+        normalised `gatewayUrl`; another connection of the same kind with the
+        same name is the fallback (a conflict). A connection never matches one
+        of the other kind.
+      oneOf:
+        - $ref: '#/components/schemas/ConfigS3StorageItem'
+        - $ref: '#/components/schemas/ConfigTamsStorageItem'
+      discriminator:
+        propertyName: kind
+        mapping:
+          s3: '#/components/schemas/ConfigS3StorageItem'
+          tams: '#/components/schemas/ConfigTamsStorageItem'
+
+    ConfigS3StorageItem:
       type: object
-      required: [ref, name, endpoint, useSsl, region, accessKey, role, secretSet]
+      required: [ref, kind, name, endpoint, useSsl, region, accessKey, role, secretSet]
       properties:
         ref:
           type: string
+        kind:
+          type: string
+          const: s3
         name:
           type: string
         endpoint:
@@ -1215,6 +1239,36 @@ components:
         secretSet:
           type: boolean
           description: Whether a secret key is stored.
+
+    ConfigTamsStorageItem:
+      type: object
+      description: >-
+        A TAMS gateway storage connection (OL-82). The static token is never
+        written (see `secretSet`); an imported connection is created without it
+        and listed in `needsSecret` (`token`). Checked on import like
+        `POST /api/v1/storage-connections` with `kind: tams`.
+      required: [ref, kind, name, gatewayUrl, authMode, modeOverridden, secretSet]
+      properties:
+        ref:
+          type: string
+        kind:
+          type: string
+          const: tams
+        name:
+          type: string
+        gatewayUrl:
+          type: string
+        authMode:
+          type: string
+          enum: [osc, static]
+        modeOverridden:
+          type: boolean
+        oscServiceId:
+          type: string
+          description: '`osc` only.'
+        secretSet:
+          type: boolean
+          description: Whether a static token is stored.
 
     ConfigIntercomItem:
       type: object
@@ -1279,7 +1333,29 @@ components:
           description: RTMP outputs only. Whether a stream key is stored.
         storageRef:
           type: string
-          description: Recording outputs only. `ref` of the storage connection in the file; absent = the default (env) storage.
+          description: >-
+            Recording outputs: `ref` of an `s3` storage connection in the file;
+            absent = the default (env) storage. `tams` outputs: `ref` of a `tams`
+            storage connection in the file, required. A ref to the other kind
+            plans as `invalid`.
+        tams:
+          type: object
+          description: '`tams` outputs only (always written): the writing settings; an absent field is the instance default.'
+          properties:
+            segmentMs:
+              type: integer
+              minimum: 200
+              maximum: 10000
+            retentionS:
+              type: integer
+              description: 0 (keep everything) or 30 to 2592000.
+            container:
+              type: string
+              enum: [mpegts, mp4]
+            videoBitrateKbps:
+              type: integer
+              minimum: 500
+              maximum: 50000
 
     ConfigSourceTarget:
       type: object
@@ -1365,6 +1441,23 @@ components:
             properties:
               outputRef:
                 type: string
+              feeds:
+                type: object
+                description: >-
+                  Only (and always) on the assignment of a `tams` output (OL-82
+                  §3.3, §6): what it captures. Each source must be assigned to a
+                  pad of this production, else the file is refused (400); at
+                  most one `tams` output per production. Restored with this
+                  instance's source ids.
+                required: [program, sources]
+                properties:
+                  program:
+                    type: boolean
+                  sources:
+                    type: array
+                    maxItems: 64
+                    items:
+                      $ref: '#/components/schemas/ConfigSourceTarget'
         pipConfigs:
           type: array
           description: As stored. Zones and transforms use mixer input numbers from the template, not ids.
@@ -1586,8 +1679,9 @@ components:
                   items whose `secretSet` / `passphraseSet` / `whipKeySet` is
                   true in the file and, for a matched item, false on this
                   instance. E.g.
-                  `passphrase`, `auth.header.value`, `secretKey`,
-                  `rtmp.streamKey`, `apiKey`, `whipKey`.
+                  `passphrase`, `auth.header.value`, `secretKey`, `token`
+                  (a `tams` storage connection), `rtmp.streamKey`, `apiKey`,
+                  `whipKey`.
                 items:
                   type: string
         production:
@@ -3916,7 +4010,12 @@ paths:
             Not an `open-live-config` file, a `schemaVersion` above the server's (the message names
             both), an envelope, section array or `production` that does not parse, or a production
             that points at a `ref` not in the file. Individual I/O items that fail validation are
-            not a 400: they plan as `invalid`.
+            not a 400: they plan as `invalid`. Also a production whose `feeds` name a source not
+            assigned in it, sit on a non-`tams` output or a second `tams` output, and a file in the
+            TAMS layout of an OL-81 development build (a `tams` key or section,
+            `production.tamsCapture`, or `capture` on a source assignment): "This file uses the
+            TAMS layout of an OL-81 development build (tams section, tamsCapture or capture), which
+            this version no longer reads. Export it again from this version."
           content:
             application/json:
               schema:
@@ -3970,8 +4069,9 @@ paths:
         '400':
           description: >-
             Invalid request or file, an `invalid` item, a higher `schemaVersion`, an item its create
-            endpoint would refuse, `keepBoth` for the intercom connection, or `production.mode: replace`
-            without `targetId`. Nothing changed.
+            endpoint would refuse, `keepBoth` for the intercom connection, `production.mode: replace`
+            without `targetId`, or a file the plan refuses (including the OL-81 TAMS layout). Nothing
+            changed.
           content:
             application/json:
               schema:
