@@ -433,7 +433,7 @@ components:
 
     OutputType:
       type: string
-      enum: [mpegtssrt, efpsrt, whep, recording]
+      enum: [mpegtssrt, efpsrt, whep, recording, tams]
       description: >
         Output kind. 'recording' records the programme with Strom's builtin
         recorder to Strom's media path. The segments are uploaded on deactivate to
@@ -442,6 +442,10 @@ components:
         With neither, creating the output returns 400 unless the server sets
         `RECORDING_LOCAL_ONLY=true` (default off); then the segments stay on
         Strom's media path with no upload and no retention.
+        'tams' (OL-82) writes replay flows to the TAMS gateway of a `kind: tams`
+        storage connection (`connectionId`, required) with the writing settings in
+        `tams`. It is a reusable catalogue item: each production it is assigned to
+        writes its own flows, so sharing it shares the settings only.
 
     OutputStatus:
       type: string
@@ -685,13 +689,173 @@ components:
           description: >-
             Derived output health (issue #255). Read-only; computed on read from
             the owning production's live flow state, not persisted. Optional —
-            an absent value is equivalent to `unknown`.
+            an absent value is equivalent to `unknown`. Never present on a
+            `tams` output.
+        connectionId:
+          type: string
+          description: >-
+            `recording` outputs: the storage connection the segments are uploaded
+            to (absent = the default env store). `tams` outputs: the `kind: tams`
+            storage connection the flows are written through (always present).
+        tams:
+          allOf:
+            - $ref: '#/components/schemas/TamsOutputSettings'
+          description: >-
+            `tams` outputs only. The stored settings; an absent field is the
+            instance default.
+        tamsEffective:
+          allOf:
+            - $ref: '#/components/schemas/TamsOutputEffectiveSettings'
+          description: '`tams` outputs only. `tams` with the instance defaults filled in.'
+        expectedDelayMs:
+          type: object
+          description: >-
+            `tams` outputs only. Expected replay delay behind live for the
+            effective segment length S (ADR-015 budget): `low = S + 100 + M`,
+            `high = 2·S + 300 + M`, `M = clamp(S + 400, 800, 3000)`.
+          required: [low, high]
+          properties:
+            low:
+              type: integer
+            high:
+              type: integer
+        appliesFrom:
+          type: string
+          enum: [now, next-activation]
+          description: >-
+            PATCH of a `tams` output only. `next-activation` when an active or
+            activating production has the output assigned (settings are read at
+            activation), else `now`.
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+
+    TamsOutputSettings:
+      type: object
+      additionalProperties: false
+      description: >-
+        Writing settings of a `tams` output (OL-82). Every field is optional;
+        absent = the instance default (`GET /api/v1/outputs/tams-defaults`).
+        An unknown field is a 400.
+      properties:
+        segmentMs:
+          type: integer
+          minimum: 200
+          maximum: 10000
+          description: Segment length in ms (default `TAMS_SEGMENT_MS`).
+        retentionS:
+          type: integer
+          description: 0 (keep everything) or 30 to 2 592 000 s (default `TAMS_RETENTION_S`).
+        container:
+          type: string
+          enum: [mpegts, mp4]
+          description: Default `mpegts`.
+        videoBitrateKbps:
+          type: integer
+          minimum: 500
+          maximum: 50000
+          description: Default `TAMS_VIDEO_BITRATE_KBPS`.
+
+    TamsOutputSettingsPatch:
+      type: object
+      additionalProperties: false
+      description: >-
+        As `TamsOutputSettings`; an omitted field keeps the stored value and
+        `null` goes back to the instance default.
+      properties:
+        segmentMs:
+          type: integer
+          nullable: true
+          minimum: 200
+          maximum: 10000
+        retentionS:
+          type: integer
+          nullable: true
+        container:
+          type: string
+          nullable: true
+          enum: [mpegts, mp4]
+        videoBitrateKbps:
+          type: integer
+          nullable: true
+          minimum: 500
+          maximum: 50000
+
+    TamsOutputEffectiveSettings:
+      type: object
+      required: [segmentMs, retentionS, container, videoBitrateKbps]
+      properties:
+        segmentMs:
+          type: integer
+        retentionS:
+          type: integer
+        container:
+          type: string
+          enum: [mpegts, mp4]
+        videoBitrateKbps:
+          type: integer
+
+    TamsOutputDefaults:
+      type: object
+      required: [defaults, ranges, capability]
+      properties:
+        defaults:
+          type: object
+          required: [segmentMs, retentionS, container, videoBitrateKbps, maxInputs]
+          properties:
+            segmentMs:
+              type: integer
+            retentionS:
+              type: integer
+            container:
+              type: string
+              enum: [mpegts, mp4]
+            videoBitrateKbps:
+              type: integer
+            maxInputs:
+              type: integer
+              description: '`TAMS_MAX_INPUTS`: the most sources one production captures.'
+        ranges:
+          type: object
+          description: >-
+            Inclusive `[min, max]`. `retentionS` also accepts 0 (keep everything).
+          required: [segmentMs, retentionS, videoBitrateKbps]
+          properties:
+            segmentMs:
+              type: array
+              items:
+                type: integer
+              minItems: 2
+              maxItems: 2
+            retentionS:
+              type: array
+              items:
+                type: integer
+              minItems: 2
+              maxItems: 2
+            videoBitrateKbps:
+              type: array
+              items:
+                type: integer
+              minItems: 2
+              maxItems: 2
+        capability:
+          type: object
+          description: >-
+            Whether the shared Strom can write TAMS flows (cached block list:
+            `builtin.tams_output` with `segment_duration_ms` and `tams_key`). A hint
+            only; activation checks again.
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [ok, missing, unknown]
+            reason:
+              type: string
+              description: Present when `state` is not `ok`.
 
     RecordingAsset:
       type: object
@@ -902,15 +1066,38 @@ components:
           $ref: '#/components/schemas/OutputType'
         url:
           type: string
+          description: SRT outputs. Refused (400) on a `tams` output.
+        connectionId:
+          type: string
+          description: >-
+            `recording`: optional storage connection (an `s3` one). `tams`:
+            required, a stored `kind: tams` storage connection (`default` is the
+            env S3 store and is refused). Refused (400) on any other type.
+        tams:
+          allOf:
+            - $ref: '#/components/schemas/TamsOutputSettings'
+          description: '`tams` outputs only (400 on any other type).'
 
     OutputPatch:
       type: object
+      description: '`outputType` cannot be changed.'
       properties:
         name:
           type: string
           minLength: 1
         url:
           type: string
+          description: SRT outputs. Refused (400) on a `tams` output.
+        connectionId:
+          type: string
+          description: >-
+            Re-point a `recording` output (to an `s3` connection) or a `tams`
+            output (to another `kind: tams` connection). Refused (400) on any
+            other type.
+        tams:
+          allOf:
+            - $ref: '#/components/schemas/TamsOutputSettingsPatch'
+          description: '`tams` outputs only (400 on any other type).'
 
     # ── Production Config ────────────────────────────────────────────────────────
 
@@ -3459,7 +3646,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/Output'
         '400':
-          description: Validation error
+          description: >-
+            Validation error. On a `tams` output also: `connectionId is required on
+            a tams output`, `Storage connection not found`, `A tams output needs a
+            tams storage connection`, `tams is only valid on a tams output`,
+            `url is not valid on a tams output`, and out-of-range settings.
         '422':
           description: >-
             Hostless SRT listener port is outside this instance's leased range (see
@@ -3485,11 +3676,29 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
         '503':
-          description: SRT port range not yet allocated from Strom — retry shortly
+          description: >-
+            SRT port range not yet allocated from Strom — retry shortly; or, for a
+            `tams` output, the database is unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+
+  /api/v1/outputs/tams-defaults:
+    get:
+      summary: Instance defaults, ranges and Strom capability for a tams output
+      description: >-
+        What a client needs to fill a `tams` output form before an output exists
+        (OL-82). Never 404.
+      operationId: getTamsOutputDefaults
+      tags: [Outputs]
+      responses:
+        '200':
+          description: Defaults, ranges and capability
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TamsOutputDefaults'
 
   /api/v1/outputs/{id}:
     parameters:
@@ -3523,11 +3732,22 @@ paths:
               $ref: '#/components/schemas/OutputPatch'
       responses:
         '200':
-          description: Updated output
+          description: >-
+            Updated output. A `tams` output may be edited while a production using
+            it is on air; the response then carries `appliesFrom: next-activation`.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Output'
+        '400':
+          description: >-
+            Validation error, or a field that does not apply to the output's type
+            (`tams`, `rtmp`, `url`, `connectionId`), or a `connectionId` of the wrong
+            storage kind or not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: Not found
         '422':

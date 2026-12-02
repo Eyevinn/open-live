@@ -19,7 +19,7 @@ import {
   getStorageConnectionsDb,
   getTamsConnectionsDb,
 } from '../db/index.js';
-import { type ProductionDoc, type TamsConnectionDoc, type StorageConnectionDoc, type S3StorageConnectionDoc, storageKind } from '../db/types.js';
+import { type OutputDoc, type ProductionDoc, type TamsConnectionDoc, type StorageConnectionDoc, type S3StorageConnectionDoc, storageKind } from '../db/types.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { readStoredIntercomConnection } from '../lib/intercom-connection.js';
 import {
@@ -28,6 +28,7 @@ import {
   buildProductionConfigFile,
   isIoSection,
   type ConfigData,
+  type FileOutputDoc,
   type IoSection,
 } from '../lib/config-file.js';
 
@@ -48,14 +49,17 @@ export async function loadConfigData(): Promise<ConfigData> {
     readStoredIntercomConnection(),
     findAll<TamsConnectionDoc>(getTamsConnectionsDb(), 'tams-connection'),
     findAll<ConfigData['graphics'][number]>(getGraphicsDb(), 'graphic'),
-    findAll<ConfigData['outputs'][number]>(getOutputsDb(), 'output'),
+    findAll<OutputDoc>(getOutputsDb(), 'output'),
   ]);
   // `tams` storage connections stay out of export and import until OL-82
   // ticket 5 (the file format assumes S3): leaving them out here means an
   // export never writes one and an import plan can never match, replace or
   // reuse one.
   const s3Storage = storage.filter((d): d is S3StorageConnectionDoc => storageKind(d) === 's3');
-  return { sources, gateways, storage: s3Storage, intercom, tams, graphics, outputs };
+  // `tams` outputs likewise wait for ticket 5; a production's assignment of one
+  // is then left out of its file like an assignment of a deleted output.
+  const fileOutputs = outputs.filter((d): d is FileOutputDoc => d.outputType !== 'tams');
+  return { sources, gateways, storage: s3Storage, intercom, tams, graphics, outputs: fileOutputs };
 }
 
 /**

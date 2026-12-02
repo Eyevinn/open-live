@@ -857,3 +857,18 @@ clear `tamsCaptureRun` and retire active keys (`retireActiveTamsKeys`, not delet
 segments drain); production delete deletes every key on Strom first (`deleteAllTamsKeys`). The
 sweep (`services/tams-credential-sweep.ts`, only with `config.oscPat`) re-pushes every unexpired
 key every round whether Strom lists it or not, and deletes expired ones.
+
+## `tams` outputs: view built field by field, kept out of config files until OL-82 ticket 5
+
+An `outputType: 'tams'` output (OL-82 ticket 2, #660) does not go through the spreading `toApi()`
+path in `src/routes/outputs.ts`: `toTamsApi()` builds the view field by field (`tams`,
+`tamsEffective`, `expectedDelayMs`, no `status`/`url`/`rtmp`), and create/patch store `tams`
+through `tamsSettingsOf`/`mergeTamsSettings`, so a stray stored field never reaches a response.
+PATCH builds the stored doc explicitly too (no `{ ...doc, ...patch }`). Its `connectionId` must be
+a `kind: 'tams'` storage connection (`tamsTargetError`; `default` is the env S3 store and is
+refused). The storage-connection delete count (`countReferences`) selects outputs by
+`connectionId` only and filters `recording`/`tams` in memory, so `find()` needs no `$in`.
+Until ticket 5 the config file has no `tams` output: `loadConfigData` drops them (typed
+`FileOutputDoc`), so an export never writes one and a production file drops its assignment of one
+like an assignment of a deleted output. The flow generator skips a `tams` assignment explicitly;
+ticket 3 builds its TAMS blocks from the output and the assignment's `feeds`.

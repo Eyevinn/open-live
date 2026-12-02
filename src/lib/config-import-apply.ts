@@ -77,6 +77,7 @@ import {
   type SourceItem,
   type StorageItem,
   type TamsItem,
+  type FileOutputDoc,
   toIntercomItem,
   toOutputItem,
   toSourceItem,
@@ -521,7 +522,7 @@ class ImportBuilder {
       case 'intercom': return toIntercomItem(doc as IntercomConnectionDoc);
       case 'tams': return toTamsItem(doc as TamsConnectionDoc);
       case 'output':
-      case 'recording': return toOutputItem(doc as OutputDoc);
+      case 'recording': return toOutputItem(doc as FileOutputDoc);
       default: return {};
     }
   }

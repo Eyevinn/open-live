@@ -1420,6 +1420,11 @@ export async function activateStromFlow(
         outputBlockIndex++;
         if (pgmFeedPad) flow.links.push({ from: pgmFeedPad, to: `${blockId}:video_in` });
         if (mainAudioSource) flow.links.push({ from: mainAudioSource, to: `${blockId}:audio_in` });
+      } else if (outputDoc.outputType === 'tams') {
+        // A tams output is not an output block on the program feed: its TAMS
+        // blocks are built from the output's settings and the assignment's
+        // feeds (OL-82 ticket 3, spec tams-storage-output.md §5). Nothing here.
+        continue;
       } else {
         // mpegtssrt or efpsrt — both use the MPEG-TS/SRT output block.
         // Skip if no URL — an empty srt_uri fails at GStreamer READY state.

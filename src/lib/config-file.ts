@@ -31,6 +31,7 @@ import type {
   IntercomConnectionDoc,
   MacroAction,
   OutputDoc,
+  OutputType,
   ProductionDoc,
   SourceDoc,
   S3StorageConnectionDoc,
@@ -491,7 +492,14 @@ export function toGraphicItem(doc: GraphicDoc): GraphicItem {
   return { ref: doc._id, name: doc.name, url: doc.url };
 }
 
-export function toOutputItem(doc: OutputDoc): OutputItem {
+/**
+ * An output the config file can hold. `tams` outputs join the file format in
+ * OL-82 ticket 5: until then `loadConfigData` leaves them out, so an export
+ * never writes one and an import plan never matches or reuses one.
+ */
+export type FileOutputDoc = OutputDoc & { outputType: Exclude<OutputType, 'tams'> };
+
+export function toOutputItem(doc: FileOutputDoc): OutputItem {
   const item: OutputItem = { ref: doc._id, name: doc.name, outputType: doc.outputType };
   if (doc.url !== undefined) {
     if (SRT_OUTPUT_TYPES.has(doc.outputType)) {
@@ -527,7 +535,8 @@ export interface ConfigData {
   /** TAMS connections (OL-81). Absent = none. */
   tams?: TamsConnectionDoc[];
   graphics: GraphicDoc[];
-  outputs: OutputDoc[];
+  /** Every output except `tams` outputs (OL-82 ticket 5, see {@link FileOutputDoc}). */
+  outputs: FileOutputDoc[];
 }
 
 export interface ExportMeta {
@@ -575,7 +584,7 @@ function sortByName<T extends { name: string; ref: string }>(items: T[]): T[] {
 function collectIo(
   data: ConfigData,
   sources: SourceDoc[],
-  outputs: OutputDoc[],
+  outputs: FileOutputDoc[],
   extra: { gatewayIds?: Iterable<string>; storageIds?: Iterable<string> } = {},
 ) {
   const gatewaysById = byId(data.gateways);
