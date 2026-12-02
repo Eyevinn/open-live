@@ -13,7 +13,7 @@
  * (`src/server.ts`). DB failures return 503 `{ error: "Database unavailable" }`.
  *
  * The `static` token is write-only: encrypted immediately (`encv1:`,
- * `TAMS_CONNECTION_KEY` / shared credential key), NEVER returned (the view is
+ * `STORAGE_CONNECTION_KEY` / shared credential key since OL-82), NEVER returned (the view is
  * built field by field and exposes only `tokenSet`) and NEVER logged — no
  * handler here logs a request body or a doc. Gateway URLs are SSRF-gated by
  * `TRUSTED_TAMS_HOSTS` (`tamsGatewayHost`).
@@ -29,6 +29,7 @@ import {
   encryptTamsToken,
   inferTamsAuthMode,
   normalizeTamsGatewayUrl,
+  tamsTokenSchema,
   testTamsConnection,
   toTamsConnectionView,
   validateTamsTarget,
@@ -47,7 +48,7 @@ const CreateInput = z.object({
   gatewayUrl: z.string().min(1).max(2048),
   authMode: authModeEnum.optional(),
   oscServiceId: oscServiceIdSchema.optional(),
-  token: z.string().min(1).max(4096).optional(),
+  token: tamsTokenSchema.optional(),
 });
 
 const PatchInput = z.object({
@@ -56,7 +57,7 @@ const PatchInput = z.object({
   authMode: authModeEnum.optional(),
   oscServiceId: oscServiceIdSchema.optional(),
   /** `null` clears the token. */
-  token: z.string().min(1).max(4096).nullable().optional(),
+  token: tamsTokenSchema.nullable().optional(),
 });
 
 const TOKEN_IN_OSC =

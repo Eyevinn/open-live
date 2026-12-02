@@ -7,6 +7,7 @@ import { warmStromCapabilities } from './services/strom-capabilities.js';
 import { connectDbAndInit, startDbConnectRetry, stopDbConnectRetry } from './lib/post-connect-init.js';
 import { buildServer } from './server.js';
 import { isFatalStartupError } from './lib/fatal-startup-error.js';
+import { warnIfTamsConnectionKeySet } from './lib/tams-connection.js';
 
 async function main() {
   // API_KEY is required in production. Without it every route is unauthenticated,
@@ -74,6 +75,11 @@ async function main() {
       '(or SRT_PASSPHRASE_KEY) to a 32-byte base64/hex key to enable credential storage.'
     );
   }
+
+  // OL-82 (docs/specs/tams-storage-output.md §9.1): TAMS tokens moved to the
+  // storage-connection key source. Warn once if the removed variable is still
+  // set; the message names the variables only, never a value.
+  warnIfTamsConnectionKeySet((msg) => console.warn(`[tams] ${msg}`));
 
   // A partial MinIO config is treated as no object storage: recordings stay on
   // Strom and are never uploaded. Warn so a typo'd or forgotten var is visible.

@@ -130,9 +130,181 @@ components:
           maxLength: 4096
           writeOnly: true
           description: |
-            `static` only, optional (absent = no `Authorization`). Stored encrypted (`encv1:`), never
+            `static` only, optional (absent = no `Authorization`). Visible ASCII only; a value starting
+            with `encv1:` is refused. Stored encrypted (`encv1:`, storage-connection key since OL-82), never
             returned. Refused with `osc`. PATCH: `null` clears it; omitted keeps it, unless
             `gatewayUrl` moves to another origin (then it is dropped) or the mode changes to `osc`.
+
+    StorageConnectionS3:
+      type: object
+      description: |
+        An S3-compatible storage connection (`docs/specs/storage-connections.md`). `kind` is always
+        `s3` in responses (also on the synthetic `default` entry); stored documents written before
+        OL-82 have no `kind` and are `s3`. The secret key is never returned (only `secretKeySet`).
+      required: [id, kind, name, endpoint, region, useSsl, role, accessKey, secretKeySet]
+      properties:
+        id:
+          type: string
+          example: stconn-6f1c0d2e-1111-2222-3333-444455556666
+        kind:
+          type: string
+          const: s3
+        name:
+          type: string
+        endpoint:
+          type: string
+        region:
+          type: string
+        useSsl:
+          type: boolean
+        defaultBucket:
+          type: string
+        role:
+          type: string
+          enum: [clip, recording, both]
+        accessKey:
+          type: string
+        secretKeySet:
+          type: boolean
+        isDefault:
+          type: boolean
+          description: Only on the synthetic `default` entry.
+        createdAt:
+          type: [string, 'null']
+          format: date-time
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+
+    StorageConnectionTams:
+      type: object
+      description: |
+        A TAMS gateway storage connection (OL-82, `docs/specs/tams-storage-output.md` §3.1). Built
+        field by field: no S3 field, and the static token is never returned (only `tokenSet`).
+      required: [id, kind, name, gatewayUrl, authMode, modeOverridden, tokenSet, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          example: stconn-6f1c0d2e-1111-2222-3333-444455556666
+        kind:
+          type: string
+          const: tams
+        name:
+          type: string
+        gatewayUrl:
+          type: string
+          description: Normalised gateway base URL, no trailing slash.
+        authMode:
+          type: string
+          enum: [osc, static]
+        modeOverridden:
+          type: boolean
+          description: True when `authMode` was set explicitly rather than inferred from the host.
+        oscServiceId:
+          type: string
+          description: '`osc` only.'
+        tokenSet:
+          type: boolean
+          description: Whether a static token is stored. The token itself is never returned.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    StorageConnection:
+      oneOf:
+        - $ref: '#/components/schemas/StorageConnectionS3'
+        - $ref: '#/components/schemas/StorageConnectionTams'
+      discriminator:
+        propertyName: kind
+        mapping:
+          s3: '#/components/schemas/StorageConnectionS3'
+          tams: '#/components/schemas/StorageConnectionTams'
+
+    StorageConnectionS3Input:
+      type: object
+      description: |
+        `kind: s3` (or absent). A TAMS field (`gatewayUrl`, `authMode`, `oscServiceId`, `token`) or a
+        stored field (`secretKeyEnc`, `tokenEnc`) is a 400. On PATCH every field is optional.
+      required: [name, endpoint, accessKey, secretKey]
+      properties:
+        kind:
+          type: string
+          const: s3
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        endpoint:
+          type: string
+          description: Host, optionally with scheme and port. SSRF-gated by `TRUSTED_STORAGE_HOSTS`.
+        region:
+          type: string
+        useSsl:
+          type: boolean
+        accessKey:
+          type: string
+        secretKey:
+          type: string
+          writeOnly: true
+        defaultBucket:
+          type: string
+        role:
+          type: string
+          enum: [clip, recording, both]
+
+    StorageConnectionTamsInput:
+      type: object
+      additionalProperties: false
+      description: |
+        `kind: tams` (spec §3.1). An S3 field (`endpoint`, `region`, `useSsl`, `accessKey`,
+        `secretKey`, `defaultBucket`, `role`), `tokenEnc`, `secretKeyEnc` or any unknown field is a
+        400. On PATCH every field is optional, `kind` may only repeat the stored kind
+        (`kind cannot be changed; create a new connection`), `token: null` clears the token,
+        switching to `osc` clears it, and a stored token is kept only while the mode stays `static`
+        and the gateway origin is unchanged.
+      required: [kind, name, gatewayUrl]
+      properties:
+        kind:
+          type: string
+          const: tams
+        name:
+          type: string
+          minLength: 1
+          maxLength: 256
+        gatewayUrl:
+          type: string
+          maxLength: 2048
+          description: |
+            Absolute `https://` URL (`http://` only for a host in `TRUSTED_TAMS_HOSTS`), no user info,
+            query or fragment; trailing `/` removed. A private/loopback/link-local host is refused
+            unless it matches `TRUSTED_TAMS_HOSTS`. The check is on the hostname literal (no DNS
+            resolution), as for S3 endpoints.
+        authMode:
+          type: string
+          enum: [osc, static]
+          description: |
+            Inferred when omitted: `osc` for an OSC host (`*.osaas.io`), else `static`. `osc` needs an
+            https OSC host of `oscServiceId`; `static` is refused for an OSC host.
+        oscServiceId:
+          type: string
+          pattern: '^[a-z0-9-]{1,64}$'
+          default: eyevinn-tams-gateway
+          description: '`osc` only.'
+        token:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 4096
+          pattern: '^[\x21-\x7e]+$'
+          writeOnly: true
+          description: |
+            `static` only, optional. Visible ASCII only (no whitespace or control characters); a value
+            starting with `encv1:` is refused. Stored encrypted with the storage-connection key
+            (`STORAGE_CONNECTION_KEY`, else the shared stored credential key), never returned (see
+            `tokenSet`), never logged. Refused with `osc`. In production with no key configured, a
+            request carrying a token answers 503 and writes nothing. PATCH: `null` clears it.
 
     TamsConnectionTestResult:
       oneOf:
@@ -6430,6 +6602,215 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/v1/storage-connections:
+    get:
+      summary: List storage connections
+      description: |
+        Bare array, the synthetic `default` entry first when env storage is configured. Each item
+        is the view of its kind; a `tams` item never carries its token.
+      operationId: listStorageConnections
+      tags: [Storage connections]
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          description: Filter by kind (`default` counts as `s3`). Any other value is a 400 (`kind must be s3 or tams`).
+          schema:
+            type: string
+            enum: [s3, tams]
+      responses:
+        '200':
+          description: Connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/StorageConnection'
+        '400':
+          description: Invalid `kind`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable
+    post:
+      summary: Create a storage connection
+      description: The body is a union on `kind`; absent `kind` = `s3`.
+      operationId: createStorageConnection
+      tags: [Storage connections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/StorageConnectionS3Input'
+                - $ref: '#/components/schemas/StorageConnectionTamsInput'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageConnection'
+        '400':
+          description: Validation error, a field of the other kind, an SSRF refusal, or an `encv1:` token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: Database unavailable, or (production) no credential-encryption key configured for a secret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/v1/storage-connections/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Storage connection id, or `default` for the env-derived connection (read-only).
+        schema:
+          type: string
+    get:
+      summary: Read a storage connection
+      operationId: getStorageConnection
+      tags: [Storage connections]
+      responses:
+        '200':
+          description: The view of the connection's kind
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageConnection'
+        '404':
+          description: Storage connection not found
+    patch:
+      summary: Update a storage connection
+      description: |
+        Fields are validated against the stored kind; `kind` cannot change. Applies from the next
+        activation.
+      operationId: updateStorageConnection
+      tags: [Storage connections]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/StorageConnectionS3Input'
+                - $ref: '#/components/schemas/StorageConnectionTamsInput'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageConnection'
+        '400':
+          description: Validation error, a `kind` change, or a field of the other kind
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: The `default` connection is read-only
+        '404':
+          description: Storage connection not found
+        '409':
+          description: Changed concurrently (`tams`); retry
+        '503':
+          description: Database unavailable, or (production) no credential-encryption key configured for a secret
+    delete:
+      summary: Delete a storage connection
+      operationId: deleteStorageConnection
+      tags: [Storage connections]
+      responses:
+        '204':
+          description: Deleted
+        '403':
+          description: The `default` connection is read-only
+        '404':
+          description: Storage connection not found
+        '409':
+          description: Referenced by a source, output or recording
+        '503':
+          description: Database unavailable
+
+  /api/v1/storage-connections/{id}/test:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Test a storage connection
+      description: |
+        Dispatches on kind; always HTTP 200 with a structured result.
+        `s3`: optional body `{ bucket?, from? }` (`from: strom` probes from Strom).
+        `tams`: the body must be empty or `{}` (`bucket` or `from` is a 400 `bucket and from do not
+        apply to a tams connection`). Mints the credential (`osc`: a SAT; `static`: decrypts the
+        token), re-checks the gateway host against `TRUSTED_TAMS_HOSTS`, then `GET
+        <gatewayUrl>/service` with a 5 s timeout and redirects not followed. Error texts are fixed;
+        the token, PAT and SAT are never in the result or logs.
+      operationId: testStorageConnection
+      tags: [Storage connections]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                bucket:
+                  type: string
+                  description: '`s3` only.'
+                from:
+                  type: string
+                  enum: [open-live, strom]
+                  description: '`s3` only.'
+      responses:
+        '200':
+          description: Probe result (`s3`, see `docs/specs/storage-connections.md` §2.7) or `TamsConnectionTestResult` (`tams`)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                  - $ref: '#/components/schemas/TamsConnectionTestResult'
+        '400':
+          description: No bucket to test (`s3`), or a body on a `tams` test
+        '404':
+          description: Storage connection not found
+
+  /api/v1/storage-connections/{id}/objects:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: List objects in a storage connection's bucket (`s3` only)
+      operationId: listStorageConnectionObjects
+      tags: [Storage connections]
+      responses:
+        '200':
+          description: One page of objects and folders
+        '400':
+          description: No bucket to list, or `Not available for a tams connection`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Storage connection or bucket not found
+
   /api/v1/storage-connections/{id}/capacity:
     parameters:
       - name: id
@@ -6488,6 +6869,12 @@ paths:
                       checkedAt:
                         type: string
                         format: date-time
+        '400':
+          description: '`Not available for a tams connection` (OL-82)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '404':
           description: Storage connection not found
           content:

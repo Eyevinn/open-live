@@ -27,6 +27,16 @@ secrets and fails closed in production. Such deployments must also set `STORAGE_
 (unlike HTML-auth, whose bespoke `loadHtmlAuthKey()` reads `SRT_PASSPHRASE_KEY` as a second env
 fallback; the generic `KeySource` abstraction reads only its one `envVar`).
 
+Since OL-82 (#659) the same key source also encrypts the static token of a `kind: 'tams'` storage
+connection (and of the OL-81 `tams-connection` docs until ticket 4 removes them):
+`encryptTamsToken`/`decryptTamsToken` call `encryptStorageSecret`/`decryptStorageSecret`. So the
+gotcha covers TAMS tokens too — an `SRT_PASSPHRASE_KEY`-only deployment must set
+`STORAGE_CONNECTION_KEY` to store one. `TAMS_CONNECTION_KEY` is no longer read (a startup warning
+names it, never its value). Never accept a client value starting with `encv1:` as a secret:
+`encryptPassphrase` stores it unchanged ("already encrypted") and a later decrypt with the shared
+key would turn a ciphertext from another field of the same key family into plaintext sent to a
+caller-chosen host. `tamsTokenSchema` and `encryptTamsToken` both refuse it.
+
 ## `toApi()` spreads the whole doc — new secret-bearing fields leak by default
 
 `src/routes/outputs.ts` `toApi()` builds its response with `const { _id, _rev, type, status, ...rest } = doc; { id: _id, ...rest }`. The `...rest` spread echoes **every** other field of the
@@ -782,12 +792,16 @@ active/activating production uses is refused (409) in the build step, like the P
 the route test's in-memory CouchDB enforces `_rev`, can fail the Nth `insert`, and can fail a `find`
 (`beforeFind`); keep it that way.
 
-## TAMS connection tokens: `TAMS_CONNECTION_KEY`, and a stored token never follows a new origin
+## TAMS connection tokens: storage-connection key, and a stored token never follows a new origin
 
-`src/lib/tams-connection.ts` (OL-81, #645) encrypts a `static` connection's token with
-`KeySource { envVar: 'TAMS_CONNECTION_KEY', allowStoredKeyFallback: true }` — the same shared
-credential-key family and the same gotcha as storage connections above: a deployment that sets
-`SRT_PASSPHRASE_KEY` but not `TAMS_CONNECTION_KEY` has no key for TAMS tokens in production.
+`src/lib/tams-connection.ts` encrypts a `static` token with the storage-connection key source
+(`STORAGE_CONNECTION_KEY`, else the shared stored credential key; see the storage-connection entry
+above for the `SRT_PASSPHRASE_KEY`-only gotcha). OL-81 (#645) used its own `TAMS_CONNECTION_KEY`;
+OL-82 (#659) removed it. OL-81 tokens are dropped, not re-encrypted: one stored under a
+`TAMS_CONNECTION_KEY` that differs from the storage key no longer decrypts, and both the `/test`
+probe and activation (`resolveTamsConnection`) fail closed with "set it again" — never an empty or
+garbled bearer. The same rules apply to `kind: 'tams'` storage connections
+(`src/routes/storage-connections.ts`), whose view and stored document are built field by field.
 `PATCH` keeps the stored ciphertext only while the gateway **origin** is unchanged (same rule as
 the intercom connection's `keepSecret`): moving `gatewayUrl` to another host without a new
 `token` drops it (`tokenSet: false`), so `/test` can never send an old token to a new host. The

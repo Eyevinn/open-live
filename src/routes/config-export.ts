@@ -19,7 +19,7 @@ import {
   getStorageConnectionsDb,
   getTamsConnectionsDb,
 } from '../db/index.js';
-import type { ProductionDoc, TamsConnectionDoc } from '../db/types.js';
+import { type ProductionDoc, type TamsConnectionDoc, type StorageConnectionDoc, type S3StorageConnectionDoc, storageKind } from '../db/types.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { readStoredIntercomConnection } from '../lib/intercom-connection.js';
 import {
@@ -44,13 +44,18 @@ export async function loadConfigData(): Promise<ConfigData> {
   const [sources, gateways, storage, intercom, tams, graphics, outputs] = await Promise.all([
     findAll<ConfigData['sources'][number]>(getSourcesDb(), 'source'),
     findAll<ConfigData['gateways'][number]>(getGatewaysDb(), 'gateway'),
-    findAll<ConfigData['storage'][number]>(getStorageConnectionsDb(), 'storage-connection'),
+    findAll<StorageConnectionDoc>(getStorageConnectionsDb(), 'storage-connection'),
     readStoredIntercomConnection(),
     findAll<TamsConnectionDoc>(getTamsConnectionsDb(), 'tams-connection'),
     findAll<ConfigData['graphics'][number]>(getGraphicsDb(), 'graphic'),
     findAll<ConfigData['outputs'][number]>(getOutputsDb(), 'output'),
   ]);
-  return { sources, gateways, storage, intercom, tams, graphics, outputs };
+  // `tams` storage connections stay out of export and import until OL-82
+  // ticket 5 (the file format assumes S3): leaving them out here means an
+  // export never writes one and an import plan can never match, replace or
+  // reuse one.
+  const s3Storage = storage.filter((d): d is S3StorageConnectionDoc => storageKind(d) === 's3');
+  return { sources, gateways, storage: s3Storage, intercom, tams, graphics, outputs };
 }
 
 /**

@@ -575,8 +575,9 @@ export const config = {
    * on a private LAN (e.g. "192.168.1.0/24"). A trusted host may also use `http:`.
    * Empty by default: such URLs are refused. Matched by the shared
    * `isTrustedHost` matcher (`src/lib/url-validation.ts`, ADR-009 D2).
-   * NEVER add 169.254.0.0/16 or 0.0.0.0/0. (`TAMS_CONNECTION_KEY` is read by
-   * `src/lib/tams-connection.ts` directly, like `STORAGE_CONNECTION_KEY`.)
+   * NEVER add 169.254.0.0/16 or 0.0.0.0/0. (TAMS tokens are encrypted with
+   * `STORAGE_CONNECTION_KEY`, read by `src/lib/storage-connection-crypto.ts`;
+   * `TAMS_CONNECTION_KEY` is no longer read, OL-82.)
    */
   trustedTamsHosts: (process.env['TRUSTED_TAMS_HOSTS'] ?? '')
     .split(',')

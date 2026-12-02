@@ -11,12 +11,12 @@
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { StorageConnectionDoc } from '../db/types.js';
+import type { S3StorageConnectionDoc } from '../db/types.js';
 
 const TEST_BEARER = 'test-secret-key';
 process.env['API_KEY'] = TEST_BEARER;
 
-const store = new Map<string, StorageConnectionDoc>();
+const store = new Map<string, S3StorageConnectionDoc>();
 
 const storageDb = {
   get: vi.fn(async (id: string) => {
@@ -24,7 +24,7 @@ const storageDb = {
     if (!doc) throw Object.assign(new Error('not_found'), { statusCode: 404 });
     return doc;
   }),
-  insert: vi.fn(async (doc: StorageConnectionDoc) => {
+  insert: vi.fn(async (doc: S3StorageConnectionDoc) => {
     store.set(doc._id, { ...doc, _rev: '1-x' });
     return { ok: true, id: doc._id, rev: '1-x' };
   }),
@@ -74,7 +74,7 @@ function mockStore(replies: Partial<Record<Route, Reply>>) {
   return fetchMock;
 }
 
-function seed(id: string, extra: Partial<StorageConnectionDoc> = {}): string {
+function seed(id: string, extra: Partial<S3StorageConnectionDoc> = {}): string {
   store.set(id, {
     _id: id, _rev: '1-x', type: 'storage-connection', name: 'yle', endpoint: 'minio.example.com',
     // Dev no-op encryption (no STORAGE_CONNECTION_KEY): the plaintext secret passes through.

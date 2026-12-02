@@ -24,7 +24,7 @@ const SAT = 'sat-SENTINEL-647-e2e';
 const SENTINELS = [PAT, STATIC_TOKEN, SAT];
 
 process.env['LOG_LEVEL'] = 'trace';
-process.env['TAMS_CONNECTION_KEY'] = Buffer.alloc(32, 5).toString('base64');
+process.env['STORAGE_CONNECTION_KEY'] = Buffer.alloc(32, 5).toString('base64');
 delete process.env['API_KEY'];
 delete process.env['STROM_TOKEN'];
 delete process.env['STROM_AUTH_TOKEN'];

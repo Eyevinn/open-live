@@ -16,7 +16,7 @@
 
 import { createHash, createHmac } from 'crypto';
 import { getStorageConnectionsDb } from '../db/index.js';
-import type { StorageConnectionDoc } from '../db/types.js';
+import { type StorageConnectionDoc, type S3StorageConnectionDoc, storageKind } from '../db/types.js';
 import {
   minioTargetFromConfig,
   detectS3AuthError,
@@ -37,6 +37,29 @@ export class StorageConnectionNotFoundError extends Error {
 }
 
 /** Object-store listing failure, classified so routes can map it to a status. */
+/**
+ * Thrown when an S3 path (presign, upload target, list, capacity, the S3 test
+ * probe) is handed a connection of another kind (OL-82, a `tams` gateway), so
+ * it fails closed instead of reading `undefined` S3 fields. The message names
+ * the id and kind only.
+ */
+export class StorageConnectionKindError extends Error {
+  constructor(
+    readonly connectionId: string,
+    readonly kind: string,
+  ) {
+    super(`Storage connection ${connectionId} is a ${kind} connection, not an s3 connection`);
+    this.name = 'StorageConnectionKindError';
+  }
+}
+
+/** The doc as an S3 connection, or a {@link StorageConnectionKindError}. */
+export function assertS3Connection(doc: StorageConnectionDoc): S3StorageConnectionDoc {
+  const kind = storageKind(doc);
+  if (kind !== 's3') throw new StorageConnectionKindError(doc._id, kind);
+  return doc as S3StorageConnectionDoc;
+}
+
 export class StorageListError extends Error {
   constructor(
     readonly kind: 'forbidden' | 'bucket-not-found' | 'unreachable',
@@ -57,14 +80,15 @@ export function targetFromConnectionDoc(
   doc: StorageConnectionDoc,
   bucketOverride?: string,
 ): MinioTarget | null {
-  const bucket = bucketOverride || doc.defaultBucket;
+  const s3 = assertS3Connection(doc);
+  const bucket = bucketOverride || s3.defaultBucket;
   if (!bucket) return null;
   return {
-    endpoint: doc.endpoint,
-    useSsl: doc.useSsl,
-    region: doc.region,
-    accessKey: doc.accessKey,
-    secretKey: decryptStorageSecret(doc.secretKeyEnc),
+    endpoint: s3.endpoint,
+    useSsl: s3.useSsl,
+    region: s3.region,
+    accessKey: s3.accessKey,
+    secretKey: decryptStorageSecret(s3.secretKeyEnc),
     bucket,
   };
 }
@@ -79,7 +103,8 @@ export function targetFromConnectionDoc(
  *     default behaviour.
  *
  * Throws {@link StorageConnectionNotFoundError} when a given `connectionId` does
- * not resolve; returns null when the target cannot be built (no bucket, or the
+ * not resolve, {@link StorageConnectionKindError} when it names a `tams`
+ * connection (OL-82); returns null when the target cannot be built (no bucket, or the
  * env default is not configured).
  */
 export async function resolveStorageTarget(
@@ -456,7 +481,7 @@ export interface StorageConnectionCredentials {
  * bucket (capacity is a server-level query). `"default"` maps to the env
  * connection and, like `GET /:id`, does not resolve when env storage is not
  * configured. Throws {@link StorageConnectionNotFoundError} when the id does not
- * resolve.
+ * resolve, {@link StorageConnectionKindError} for a `tams` connection (OL-82).
  */
 export async function resolveStorageCredentials(connectionId: string): Promise<StorageConnectionCredentials> {
   if (connectionId === DEFAULT_CONNECTION_ID) {
@@ -471,15 +496,16 @@ export async function resolveStorageCredentials(connectionId: string): Promise<S
   } catch {
     throw new StorageConnectionNotFoundError(connectionId);
   }
+  const s3 = assertS3Connection(doc);
   return {
     creds: {
-      endpoint: doc.endpoint,
-      useSsl: doc.useSsl,
-      region: doc.region,
-      accessKey: doc.accessKey,
-      secretKey: decryptStorageSecret(doc.secretKeyEnc),
+      endpoint: s3.endpoint,
+      useSsl: s3.useSsl,
+      region: s3.region,
+      accessKey: s3.accessKey,
+      secretKey: decryptStorageSecret(s3.secretKeyEnc),
     },
-    ...(doc.defaultBucket ? { defaultBucket: doc.defaultBucket } : {}),
+    ...(s3.defaultBucket ? { defaultBucket: s3.defaultBucket } : {}),
   };
 }
 

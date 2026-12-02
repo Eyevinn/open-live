@@ -57,9 +57,11 @@ import type {
   ProductionSourceAssignment,
   SourceDoc,
   StorageConnectionDoc,
+  S3StorageConnectionDoc,
   TamsCaptureSettings,
   TamsConnectionDoc,
 } from '../db/types.js';
+import { storageKind } from '../db/types.js';
 import type { PipConfig } from './strom.js';
 import { validateTarget } from '../routes/intercom-connection.js';
 import { validateEndpoint } from '../routes/storage-connections.js';
@@ -515,7 +517,7 @@ class ImportBuilder {
   private project(kind: PlanItemKind, doc: AnyDoc): unknown {
     switch (kind) {
       case 'source': return toSourceItem(doc as SourceDoc, this.gatewaysById);
-      case 'storage': return toStorageItem(doc as StorageConnectionDoc);
+      case 'storage': return toStorageItem(doc as S3StorageConnectionDoc);
       case 'intercom': return toIntercomItem(doc as IntercomConnectionDoc);
       case 'tams': return toTamsItem(doc as TamsConnectionDoc);
       case 'output':
@@ -563,7 +565,13 @@ class ImportBuilder {
     return doc;
   }
 
-  private storageDoc(id: string, item: StorageItem, name: string, previous: StorageConnectionDoc | undefined): StorageConnectionDoc {
+  private storageDoc(id: string, item: StorageItem, name: string, prior: StorageConnectionDoc | undefined): S3StorageConnectionDoc {
+    // A `tams` connection is never in the plan data (`loadConfigData` keeps only
+    // `s3`, OL-82 ticket 1); refuse to write an S3 item over one regardless.
+    check(`storage "${item.ref}"`, () => {
+      if (prior && storageKind(prior) !== 's3') throw new Error('the existing connection is a tams connection');
+    });
+    const previous = prior as S3StorageConnectionDoc | undefined;
     let endpoint = '';
     let useSsl = item.useSsl;
     check(`storage "${item.ref}"`, () => {
