@@ -2,13 +2,12 @@
  * Per-production replay capture to TAMS (OL-81 ticket 2, issue #646,
  * `docs/specs/tams-capture.md` §3.2-§3.4, §5.1, §9.1, ADR-015).
  *
- * Pure helpers shared by the `/productions/:id/tams-capture` and
- * `/productions/:id/sources/:mixerInput/capture` routes, the production view
- * and (later tickets) the flow generator: instance defaults, effective
- * settings, the expected replay delay, the Strom capability predicate, which
- * mixer input captures a source after de-duplication, and the capture state.
+ * Pure helpers shared by the `tams` output routes, `GET …/tams-status`, the
+ * production view and the flow generator (OL-82): instance defaults, effective
+ * `tams` output settings, the expected replay delay, the Strom capability
+ * predicate and the capture state.
  *
- * Nothing here holds or returns a secret: the settings reference a TAMS
+ * Nothing here holds or returns a secret: settings reference a storage
  * connection by id only.
  */
 
@@ -19,13 +18,11 @@ import type {
   ProductionOutputAssignment,
   ProductionSourceAssignment,
   TamsCaptureRun,
-  TamsCaptureSettings,
   TamsCaptureUnavailableReason,
   TamsContainer,
   TamsOutputSettings,
 } from '../db/types.js';
 import type { BlockDefinition } from './strom.js';
-import { storedPadIndex } from './input-recording.js';
 
 /** Setting ranges (spec §3.2 PUT table, §9.1). */
 export const TAMS_SEGMENT_MS_MIN = 200;
@@ -53,32 +50,6 @@ export function tamsCaptureDefaults(
     retentionS: cfg.tamsRetentionS,
     videoBitrateKbps: cfg.tamsVideoBitrateKbps,
     maxInputs: cfg.tamsMaxInputs,
-  };
-}
-
-/** Stored settings with every absent field filled from the instance defaults (spec §3.2 `settings`). */
-export interface EffectiveTamsCaptureSettings {
-  enabled: boolean;
-  connectionId: string | null;
-  program: boolean;
-  segmentMs: number;
-  retentionS: number;
-  container: TamsContainer;
-  videoBitrateKbps: number;
-}
-
-export function effectiveTamsCaptureSettings(
-  stored: TamsCaptureSettings | undefined,
-  defaults: TamsCaptureDefaults = tamsCaptureDefaults(),
-): EffectiveTamsCaptureSettings {
-  return {
-    enabled: stored?.enabled === true,
-    connectionId: stored?.connectionId ?? null,
-    program: stored?.program ?? true,
-    segmentMs: stored?.segmentMs ?? defaults.segmentMs,
-    retentionS: stored?.retentionS ?? defaults.retentionS,
-    container: stored?.container ?? DEFAULT_TAMS_CONTAINER,
-    videoBitrateKbps: stored?.videoBitrateKbps ?? defaults.videoBitrateKbps,
   };
 }
 
@@ -121,20 +92,6 @@ export function stromHasTamsCapture(blocks: readonly BlockDefinition[] | null): 
   const def = blocks?.find((b) => b.id === 'builtin.tams_output');
   const names = new Set(def?.exposed_properties?.map((p) => p.name) ?? []);
   return names.has('segment_duration_ms') && names.has('tams_key');
-}
-
-/**
- * The mixer input that captures `sourceId` after de-duplication (spec §3.3,
- * §4.3 rule 2): the lowest stored pad among the assignments of that source
- * flagged `capture`, or null when none is flagged.
- */
-export function capturedVia(sources: readonly ProductionSourceAssignment[], sourceId: string): string | null {
-  let best: ProductionSourceAssignment | undefined;
-  for (const s of sources) {
-    if (s.sourceId !== sourceId || s.capture !== true) continue;
-    if (!best || storedPadIndex(s.mixerInput) < storedPadIndex(best.mixerInput)) best = s;
-  }
-  return best?.mixerInput ?? null;
 }
 
 /** `status.state` / `tamsCaptureState` (spec §3.2, §3.4). */

@@ -1349,12 +1349,15 @@ const SourceAssignmentInput = z.object({
    */
   commentatorPreview: z.boolean().optional(),
   record: RecordModeInput.optional(),
-  /**
-   * Replay capture to TAMS (OL-81, spec tams-capture.md §3.3). Replace
-   * semantics like `record`: absent or false = not captured; stored only when true.
-   */
-  capture: z.boolean().optional(),
 });
+
+/**
+ * OL-82 spec §3.5: a source assignment no longer takes the OL-81 replay-capture
+ * flag. A body that still sends it is refused (rather than silently stripped by
+ * zod) so a stale Studio fails visibly. Checked on the raw body.
+ */
+export const SOURCE_CAPTURE_REMOVED_ERROR =
+  "capture was removed; choose sources in the tams output assignment's feeds";
 
 const RecordInput = z.object({ record: RecordModeInput });
 
@@ -1817,6 +1820,9 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
 
   // Assign a source to a mixer input
   fastify.post<{ Params: { id: string } }>('/api/v1/productions/:id/sources', async (req, reply) => {
+    if (req.body !== null && typeof req.body === 'object' && Object.hasOwn(req.body, 'capture')) {
+      return reply.status(400).send({ error: SOURCE_CAPTURE_REMOVED_ERROR });
+    }
     const body = SourceAssignmentInput.parse(req.body);
     if (body.record === 'passthrough') return sendRecordRefusal(reply, RECORD_MODE_UNSUPPORTED);
     const assignment: ProductionSourceAssignment = {
@@ -1831,7 +1837,6 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
       // Replace semantics, like returnFeed: absent (or 'off') turns recording
       // off for this input. 'off' is stored as absent (OL-32, spec §2.1).
       ...(body.record === 'transcode' ? { record: 'transcode' as const } : {}),
-      ...(body.capture ? { capture: true as const } : {}),
     };
     // A commentator preview taps the source's raw input block, which only SRT,
     // EFP and clip inputs have (PREVIEW_STREAM_TYPES) — reject it on any other

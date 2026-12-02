@@ -81,7 +81,6 @@ vi.mock('../db/index.js', () => ({
   getDb: () => emptyScope(),
   getGatewaysDb: () => emptyScope(),
   getGraphicsDb: () => emptyScope(),
-  getTamsConnectionsDb: () => emptyScope(),
   getIntercomConnectionDb: () => emptyScope(),
   connectDb: vi.fn().mockResolvedValue(undefined),
   isDbReady: vi.fn().mockResolvedValue(true),

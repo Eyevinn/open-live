@@ -276,6 +276,7 @@ describe('GET /api/v1/productions/:id/config/export', () => {
     });
     expect(file.production.outputAssignments.find((o: { outputRef: string }) => o.outputRef === 'output-srt')).toEqual({ outputRef: 'output-srt' });
     expect(file.production).not.toHaveProperty('tamsCapture');
+    expect(file.production).not.toHaveProperty('tamsCaptureRun');
     for (const a of file.production.sources) expect(a).not.toHaveProperty('capture');
   });
 });

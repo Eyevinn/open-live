@@ -28,7 +28,7 @@ secrets and fails closed in production. Such deployments must also set `STORAGE_
 fallback; the generic `KeySource` abstraction reads only its one `envVar`).
 
 Since OL-82 (#659) the same key source also encrypts the static token of a `kind: 'tams'` storage
-connection (and of the OL-81 `tams-connection` docs until ticket 4 removes them):
+connection:
 `encryptTamsToken`/`decryptTamsToken` call `encryptStorageSecret`/`decryptStorageSecret`. So the
 gotcha covers TAMS tokens too — an `SRT_PASSPHRASE_KEY`-only deployment must set
 `STORAGE_CONNECTION_KEY` to store one. `TAMS_CONNECTION_KEY` is no longer read (a startup warning
@@ -792,35 +792,49 @@ active/activating production uses is refused (409) in the build step, like the P
 the route test's in-memory CouchDB enforces `_rev`, can fail the Nth `insert`, and can fail a `find`
 (`beforeFind`); keep it that way.
 
-## TAMS connection tokens: storage-connection key, and a stored token never follows a new origin
+## TAMS gateway tokens: storage-connection key, and a stored token never follows a new origin
 
-`src/lib/tams-connection.ts` encrypts a `static` token with the storage-connection key source
+A TAMS gateway is a `kind: 'tams'` storage connection since OL-82 (the OL-81 `/api/v1/tams-connections`
+documents are gone, #662). `src/lib/tams-connection.ts` encrypts a `static` token with the storage-connection key source
 (`STORAGE_CONNECTION_KEY`, else the shared stored credential key; see the storage-connection entry
 above for the `SRT_PASSPHRASE_KEY`-only gotcha). OL-81 (#645) used its own `TAMS_CONNECTION_KEY`;
 OL-82 (#659) removed it. OL-81 tokens are dropped, not re-encrypted: one stored under a
 `TAMS_CONNECTION_KEY` that differs from the storage key no longer decrypts, and both the `/test`
 probe and activation (`resolveTamsConnection`) fail closed with "set it again" — never an empty or
-garbled bearer. The same rules apply to `kind: 'tams'` storage connections
-(`src/routes/storage-connections.ts`), whose view and stored document are built field by field.
-`PATCH` keeps the stored ciphertext only while the gateway **origin** is unchanged (same rule as
+garbled bearer. These rules apply to `kind: 'tams'` storage connections (`src/routes/storage-connections.ts`),
+whose view and stored document are built field by field. `PATCH` keeps the stored ciphertext only while the gateway **origin** is unchanged (same rule as
 the intercom connection's `keepSecret`): moving `gatewayUrl` to another host without a new
 `token` drops it (`tokenSet: false`), so `/test` can never send an old token to a new host. The
-`DELETE` reference check queries `ProductionDoc.tamsCapture.connectionId` (written from ticket 2
-on) with an explicit `limit`; keep that field name if ticket 2 stores the settings elsewhere.
+`DELETE` reference check counts the `tams` outputs whose `connectionId` is the connection
+(`countReferences`, explicit `limit`).
 
-## TAMS capture settings: typed field, derived state, and `parseIntRangeEnv` is fatal
+## TAMS capture state: derived on read, and `parseIntRangeEnv` is fatal
 
-`ProductionDoc.tamsCapture` (OL-81 ticket 2, #646) is a typed field written only by
-`PUT/DELETE /api/v1/productions/:id/tams-capture` (`src/routes/tams-capture.ts`), never the
-free-form `values` map; the stored object is rebuilt field by field (`mergeTamsCaptureSettings`),
-so `enabled: true` always has a `connectionId`. `tamsCaptureState` on the production view is
-derived on read (`tamsCaptureStatus` in `src/lib/tams-capture.ts`) — do not store it.
-`toProductionView` strips `tamsCredentialKeys` and every `tamsCaptureRun.flows[].blockId`; a new
-internal TAMS field must be stripped there too. The per-source `capture` flag follows `record`'s
-replace semantics: `POST /productions/:id/sources` without `capture` clears it. Config files no
-longer carry `tamsCapture`/`capture` (OL-82 ticket 5; see "Config files carry TAMS"). `parseIntRangeEnv`
-(`src/config.ts`) now throws `FatalStartupError` for an out-of-range value (spec §9.1), so every
-setting parsed with it fails startup without a retry loop.
+`tamsCaptureState` on the production view is derived on read (`tamsCaptureStatus` in
+`src/lib/tams-capture.ts`) from the `tams` assignment's `feeds` and `tamsCaptureRun` — do not store
+it. `toProductionView` strips `tamsCredentialKeys` and every `tamsCaptureRun.flows[].blockId`; a new
+internal TAMS field must be stripped there too. `parseIntRangeEnv` (`src/config.ts`) throws
+`FatalStartupError` for an out-of-range value (spec §9.1), so every setting parsed with it fails
+startup without a retry loop. Config files no longer carry `tamsCapture`/`capture` (OL-82 ticket 5;
+see "Config files carry TAMS").
+
+## OL-81 TAMS shapes are gone: refused at the API, dropped at startup, guarded by a grep test
+
+OL-82 ticket 4 (#662, `docs/specs/tams-storage-output.md` §3.5, §4.2) removed the OL-81 model:
+`TamsConnectionDoc` / `type: 'tams-connection'`, `getTamsConnectionsDb()`, `ProductionDoc.tamsCapture`,
+`ProductionSourceAssignment.capture`, and the routes `/api/v1/tams-connections*`,
+`/productions/:id/tams-capture` and `/productions/:id/sources/:mixerInput/capture` (now `404`).
+`POST /productions/:id/sources` checks the **raw** body for `capture` and answers `400` (zod would
+strip it silently and a stale Studio would believe capture is on). Nothing is migrated:
+`cleanupOl81TamsDocs` (`src/services/cleanup-ol81-tams.ts`, in `connectDbAndInit()`'s once-steps
+after reconcile, before the TAMS resume) deletes `tams-connection` docs and strips `tamsCapture` /
+`capture` through `mutateProductionDoc` (no write when clean) on every start, one `[cleanup:ol81]`
+log line per document, `limit: 1000`, never throwing. It keeps `tamsCaptureRun` and
+`tamsCredentialKeys`. It is the only module allowed to name those shapes — reading them anywhere
+else fails `__tests__/ol81-removed-grep.test.ts` (comments are ignored; add a module to its
+`ALLOWED` set only for a guard that *refuses* old data, e.g. the config-file old-layout check).
+Delete the module, its call and the `ALLOWED` entry once the first release containing OL-82 has
+run once on openlivedev.
 
 ## TAMS PAT push: secrets are scrubbed by value, and every dying flow takes its PAT key with it
 
@@ -849,8 +863,8 @@ What Strom sends when the gateway's storage refuses writes (Strom `tams/uploader
 one `TamsError` when the uploader starts failing, then segments park quietly with no further event,
 so the newest event stays the error (`error`), and without it the flow reads `stalled` after
 `max(3 × segmentMs, 5000)` ms — either way `degraded`, never `capturing`. Tracking starts after
-`tamsCaptureRun` is persisted (with the buffered events replayed; activation holds the socket when
-`tamsCapture.enabled`) and is resumed by `connectDbAndInit()`. Every stop path must
+`tamsCaptureRun` is persisted (with the buffered events replayed; activation holds the socket when a
+`tams` output is assigned) and is resumed by `connectDbAndInit()`. Every stop path must
 `stopTamsCaptureTracking()`; `deactivatedDoc()` (both stop paths) and reconcile's flow-lost reset
 clear `tamsCaptureRun` and retire active keys (`retireActiveTamsKeys`, not deleted, so parked
 segments drain); production delete deletes every key on Strom first (`deleteAllTamsKeys`). The
@@ -874,7 +888,7 @@ output and the assignment's `feeds`.
 
 Since OL-82 ticket 3 (#661) activation reads replay capture from the production's `tams` output
 (settings, `connectionId` → a `kind: 'tams'` storage connection) and that assignment's `feeds`
-(`{ program, sources }`), never from `tamsCapture`/`capture` (still stored until ticket 4, inert).
+(`{ program, sources }`); the OL-81 `tamsCapture`/`capture` fields were removed in ticket 4 (#662).
 `feeds` exists only on `MULTI_FEED_OUTPUT_TYPES` (`tams`), so code that has no `OutputDoc` at hand
 (the production view's `tamsCaptureState`) may treat "the assignment with `feeds`" as the `tams`
 one; anything that can read the output (activation, `tams-status`, the assign route) checks
@@ -903,6 +917,7 @@ filtered to sources on the production's pads both on export and on apply (the pr
 file naming one that is not assigned is a 400, not a dropped entry; and a file with the OL-81
 layout (top-level `tams`, `"tams"` in `sections`, `production.tamsCapture`, `capture` on a source
 assignment) is refused before planning by `hasOl81Layout()` on the raw body — that check is the
-one place outside the OL-81 clean-up that names those keys. AC7's round trip
+one place outside the OL-81 clean-up that names those keys, so `lib/config-import-plan.ts` is on
+`ol81-removed-grep.test.ts`'s `ALLOWED` list. AC7's round trip
 (`__tests__/config-tams.test.ts`) builds the restored instance from the apply's writes and compares
 the two exports with refs renamed through `refMap` and the secret markers cleared.

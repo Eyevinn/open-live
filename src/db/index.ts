@@ -2,7 +2,7 @@ import Nano from 'nano';
 import type { FastifyBaseLogger } from 'fastify';
 import { config, couchdbNameProblem } from '../config.js';
 import { FatalStartupError } from '../lib/fatal-startup-error.js';
-import type { ProductionDoc, SourceDoc, ProductionConfigDoc, GraphicDoc, OutputDoc, GatewayDoc, RecordingDoc, GuestInviteDoc, GuestSessionDoc, GuestSigningKeyDoc, CredentialEncryptionKeyDoc, RtmpCredentialKeyDoc, MigrationStateDoc, GpuUsageLedgerDoc, GpuMeteringStateDoc, StorageConnectionDoc, IntercomConnectionDoc, TamsConnectionDoc } from './types.js';
+import type { ProductionDoc, SourceDoc, ProductionConfigDoc, GraphicDoc, OutputDoc, GatewayDoc, RecordingDoc, GuestInviteDoc, GuestSessionDoc, GuestSigningKeyDoc, CredentialEncryptionKeyDoc, RtmpCredentialKeyDoc, MigrationStateDoc, GpuUsageLedgerDoc, GpuMeteringStateDoc, StorageConnectionDoc, IntercomConnectionDoc } from './types.js';
 
 
 let db: Nano.DocumentScope<ProductionDoc>;
@@ -188,10 +188,6 @@ export function getStorageConnectionsDb(): GuardedScope<StorageConnectionDoc> {
 
 export function getIntercomConnectionDb(): GuardedScope<IntercomConnectionDoc> {
   return withTypeGuard(db as unknown as Nano.DocumentScope<IntercomConnectionDoc>, 'intercom-connection');
-}
-
-export function getTamsConnectionsDb(): GuardedScope<TamsConnectionDoc> {
-  return withTypeGuard(db as unknown as Nano.DocumentScope<TamsConnectionDoc>, 'tams-connection');
 }
 
 /** The database every instance used before `COUCHDB_NAME` was honoured (OL-49). */
