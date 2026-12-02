@@ -818,7 +818,7 @@ export interface S3StorageConnectionDoc extends StorageConnectionBase {
 }
 
 /**
- * A TAMS gateway (OL-82 ticket 1; the fields of the OL-81 `TamsConnectionDoc`).
+ * A TAMS gateway (OL-82 ticket 1; the fields of the removed OL-81 TAMS connection document).
  * `kind` is immutable after create. `tokenEnc` is a credential: `encv1:`
  * ciphertext under the storage-connection key source
  * (`src/lib/storage-connection-crypto.ts`), NEVER plaintext, NEVER returned (the
@@ -881,37 +881,6 @@ export interface IntercomConnectionDoc {
   whipKeyEnc?: string;
   createdAt: string;        // ISO 8601
   updatedAt: string;        // ISO 8601
-}
-
-// --------------- TAMS connections (OL-81) ---------------
-
-/**
- * A TAMS gateway connection (OL-81, `docs/specs/tams-capture.md` §5.1,
- * ADR-015 D7, ADR-009 pattern). Productions reference one by id to write their
- * program and chosen inputs to TAMS.
- *
- * `authMode: osc` uses the instance's own OSC PAT (`config.oscPat`) exchanged
- * for a SAT of `oscServiceId`; `static` sends the optional `tokenEnc` token.
- *
- * `tokenEnc` is a credential: `encv1:` AES-256-GCM ciphertext
- * (`src/lib/tams-connection.ts`, `STORAGE_CONNECTION_KEY` since OL-82, else the
- * shared stored credential key), NEVER plaintext, NEVER returned by any route
- * (the view exposes only `tokenSet: boolean`, built field by field) and
- * redacted in logs (`tokenEnc`, `src/lib/log-redact.ts` + Fastify redact paths).
- */
-export interface TamsConnectionDoc {
-  _id: string;               // "tamsconn-<uuid>"
-  _rev?: string;
-  type: 'tams-connection';
-  name: string;
-  gatewayUrl: string;        // normalised, no trailing slash
-  authMode: 'osc' | 'static';
-  /** True when `authMode` was given explicitly rather than inferred from the host. */
-  modeOverridden: boolean;
-  oscServiceId?: string;     // osc only; default 'eyevinn-tams-gateway'
-  tokenEnc?: string;         // static only; "encv1:…", NEVER plaintext, NEVER returned
-  createdAt: string;         // ISO 8601
-  updatedAt: string;         // ISO 8601
 }
 
 // --------------- Shared-GPU usage ledger (issue #500) ---------------
@@ -1031,13 +1000,6 @@ export interface ProductionSourceAssignment {
    * a change applies from the next activation.
    */
   record?: InputRecordMode;
-  /**
-   * Write this input to TAMS for Open Replay (OL-81, `docs/specs/tams-capture.md`
-   * §3.3, §5.1). Stored only when true, like `record`; absent = not captured.
-   * No longer read since OL-82 ticket 3: activation captures the sources in
-   * the `tams` output assignment's `feeds` (removed in ticket 4).
-   */
-  capture?: true;
 }
 
 /**
@@ -1155,28 +1117,6 @@ export type TamsCaptureUnavailableReason =
 
 /** TAMS container of a capture (`builtin.tams_output` `container`). */
 export type TamsContainer = 'mpegts' | 'mp4';
-
-/**
- * `ProductionDoc.tamsCapture` — the production's stored replay-capture settings
- * (OL-81, `docs/specs/tams-capture.md` §3.2, §5.1). An absent optional field
- * means the instance default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`,
- * `TAMS_VIDEO_BITRATE_KBPS`; `program` true, `container` `mpegts`). Absent
- * `tamsCapture` = capture off (additive, no migration, spec §5.3). Holds no
- * secret: the connection is referenced by id.
- */
-export interface TamsCaptureSettings {
-  enabled: boolean;
-  /** `TamsConnectionDoc._id`. Required while `enabled` (enforced by the PUT route). */
-  connectionId?: string;
-  program?: boolean;
-  /** 200 to 10 000. */
-  segmentMs?: number;
-  /** 0 (keep all) or 30 to 2 592 000. */
-  retentionS?: number;
-  container?: TamsContainer;
-  /** 500 to 50 000. */
-  videoBitrateKbps?: number;
-}
 
 /**
  * `ProductionDoc.tamsCaptureRun` — what this activation built (spec §5.1). Set
@@ -1416,14 +1356,6 @@ export interface ProductionDoc {
    * Pruned to `GPU_USAGE_RETENTION_HOURS` on settle. See {@link activatedAt}.
    */
   gpuHours?: Record<string, number>;
-  /**
-   * Replay capture (TAMS) settings (OL-81, `docs/specs/tams-capture.md` §3.2,
-   * §5.1). Typed and validated, so not in the free-form `values` map. Absent =
-   * capture off. `TamsConnectionDoc` delete checks `tamsCapture.connectionId`.
-   * No longer read at activation since OL-82 ticket 3 (the `tams` output and
-   * its assignment's `feeds` are); removed in ticket 4.
-   */
-  tamsCapture?: TamsCaptureSettings;
   /** What this activation built for replay capture (spec §5.1). INTERNAL parts stripped from responses. */
   tamsCaptureRun?: TamsCaptureRun;
   /** Strom PAT keys this production owns (spec §5.1, §6). INTERNAL: never returned. */

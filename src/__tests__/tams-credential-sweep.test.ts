@@ -31,7 +31,7 @@ const db = {
   find: vi.fn(),
   findTrusted,
 };
-vi.mock('../db/index.js', () => ({ getDb: () => db, getTamsConnectionsDb: () => ({ get: vi.fn() }) }));
+vi.mock('../db/index.js', () => ({ getDb: () => db }));
 
 const { runTamsCredentialSweep, startTamsCredentialSweep, isTamsCredentialSweepRunning, __resetTamsCredentialSweepForTests } =
   await import('../services/tams-credential-sweep.js');

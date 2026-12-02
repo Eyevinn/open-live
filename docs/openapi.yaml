@@ -60,81 +60,6 @@ components:
           type: [string, 'null']
           format: date-time
 
-    TamsConnection:
-      type: object
-      description: |
-        A TAMS gateway connection (OL-81, `docs/specs/tams-capture.md` §3.1). Built field by field;
-        never carries the token (only `tokenSet`).
-      required: [id, name, gatewayUrl, authMode, modeOverridden, tokenSet, createdAt, updatedAt]
-      properties:
-        id:
-          type: string
-          example: tamsconn-6f1c0d2e-1111-2222-3333-444455556666
-        name:
-          type: string
-        gatewayUrl:
-          type: string
-          description: Normalised gateway base URL, no trailing slash.
-        authMode:
-          type: string
-          enum: [osc, static]
-        modeOverridden:
-          type: boolean
-          description: True when `authMode` was set explicitly rather than inferred from the host.
-        oscServiceId:
-          type: string
-          description: '`osc` only.'
-        tokenSet:
-          type: boolean
-          description: '`static` only: whether a token is stored.'
-        appliesFrom:
-          type: string
-          enum: [next-activation]
-          description: PATCH only, when a production using this connection is active.
-        createdAt:
-          type: string
-          format: date-time
-        updatedAt:
-          type: string
-          format: date-time
-
-    TamsConnectionInput:
-      type: object
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 100
-          description: Unique per instance (case-insensitive).
-        gatewayUrl:
-          type: string
-          description: |
-            Absolute `https://` URL (`http://` only for a host in `TRUSTED_TAMS_HOSTS`), no user info,
-            query or fragment. A private/loopback/link-local host is refused unless it matches
-            `TRUSTED_TAMS_HOSTS`.
-        authMode:
-          type: string
-          enum: [osc, static]
-          description: |
-            Inferred when omitted: `osc` for an OSC host (`*.osaas.io`), else `static`. `osc` needs an
-            https host of the form `<tenant>-<name>.<oscServiceId>.auto.prod.osaas.io`; `static` is
-            refused for an OSC host.
-        oscServiceId:
-          type: string
-          pattern: '^[a-z0-9-]{1,64}$'
-          default: eyevinn-tams-gateway
-          description: '`osc` only.'
-        token:
-          type: [string, 'null']
-          minLength: 1
-          maxLength: 4096
-          writeOnly: true
-          description: |
-            `static` only, optional (absent = no `Authorization`). Visible ASCII only; a value starting
-            with `encv1:` is refused. Stored encrypted (`encv1:`, storage-connection key since OL-82), never
-            returned. Refused with `osc`. PATCH: `null` clears it; omitted keeps it, unless
-            `gatewayUrl` moves to another origin (then it is dropped) or the mode changes to `osc`.
-
     StorageConnectionS3:
       type: object
       description: |
@@ -1174,7 +1099,7 @@ components:
 
     ConfigSection:
       type: string
-      enum: [sources, gateways, storage, intercom, tams, graphics, outputs, recordings]
+      enum: [sources, gateways, storage, intercom, graphics, outputs, recordings]
 
     ConfigClipItem:
       type: object
@@ -1312,64 +1237,6 @@ components:
           type: boolean
           description: Whether a manager WHIP/WHEP key is stored.
 
-    ConfigTamsItem:
-      type: object
-      description: >-
-        A TAMS gateway connection (OL-81). The static token is never written
-        (see `secretSet`); an imported connection is created without it and
-        listed in `needsSecret` (`token`). Matched on import by gateway URL;
-        another connection with the same name (case-insensitive) is a conflict.
-      required: [ref, name, gatewayUrl, authMode, modeOverridden, secretSet]
-      properties:
-        ref:
-          type: string
-        name:
-          type: string
-        gatewayUrl:
-          type: string
-        authMode:
-          type: string
-          enum: [osc, static]
-        modeOverridden:
-          type: boolean
-        oscServiceId:
-          type: string
-          description: '`osc` only.'
-        secretSet:
-          type: boolean
-          description: Whether a static token is stored.
-
-    ConfigTamsCaptureItem:
-      type: object
-      description: >-
-        A production's replay-capture settings (OL-81). The TAMS connection is
-        referenced by name and resolved, case-insensitively, to a connection of
-        the importing instance; when none has that name the plan warns and the
-        settings are imported with `enabled: false` and no connection. Absent
-        fields mean the instance default.
-      required: [enabled]
-      properties:
-        enabled:
-          type: boolean
-        connectionName:
-          type: string
-        program:
-          type: boolean
-        segmentMs:
-          type: integer
-          minimum: 200
-          maximum: 10000
-        retentionS:
-          type: integer
-          description: 0 (keep everything) or 30 to 2592000.
-        container:
-          type: string
-          enum: [mpegts, mp4]
-        videoBitrateKbps:
-          type: integer
-          minimum: 500
-          maximum: 50000
-
     ConfigGraphicItem:
       type: object
       required: [ref, name, url]
@@ -1463,11 +1330,6 @@ components:
                   record:
                     type: string
                     enum: ['off', transcode]
-                  capture:
-                    type: boolean
-                    description: Replay capture to TAMS (OL-81). Written only when true.
-        tamsCapture:
-          $ref: '#/components/schemas/ConfigTamsCaptureItem'
         graphicAssignments:
           type: array
           items:
@@ -1595,10 +1457,6 @@ components:
               maxItems: 1
               items:
                 $ref: '#/components/schemas/ConfigIntercomItem'
-            tams:
-              type: array
-              items:
-                $ref: '#/components/schemas/ConfigTamsItem'
             graphics:
               type: array
               items:
@@ -1980,14 +1838,6 @@ components:
             Strom with Live Recorder (`builtin.liverecorder`); otherwise the
             activation raises `input-recording-no-output` or
             `input-recording-unavailable`.
-        capture:
-          type: boolean
-          enum: [true]
-          description: >-
-            Present (true) when this input is written to TAMS for Open Replay
-            (OL-81, `docs/specs/tams-capture.md` §3.3). Stored only when true;
-            honoured only while the production's `tamsCapture.enabled` is true.
-            Read at activation. Set alone with `PUT .../sources/{mixerInput}/capture`.
 
     InputRecordingState:
       type: object
@@ -2525,8 +2375,6 @@ components:
             Cleared when a new activation starts or activation fails.
           items:
             $ref: '#/components/schemas/ActivationWarning'
-        tamsCapture:
-          $ref: '#/components/schemas/TamsCaptureSettings'
         tamsCaptureState:
           $ref: '#/components/schemas/TamsCaptureState'
         tamsCaptureRun:
@@ -2581,134 +2429,6 @@ components:
         not asked for), `unavailable` (active, capture asked for, not built),
         `capturing` (every flow writing), `degraded` (at least one flow not
         writing; a flow is `starting` until its first segment).
-
-    TamsCaptureSettings:
-      type: object
-      description: >-
-        A production's stored replay-capture settings (OL-81,
-        `docs/specs/tams-capture.md` §3.2). Absent fields mean the instance
-        default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`,
-        `TAMS_VIDEO_BITRATE_KBPS`; `program` true, `container` mpegts).
-      required: [enabled]
-      properties:
-        enabled:
-          type: boolean
-        connectionId:
-          type: string
-        program:
-          type: boolean
-        segmentMs:
-          type: integer
-          minimum: 200
-          maximum: 10000
-        retentionS:
-          type: integer
-          description: 0 (keep everything) or 30 to 2592000.
-        container:
-          type: string
-          enum: [mpegts, mp4]
-        videoBitrateKbps:
-          type: integer
-          minimum: 500
-          maximum: 50000
-
-    TamsCaptureSettingsInput:
-      type: object
-      description: >-
-        All fields but `enabled` are optional: omitted keeps the stored value,
-        `null` returns it to the instance default. `connectionId` is required
-        (given or stored) while `enabled` is true.
-      required: [enabled]
-      properties:
-        enabled:
-          type: boolean
-        connectionId:
-          type: string
-          nullable: true
-        program:
-          type: boolean
-          nullable: true
-        segmentMs:
-          type: integer
-          minimum: 200
-          maximum: 10000
-          nullable: true
-        retentionS:
-          type: integer
-          nullable: true
-          description: 0 (keep everything) or 30 to 2592000.
-        container:
-          type: string
-          enum: [mpegts, mp4]
-          nullable: true
-        videoBitrateKbps:
-          type: integer
-          minimum: 500
-          maximum: 50000
-          nullable: true
-
-    TamsCaptureView:
-      type: object
-      required: [settings, defaults, expectedDelayMs, capability, status]
-      properties:
-        settings:
-          type: object
-          description: The stored settings with every absent field filled from the instance defaults.
-          required: [enabled, connectionId, program, segmentMs, retentionS, container, videoBitrateKbps]
-          properties:
-            enabled:
-              type: boolean
-            connectionId:
-              type: string
-              nullable: true
-            program:
-              type: boolean
-            segmentMs:
-              type: integer
-            retentionS:
-              type: integer
-            container:
-              type: string
-              enum: [mpegts, mp4]
-            videoBitrateKbps:
-              type: integer
-        defaults:
-          type: object
-          description: The instance defaults (TAMS_* env vars).
-          properties:
-            segmentMs:
-              type: integer
-            retentionS:
-              type: integer
-            videoBitrateKbps:
-              type: integer
-            maxInputs:
-              type: integer
-        expectedDelayMs:
-          type: object
-          description: >-
-            Expected replay delay behind live (ADR-015 budget): `low = S + 100 + M`,
-            `high = 2·S + 300 + M`, `M = clamp(S + 400, 800, 3000)`.
-          properties:
-            low:
-              type: integer
-            high:
-              type: integer
-        capability:
-          type: object
-          description: >-
-            Whether the shared Strom's `builtin.tams_output` has
-            `segment_duration_ms` and `tams_key` (cached block list), for a hint
-            before activation.
-          required: [state]
-          properties:
-            state:
-              type: string
-              enum: [ok, missing, unknown]
-            reason:
-              type: string
-        status:
-          $ref: '#/components/schemas/TamsCaptureStatus'
 
     TamsCaptureStatus:
       type: object
@@ -2785,43 +2505,6 @@ components:
           nullable: true
           maxLength: 500
           description: The newest `TamsError` text while `state` is `error`, else null.
-
-    SourceCaptureInput:
-      type: object
-      required: [capture]
-      properties:
-        capture:
-          type: boolean
-
-    SourceCaptureResult:
-      type: object
-      required: [mixerInput, sourceId, capture, appliesFrom, currentlyCapturing, captureEnabled, capturedVia, _rev]
-      properties:
-        mixerInput:
-          type: string
-        sourceId:
-          type: string
-        capture:
-          type: boolean
-        appliesFrom:
-          type: string
-          enum: [next-activation]
-        currentlyCapturing:
-          type: boolean
-          description: Whether the running activation captures this input.
-        captureEnabled:
-          type: boolean
-          description: The production's `tamsCapture.enabled`.
-        capturedVia:
-          type: string
-          nullable: true
-          description: >-
-            The mixer input that captures this source after de-duplication (the
-            lowest flagged stored pad of the same source); differs from
-            `mixerInput` when a lower pad of the same source is also flagged.
-            null when no input of the source is flagged.
-        _rev:
-          type: string
 
     ProductionInput:
       type: object
@@ -4528,9 +4211,12 @@ paths:
         source (before its time offsets) at activation; it is accepted on SRT,
         EFP and clip sources only and rejected with 400 on any other source.
         Replaces any assignment on the same `mixerInput`: a request without
-        `returnFeed`, `record`, `capture` or `commentatorPreview` turns those off
-        for the input. To toggle recording alone, use `PUT .../sources/{mixerInput}/record`;
-        replay capture alone, `PUT .../sources/{mixerInput}/capture`.
+        `returnFeed`, `record` or `commentatorPreview` turns those off for the
+        input. To toggle recording alone, use `PUT .../sources/{mixerInput}/record`.
+        Replay capture is chosen in the `tams` output assignment's `feeds`
+        (OL-82); a body that still has the removed OL-81 `capture` field is
+        refused with 400 `capture was removed; choose sources in the tams output
+        assignment's feeds`.
       operationId: assignSource
       tags: [Productions]
       requestBody:
@@ -4582,7 +4268,9 @@ paths:
         '400':
           description: >-
             Invalid body, `commentatorPreview` on a source kind that does not
-            support it (`Error`), or a refused `record`
+            support it (`Error`), a body with the removed `capture` field
+            (`Error`, "capture was removed; choose sources in the tams output
+            assignment's feeds"), or a refused `record`
             (`record-mode-unsupported`, `record-source-unsupported`).
           content:
             application/json:
@@ -4684,61 +4372,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
-  /api/v1/productions/{id}/sources/{mixerInput}/capture:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-      - name: mixerInput
-        in: path
-        required: true
-        schema:
-          type: string
-          pattern: '^video_in_\d{1,2}$'
-    put:
-      summary: Write one input to TAMS for replay, or stop
-      description: >-
-        Sets or clears `capture` on one assignment without touching the rest of
-        it (OL-81, `docs/specs/tams-capture.md` §3.3). Read at activation, and
-        honoured only while the production's `tamsCapture.enabled` is true. A
-        source on two inputs is captured once, through its lowest flagged
-        stored pad (`capturedVia`).
-      operationId: setSourceCapture
-      tags: [Productions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SourceCaptureInput'
-      responses:
-        '200':
-          description: Stored
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SourceCaptureResult'
-        '400':
-          description: Invalid body or mixerInput
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Production not found, or no assignment on `mixerInput` (`Source assignment not found`).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
   /api/v1/productions/{id}/tams-status:
     parameters:
       - name: id
@@ -4829,116 +4462,6 @@ paths:
           description: Production not found
         '503':
           description: Database unavailable
-
-  /api/v1/productions/{id}/tams-capture:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      summary: Replay capture (TAMS) settings and status
-      description: >-
-        The production's replay-capture settings with the instance defaults
-        filled in, the defaults themselves, the expected replay delay, whether
-        the shared Strom can capture, and the capture status (OL-81,
-        `docs/specs/tams-capture.md` §3.2).
-      operationId: getTamsCapture
-      tags: [Productions]
-      responses:
-        '200':
-          description: Settings and status
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TamsCaptureView'
-        '404':
-          description: Production not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    put:
-      summary: Store replay capture (TAMS) settings
-      description: >-
-        Omitted fields keep the stored value; `null` returns a field to the
-        instance default. Read at activation: `appliesFrom` is `now` when the
-        production is not live, else `next-activation`.
-      operationId: putTamsCapture
-      tags: [Productions]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TamsCaptureSettingsInput'
-      responses:
-        '200':
-          description: Stored
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/TamsCaptureView'
-                  - type: object
-                    required: [appliesFrom]
-                    properties:
-                      appliesFrom:
-                        type: string
-                        enum: [now, next-activation]
-        '400':
-          description: >-
-            Validation error, `TAMS connection not found` for an unknown
-            `connectionId`, or `enabled: true` without a connection.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: Production not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: The production kept changing concurrently (CouchDB conflict after the retry budget).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    delete:
-      summary: Remove replay capture (TAMS) settings
-      description: Removes the stored settings, which turns capture off from the next activation.
-      operationId: deleteTamsCapture
-      tags: [Productions]
-      responses:
-        '204':
-          description: Removed (or nothing was stored)
-        '404':
-          description: Production not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
 
   # Production — Clip cue/play control (epic #206, issue #277)
 
@@ -7490,224 +7013,6 @@ paths:
                     enum: [unsaved, stored, env, none]
         '400':
           description: Invalid unsaved values (including SSRF refusal)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/v1/tams-connections:
-    get:
-      summary: List TAMS connections
-      description: All TAMS gateway connections, sorted by name. See `docs/specs/tams-capture.md` §3.1.
-      operationId: listTamsConnections
-      tags: [TAMS connections]
-      responses:
-        '200':
-          description: Connections
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [connections]
-                properties:
-                  connections:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/TamsConnection'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    post:
-      summary: Create a TAMS connection
-      description: |
-        Creates a TAMS gateway connection productions can capture to. On OSC only `name` and
-        `gatewayUrl` are needed (`authMode: osc` is inferred; the instance's own OSC access token is
-        exchanged for a gateway SAT). A self-hosted gateway uses `static` with an optional token.
-      operationId: createTamsConnection
-      tags: [TAMS connections]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              allOf:
-                - $ref: '#/components/schemas/TamsConnectionInput'
-                - required: [name, gatewayUrl]
-      responses:
-        '201':
-          description: Created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TamsConnection'
-        '400':
-          description: Validation error, SSRF refusal, or an auth mode / host mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: A TAMS connection with that name exists
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/v1/tams-connections/{id}:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      summary: Get a TAMS connection
-      operationId: getTamsConnection
-      tags: [TAMS connections]
-      responses:
-        '200':
-          description: The connection
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TamsConnection'
-        '404':
-          description: TAMS connection not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    patch:
-      summary: Update a TAMS connection
-      description: |
-        Any subset of the create fields, with the same validation. `token: null` clears the token;
-        changing `authMode` to `osc` clears it. Applies from the next activation (a running capture
-        keeps the connection it was built with); the response carries
-        `appliesFrom: next-activation` when a production using the connection is active.
-      operationId: updateTamsConnection
-      tags: [TAMS connections]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TamsConnectionInput'
-      responses:
-        '200':
-          description: Updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TamsConnection'
-        '400':
-          description: Validation error, SSRF refusal, or an auth mode / host mismatch
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '404':
-          description: TAMS connection not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Name clash, or a concurrent update (retry)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-    delete:
-      summary: Delete a TAMS connection
-      description: Refused with 409 while any production's capture settings reference the connection.
-      operationId: deleteTamsConnection
-      tags: [TAMS connections]
-      responses:
-        '204':
-          description: Deleted
-        '404':
-          description: TAMS connection not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '409':
-          description: Referenced by productions
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [error, statusCode, productionIds]
-                properties:
-                  error:
-                    type: string
-                    example: TAMS connection is used by 2 production(s) and cannot be deleted
-                  statusCode:
-                    type: integer
-                  productionIds:
-                    type: array
-                    items:
-                      type: string
-        '503':
-          description: Database unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  /api/v1/tams-connections/{id}/test:
-    parameters:
-      - name: id
-        in: path
-        required: true
-        schema:
-          type: string
-    post:
-      summary: Test a TAMS connection
-      description: |
-        Checks that open-live can authenticate and reach the gateway. `osc`: mints a SAT for
-        `oscServiceId` from the instance OSC access token (10 s timeout); `static`: decrypts the token.
-        Then `GET <gatewayUrl>/service` with the bearer (5 s timeout, redirects not followed). The
-        host is re-checked against `TRUSTED_TAMS_HOSTS`. The result is reported at HTTP 200; the
-        token and SAT are never in the body or logs. No request body.
-      operationId: testTamsConnection
-      tags: [TAMS connections]
-      responses:
-        '200':
-          description: Structured test result
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TamsConnectionTestResult'
-        '404':
-          description: TAMS connection not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-        '503':
-          description: Database unavailable
           content:
             application/json:
               schema:

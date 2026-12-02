@@ -98,7 +98,6 @@ function liveDoc(o: Partial<ProductionDoc> = {}): ProductionDoc {
     activatedAt: new Date(NOW - 60_000).toISOString(),
     sources: [],
     tally: { pgm: null, pvw: null },
-    tamsCapture: { enabled: true, connectionId: 'tamsconn-1' },
     tamsCaptureRun: {
       connectionId: 'tamsconn-1', segmentMs: 1000, credential: 'pushed',
       flows: [{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: `${PROD}/pgm`, label: 'Match – PGM', blockId: 'b-tams-pgm-x' }],

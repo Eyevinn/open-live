@@ -35,19 +35,16 @@ import type {
   ProductionDoc,
   SourceDoc,
   S3StorageConnectionDoc,
-  TamsCaptureSettings,
-  TamsConnectionDoc,
 } from '../db/types.js';
 import { VIRTUAL_SOURCES } from './audio-channels.js';
 import { DEFAULT_CONNECTION_ID } from './storage-connection.js';
-import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
 
 export const CONFIG_FILE_FORMAT = 'open-live-config';
 /** The highest file `schemaVersion` this server reads and the one it writes. */
 export const CONFIG_SCHEMA_VERSION = 1;
 
 /** I/O file sections, in the order they are written. */
-export const IO_SECTIONS = ['sources', 'gateways', 'storage', 'intercom', 'tams', 'graphics', 'outputs', 'recordings'] as const;
+export const IO_SECTIONS = ['sources', 'gateways', 'storage', 'intercom', 'graphics', 'outputs', 'recordings'] as const;
 export type IoSection = (typeof IO_SECTIONS)[number];
 
 /** Dependency arrays of a production file (same item shapes as the I/O file). */
@@ -137,22 +134,6 @@ export const IntercomItemSchema = z.object({
   whipKeySet: z.boolean(),
 });
 
-/**
- * A TAMS gateway connection (OL-81, spec tams-capture.md §3.4). The static
- * token is never written; `secretSet` says whether one is stored.
- */
-export const TamsItemSchema = z.object({
-  ref,
-  name: z.string().min(1).max(100),
-  gatewayUrl: z.string().min(1).max(2048),
-  authMode: z.enum(['osc', 'static']),
-  modeOverridden: z.boolean(),
-  /** `osc` only. */
-  oscServiceId: z.string().regex(/^[a-z0-9-]{1,64}$/).optional(),
-  /** Whether a static token is stored. */
-  secretSet: z.boolean(),
-});
-
 export const GraphicItemSchema = z.object({ ref, name, url: z.string().min(1) });
 
 export const OutputItemSchema = z.object({
@@ -191,28 +172,6 @@ export const ProductionSourceAssignmentItemSchema = z.object({
     .optional(),
   commentatorPreview: z.boolean().optional(),
   record: z.enum(['off', 'transcode']).optional(),
-  /** Replay capture to TAMS (OL-81). Written only when true. */
-  capture: z.boolean().optional(),
-});
-
-/**
- * A production's replay-capture settings (OL-81, spec tams-capture.md §3.4).
- * The TAMS connection is referenced by its name (`connectionName`), resolved
- * to a connection of the importing instance; absent fields mean the instance
- * default, as stored.
- */
-export const TamsCaptureItemSchema = z.object({
-  enabled: z.boolean(),
-  connectionName: z.string().min(1).max(100).optional(),
-  program: z.boolean().optional(),
-  segmentMs: z.number().int().min(200).max(10_000).optional(),
-  retentionS: z
-    .number()
-    .int()
-    .refine((v) => v === 0 || (v >= 30 && v <= 2_592_000), { message: 'retentionS must be 0 or 30 to 2592000' })
-    .optional(),
-  container: z.enum(['mpegts', 'mp4']).optional(),
-  videoBitrateKbps: z.number().int().min(500).max(50_000).optional(),
 });
 
 export const MacroActionItemSchema = z.object({
@@ -254,8 +213,6 @@ export const ProductionItemSchema = z.object({
   ),
   /** Per audio element (`ch1`, `main`, …): stage → parameters. */
   audioProcessing: z.record(z.record(z.record(z.unknown()))).optional(),
-  /** Replay capture settings (OL-81). Absent = capture off. */
-  tamsCapture: TamsCaptureItemSchema.optional(),
 });
 
 const envelope = {
@@ -270,7 +227,6 @@ const ioArrays = {
   gateways: z.array(GatewayItemSchema).optional(),
   storage: z.array(StorageItemSchema).optional(),
   intercom: z.array(IntercomItemSchema).max(1).optional(),
-  tams: z.array(TamsItemSchema).optional(),
   graphics: z.array(GraphicItemSchema).optional(),
   outputs: z.array(OutputItemSchema).optional(),
   recordings: z.array(OutputItemSchema).optional(),
@@ -306,8 +262,6 @@ export type SourceItem = z.infer<typeof SourceItemSchema>;
 export type GatewayItem = z.infer<typeof GatewayItemSchema>;
 export type StorageItem = z.infer<typeof StorageItemSchema>;
 export type IntercomItem = z.infer<typeof IntercomItemSchema>;
-export type TamsItem = z.infer<typeof TamsItemSchema>;
-export type TamsCaptureItem = z.infer<typeof TamsCaptureItemSchema>;
 export type GraphicItem = z.infer<typeof GraphicItemSchema>;
 export type OutputItem = z.infer<typeof OutputItemSchema>;
 export type ProductionItem = z.infer<typeof ProductionItemSchema>;
@@ -458,36 +412,6 @@ export function toIntercomItem(doc: IntercomConnectionDoc): IntercomItem {
   };
 }
 
-export function toTamsItem(doc: TamsConnectionDoc): TamsItem {
-  return {
-    ref: doc._id,
-    name: doc.name,
-    gatewayUrl: doc.gatewayUrl,
-    authMode: doc.authMode,
-    modeOverridden: doc.modeOverridden === true,
-    ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
-    secretSet: !!doc.tokenEnc,
-  };
-}
-
-/**
- * A production's stored replay-capture settings in file shape: projected field
- * by field, the connection id replaced by the connection's name (left out when
- * the connection no longer exists).
- */
-export function toTamsCaptureItem(settings: TamsCaptureSettings, tams: readonly TamsConnectionDoc[]): TamsCaptureItem {
-  const connection = settings.connectionId ? tams.find((t) => t._id === settings.connectionId) : undefined;
-  return {
-    enabled: settings.enabled === true,
-    ...(connection ? { connectionName: connection.name } : {}),
-    ...(settings.program !== undefined ? { program: settings.program } : {}),
-    ...(settings.segmentMs !== undefined ? { segmentMs: settings.segmentMs } : {}),
-    ...(settings.retentionS !== undefined ? { retentionS: settings.retentionS } : {}),
-    ...(settings.container !== undefined ? { container: settings.container } : {}),
-    ...(settings.videoBitrateKbps !== undefined ? { videoBitrateKbps: settings.videoBitrateKbps } : {}),
-  };
-}
-
 export function toGraphicItem(doc: GraphicDoc): GraphicItem {
   return { ref: doc._id, name: doc.name, url: doc.url };
 }
@@ -532,8 +456,6 @@ export interface ConfigData {
   /** `s3` storage connections only: `tams` connections join the file format in OL-82 ticket 5. */
   storage: S3StorageConnectionDoc[];
   intercom?: IntercomConnectionDoc;
-  /** TAMS connections (OL-81). Absent = none. */
-  tams?: TamsConnectionDoc[];
   graphics: GraphicDoc[];
   /** Every output except `tams` outputs (OL-82 ticket 5, see {@link FileOutputDoc}). */
   outputs: FileOutputDoc[];
@@ -634,7 +556,6 @@ export function buildIoConfigFile(data: ConfigData, sections: readonly IoSection
   if (want.has('gateways') || io.gateways.length > 0) file.gateways = io.gateways;
   if (want.has('storage') || io.storage.length > 0) file.storage = io.storage;
   if (want.has('intercom')) file.intercom = data.intercom ? [toIntercomItem(data.intercom)] : [];
-  if (want.has('tams')) file.tams = sortByName((data.tams ?? []).map(toTamsItem));
   if (want.has('graphics')) file.graphics = sortByName(data.graphics.map(toGraphicItem));
   if (want.has('outputs')) file.outputs = io.outputs;
   if (want.has('recordings')) file.recordings = io.recordings;
@@ -683,7 +604,6 @@ export function buildProductionConfigFile(
       ...(a.returnFeed ? { returnFeed: { ...a.returnFeed } } : {}),
       ...(a.commentatorPreview !== undefined ? { commentatorPreview: a.commentatorPreview } : {}),
       ...(a.record !== undefined ? { record: a.record } : {}),
-      ...(a.capture === true ? { capture: true } : {}),
     });
   }
 
@@ -734,7 +654,6 @@ export function buildProductionConfigFile(
       actions: (m.actions ?? []).map(macroAction),
     })),
     ...(prod.audioProcessing ? { audioProcessing: prod.audioProcessing as Record<string, Record<string, Record<string, unknown>>> } : {}),
-    ...(prod.tamsCapture ? { tamsCapture: toTamsCaptureItem(prod.tamsCapture, data.tams ?? []) } : {}),
   };
 
   const io = collectIo(

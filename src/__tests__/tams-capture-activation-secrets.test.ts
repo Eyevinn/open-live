@@ -61,7 +61,6 @@ vi.mock('../db/index.js', () => ({
   getOutputsDb: () => db,
   getGraphicsDb: () => db,
   getRecordingsDb: () => db,
-  getTamsConnectionsDb: () => db,
   getStorageConnectionsDb: () => db,
   connectDb: vi.fn().mockResolvedValue(undefined),
   isDbReady: vi.fn().mockResolvedValue(true),

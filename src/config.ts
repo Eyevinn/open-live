@@ -570,7 +570,7 @@ export const config = {
   // --- TAMS connections (OL-81, docs/specs/tams-capture.md §5.2/§9.1, ADR-015 D7) ---
   /**
    * SSRF allowlist for operator-supplied TAMS gateway URLs
-   * (`/api/v1/tams-connections`). Comma-separated private/loopback/link-local IP
+   * (`kind: 'tams'` storage connections). Comma-separated private/loopback/link-local IP
    * literals or CIDR ranges a gateway URL MAY point at, for a self-hosted gateway
    * on a private LAN (e.g. "192.168.1.0/24"). A trusted host may also use `http:`.
    * Empty by default: such URLs are refused. Matched by the shared

@@ -34,6 +34,7 @@ import { migrateAudioChannelOrder } from '../services/migrate-audio-channel-orde
 import { migrateRecordingKind } from '../services/migrate-recording-kind.js';
 import { reconcileProductionStatuses } from '../services/reconcile.js';
 import { resumeLiveRecordingUploads } from '../services/live-recording-upload.js';
+import { cleanupOl81TamsDocs } from '../services/cleanup-ol81-tams.js';
 import { resumeTamsCaptureTracking } from '../services/tams-capture-state.js';
 import { startTamsCredentialSweep } from '../services/tams-credential-sweep.js';
 
@@ -115,6 +116,11 @@ async function runOnceSteps(log: FastifyBaseLogger): Promise<void> {
     log.error('[migrate:recording-kind] Migration errored — will retry next start (reason: %s)', reason(err));
   }
   await reconcileProductionStatuses(log);
+  // Drop the OL-81 TAMS documents and fields (OL-82 #662, spec
+  // tams-storage-output.md §4.2): every start, idempotent, never throws. Before
+  // the TAMS resume so it reads only OL-82 shapes. Delete once the first release
+  // containing OL-82 has run once on openlivedev.
+  await cleanupOl81TamsDocs(log);
   // Productions still live after a restart: upload the recording parts that
   // closed while open-live was down, and keep uploading (issue #556).
   await resumeLiveRecordingUploads(log);

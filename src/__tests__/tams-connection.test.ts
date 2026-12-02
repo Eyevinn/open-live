@@ -1,12 +1,10 @@
 /**
  * Unit tests for the TAMS-connection helpers (OL-81 ticket 1, issue #645,
  * `docs/specs/tams-capture.md` §3.1, §5): token encryption key source, OSC
- * service-host matching, mode inference, cross-field validation, and the
- * field-by-field view.
+ * service-host matching, mode inference and cross-field validation.
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
-import type { TamsConnectionDoc } from '../db/types.js';
 import {
   DEFAULT_TAMS_OSC_SERVICE_ID,
   TAMS_CONNECTION_KEY_WARNING,
@@ -18,7 +16,6 @@ import {
   encryptTamsToken,
   inferTamsAuthMode,
   isOscServiceHost,
-  toTamsConnectionView,
   validateTamsTarget,
 } from '../lib/tams-connection.js';
 import { encryptPassphrase, resetKeyCache } from '../lib/srt-passphrase-crypto.js';
@@ -200,36 +197,5 @@ describe('validateTamsTarget', () => {
     expect(() => validateTamsTarget({ gatewayUrl: 'http://10.0.0.1', authMode: 'osc' }, ['10.0.0.0/8'])).toThrow(
       /osc auth needs an https OSC host/,
     );
-  });
-});
-
-describe('toTamsConnectionView', () => {
-  it('is built field by field: tokenEnc and unknown fields never appear', () => {
-    const doc = {
-      _id: 'tamsconn-1',
-      _rev: '3-abc',
-      type: 'tams-connection',
-      name: 'N',
-      gatewayUrl: 'https://tams.example.com',
-      authMode: 'static',
-      modeOverridden: false,
-      tokenEnc: 'encv1:CIPHERTEXT',
-      api_token: 'LEAK',
-      createdAt: '2026-12-01T09:00:00.000Z',
-      updatedAt: '2026-12-01T09:00:00.000Z',
-    } as unknown as TamsConnectionDoc;
-    const view = toTamsConnectionView(doc);
-    expect(view).toEqual({
-      id: 'tamsconn-1',
-      name: 'N',
-      gatewayUrl: 'https://tams.example.com',
-      authMode: 'static',
-      modeOverridden: false,
-      tokenSet: true,
-      createdAt: '2026-12-01T09:00:00.000Z',
-      updatedAt: '2026-12-01T09:00:00.000Z',
-    });
-    const text = JSON.stringify(view);
-    for (const s of ['tokenEnc', 'CIPHERTEXT', 'api_token', 'LEAK', '_rev']) expect(text).not.toContain(s);
   });
 });
