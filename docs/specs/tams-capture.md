@@ -4,7 +4,16 @@
 **ADR**: `docs/decisions/ADR-015-tams-capture.md` (adopts the PM draft with amendments A1 to A10)
 **Services**: `open-live` (backend), `open-live-studio` (UI). External: Strom (release after
 v0.8.4), Eyevinn TAMS Gateway (`eyevinn-tams-gateway`), Open Replay (follow-up).
-**Status**: Proposed, 2026-11-30
+**Status**: Proposed, 2026-11-30. **Configuration model amended 2026-12-02 by OL-82** (Eyevinn/open-live#657,
+Eyevinn/open-live-studio#275, ADR-015 A16): see `docs/specs/tams-storage-output.md`.
+
+> **Read this first (OL-82, ADR-015 A16).** OL-81's configuration model in this spec is replaced before
+> release: the TAMS connection becomes a storage connection of `kind: 'tams'`, the per-production
+> settings move to a new output type `tams`, and the per-source `capture` flag and `program` become
+> the `feeds` of the production's `tams` output assignment. Sections marked "Superseded by OL-82"
+> below (§3.1 to §3.4, §4.2 step 1, §4.3, §5.1 partly, §5.3, §8, §9.1 `TAMS_CONNECTION_KEY`, §12)
+> are kept as the OL-81 record; `docs/specs/tams-storage-output.md` is the contract. The flow design
+> (§4.1, §4.4 to §4.6, §6, §11) is unchanged and still applies.
 
 Everything below was checked against Strom main `1654bec`, tams-gateway `9699341`, the OSC
 catalog schema of `eyevinn-tams-gateway`, and open-live `395629b`. File references are to those
@@ -23,7 +32,8 @@ Today the only capture is file recording (ADR-011), cut every 10 minutes and not
   length of activation, with tags that let Open Replay group them by production.
 - Angles and program line up at the same TAI instant (taps after `time_offset`).
 - Re-activation continues the same TAMS flows.
-- Segment length (the latency lever) is a per-production setting with instance defaults.
+- Segment length (the latency lever) is a per-production setting with instance defaults
+  (OL-82: a per-`tams`-output setting with instance defaults).
 - A gateway outage or a Strom without the feature never takes the program off air.
 - Works on OSC (shared Strom, OSC gateway) with no manual credential step.
 
@@ -66,6 +76,8 @@ CouchDB unavailable is `503 { error: "Database unavailable" }`. The OpenAPI docu
 (`docs/openapi.yaml`) is updated in the same PRs.
 
 ### 3.1 TAMS connections
+
+> **Superseded by OL-82 (ADR-015 A16).** `/api/v1/tams-connections` is removed (404); a TAMS gateway is a storage connection with `kind: 'tams'` under `/api/v1/storage-connections`, with the same fields, URL and auth rules, and `/test` probe (new spec §3.1). See `docs/specs/tams-storage-output.md`.
 
 #### Resource view
 
@@ -161,6 +173,8 @@ or `{ "ok": false, "stage": "credential" | "connect" | "auth" | "response", "err
 
 ### 3.2 Per-production capture settings
 
+> **Superseded by OL-82 (ADR-015 A16).** `PUT/DELETE /productions/:id/tams-capture` are removed; the settings live on a `tams` output (new spec §3.2) and `program` in the assignment's `feeds` (§3.3). The status body below survives at `GET /productions/:id/tams-status` (new spec §3.4) with the same `status`/`flows` rules. See `docs/specs/tams-storage-output.md`.
+
 Stored as `ProductionDoc.tamsCapture` (§4.2), not in the free-form `values` map, so it is typed
 and validated.
 
@@ -248,6 +262,8 @@ Removes the stored settings (capture off). `204`; `404`; `503`.
 
 ### 3.3 Per-source capture flag
 
+> **Superseded by OL-82 (ADR-015 A16).** Removed; sources are chosen by source id in the `tams` assignment's `feeds.sources` (new spec §3.3). See `docs/specs/tams-storage-output.md`.
+
 #### `PUT /api/v1/productions/:id/sources/:mixerInput/capture`
 
 Same shape and retry loop as `PUT …/sources/:mixerInput/record` (`productions.ts:1791`).
@@ -274,6 +290,8 @@ source is on a lower stored pad that is also flagged. `400` bad `mixerInput` / b
 production or assignment; `503`.
 
 ### 3.4 Changes to existing contracts
+
+> **Superseded by OL-82 (ADR-015 A16).** The config-file bullet is replaced: no `tams` section, no `tamsCapture`, no `capture`; TAMS lives in `storage` and `outputs`, `feeds` on output assignments (new spec §6). The view bullet: `capture` and `tamsCapture` are gone; `tamsCaptureState` stays. See `docs/specs/tams-storage-output.md`.
 
 - `GET /api/v1/productions/:id` and the list: each assignment view gains `capture?: true`; the
   production view gains `tamsCapture` (stored settings, no secrets) and `tamsCaptureState`
@@ -310,13 +328,16 @@ the `strom-capabilities` cache feeds `capability` in §3.2.
 
 ### 4.2 Resolve the connection
 
-1. `tamsCapture.connectionId` exists, else `reason: connection-missing`.
+1. `tamsCapture.connectionId` exists, else `reason: connection-missing`. **OL-82:** the assigned `tams`
+   output's `connectionId` names a storage connection of `kind: 'tams'`, else `connection-missing`.
 2. `osc`: `config.oscPat` set, else `credential-unavailable`; a SAT for `oscServiceId` is minted
    with `getOscServiceToken` (cached; 10 s timeout), else `credential-unavailable`.
    `static`: token decrypts (or none is set), else `connection-invalid`.
 3. Host still passes `tamsGatewayHost()` (the allowlist may have changed), else `connection-invalid`.
 
 ### 4.3 Which sources are captured
+
+> **Superseded by OL-82 (ADR-015 A16).** Selection is by the source ids in `feeds.sources` (lowest pad with a tap per source, then the cap); the `duplicate-source` reason is removed and `tams-capture-skipped` gains `sourceIds` (new spec §5.2). The selected pads, and so the blocks, are the same as here. See `docs/specs/tams-storage-output.md`.
 
 From `liveAssignments` (sources that exist), in ascending stored pad index:
 
@@ -474,6 +495,8 @@ from active to retired (`retireAt = now + TAMS_PAT_RETAIN_S`); clear `tamsCaptur
 
 ### 5.1 New and changed documents
 
+> **Superseded by OL-82 (ADR-015 A16).** `TamsConnectionDoc`, `TamsCaptureSettings` and `ProductionSourceAssignment.capture` are removed; `TamsCaptureRun` gains `outputId`; `TamsCredentialKey` is unchanged (new spec §4.1). See `docs/specs/tams-storage-output.md`.
+
 ```ts
 /** TAMS gateway connection (ADR-015 D7). */
 export interface TamsConnectionDoc {
@@ -544,6 +567,8 @@ SATs (`STROM_TAMS_ALLOWED_GATEWAYS`); open-live's check is about what `API_KEY` 
 open-live's `/test` request and Strom at.
 
 ### 5.3 Migration strategy
+
+> **Superseded by OL-82 (ADR-015 A16).** OL-81 documents are dropped by an idempotent startup clean-up (new spec §4.2). See `docs/specs/tams-storage-output.md`.
 
 Additive only. No backfill: absent `tamsCapture` = capture off; absent `capture` = not captured;
 absent `tamsCaptureRun` / `tamsCredentialKeys` = nothing to do. Old documents read unchanged; no
@@ -627,6 +652,8 @@ sequenceDiagram
 
 ## 8. Studio (open-live-studio)
 
+> **Superseded by OL-82 (ADR-015 A16).** The Studio contract is new spec §8 (OL-83): TAMS gateway on the Storage tab, TAMS output on the Outputs tab, feed choice on the production's output slot. The indicators of §8.3 stay, shown next to the feed choice. See `docs/specs/tams-storage-output.md`.
+
 ### 8.1 Connections
 
 Settings → Connections gains "TAMS gateways", following the storage-connections page: list,
@@ -661,7 +688,7 @@ toasts.
 | `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). A shared dev or staging store must set a bound: with 0, Open Replay's dev store filled up after about three hours with three 720p streams (ADR-015 A13). |
 | `TAMS_VIDEO_BITRATE_KBPS` | 4000 | 500 to 50 000 | Default capture encode bitrate. |
 | `TAMS_MAX_INPUTS` | 4 | 0 to 16 | Max captured inputs per production (0 = program only). |
-| `TAMS_CONNECTION_KEY` | unset | 32-byte key (same format as `STORAGE_CONNECTION_KEY`) | Optional override for encrypting static tokens; unset = shared stored credential key. |
+| ~~`TAMS_CONNECTION_KEY`~~ | — | — | **Removed by OL-82**: static tokens use the storage-connection key source (`STORAGE_CONNECTION_KEY`, else the shared stored key); a set value only logs a warning (new spec §9.1). |
 | `TRUSTED_TAMS_HOSTS` | empty | comma-separated IPs/CIDRs | Private gateway hosts allowed (ADR-009 D2 matcher). |
 | `TAMS_PAT_RETAIN_S` | 86 400 | 0 to 604 800 | How long a deactivated flow's PAT stays on Strom for draining. |
 | `TAMS_PAT_SWEEP_S` | 300 | 30 to 3600 | PAT key sweep interval. |
@@ -723,6 +750,8 @@ Only OQ1 waits on a human, and only as a confirmation; the spec is buildable as 
     together, without the program, and ordered by `openlive-input` (ADR-015 A12, A14).
 
 ## 12. Decomposition (machine-completable tickets)
+
+> **Superseded by OL-82 (ADR-015 A16).** Tickets 1 to 6 are done (OL-81). The OL-82/OL-83 tickets are in new spec §12; ticket 7 (verification) is rescoped there as OL-82 ticket 6. See `docs/specs/tams-storage-output.md`.
 
 Upstream first; tickets in one row can run in parallel.
 

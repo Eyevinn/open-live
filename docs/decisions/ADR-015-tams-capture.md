@@ -1,7 +1,14 @@
 # ADR-015: Open Live writes program and chosen inputs to TAMS with Strom's TAMS Output, with segment length as a per-production latency setting
 
 **Date**: 2026-11-30
-**Status**: Proposed
+**Status**: Proposed (configuration model amended by [A16], 2026-12-02)
+
+> **[A16] (OL-82, Eyevinn/open-live#657; Studio Eyevinn/open-live-studio#275).** Before release, TAMS
+> is configured like other storage and outputs: the gateway is a storage connection of `kind: 'tams'`,
+> the writing settings are a new output type `tams`, and the production's `tams` output assignment
+> carries `feeds` (program and source ids). This changes Decisions 2 (container choice), 6, 7 and 9
+> (status route) as marked below; the title's "per-production latency setting" now reads "per `tams`
+> output". The flow design does not change. Contract: `docs/specs/tams-storage-output.md`.
 
 > Phase 1 for Eyevinn/open-live#643 (OL-81). Full contract in `docs/specs/tams-capture.md`.
 > This ADR adopts the PM team's draft ADR in the issue body (proposal-reviewer APPROVE
@@ -112,7 +119,7 @@ Constraints:
 2. **What is written.** One TAMS Output for program (`role=pgm`, on by default when capture is
    enabled) and one per **source** the operator marks for capture (`role=iso`). Default container
    `mpegts`: one muxed `format:multi` flow per source, which Open Replay lists as one stream and
-   Strom's replay reader plays. `mp4` is allowed per production.
+   Strom's replay reader plays. `mp4` is allowed per production ([A16]: per `tams` output).
 
 3. **Stable identity across activations.** `tams_key` = `<productionId>/pgm` for program and
    `<productionId>/src/<sourceId>` for a source. A source assigned to two mixer inputs is captured
@@ -167,6 +174,12 @@ Constraints:
 
 6. **Latency configuration is per production, with instance defaults.**
 
+   **[A16]** Now **per `tams` output**, with the same instance defaults. A `tams` output is a reusable
+   catalogue item that may be assigned to several productions; a production that needs another
+   latency uses another `tams` output. Still not one global setting per instance (that alternative
+   stays rejected). The table below keeps its ranges and defaults; the settings are
+   `OutputDoc.tams.{segmentMs, retentionS, container, videoBitrateKbps}`.
+
    | Setting | Strom property | Range | Default |
    | --- | --- | --- | --- |
    | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 1000 |
@@ -186,6 +199,15 @@ Constraints:
    refused unless it matches `TRUSTED_TAMS_HOSTS` (the shared `TRUSTED_SRT_HOSTS` matcher,
    ADR-009 D2). A production references one connection. Open Replay is configured with the same
    gateway.
+
+   **[A16]** The `TamsConnection` resource becomes a **storage connection of `kind: 'tams'`**
+   (`StorageConnectionDoc` union on `kind`, absent = `s3`) under `/api/v1/storage-connections`, with
+   the same fields, URL rules, private-host allowlist (`TRUSTED_TAMS_HOSTS`) and `/test` probe. The
+   token moves to the storage-connection key source (`STORAGE_CONNECTION_KEY`, else the shared stored
+   key; same ADR-009 D1 family), and `TAMS_CONNECTION_KEY` is removed. "A production references one
+   connection" becomes "a production reaches its connection through its one assigned `tams`
+   output" (`OutputDoc.connectionId`). `role` does not apply to a `tams` connection; clip sources and
+   recording outputs refuse it, and a `tams` output refuses an `s3` one. 7a (OSC auth) is unchanged.
 
    **7a. OSC auth: `auth_mode: osc` with open-live's own OSC PAT pushed per Strom flow; a static
    token only for gateways outside OSC.** [A1] (architect proposal, PM confirms at spec review)
@@ -228,7 +250,7 @@ Constraints:
    the activation built (key, role, source, block id, segment length) and keeps per-block runtime
    state from Strom's `TamsSegmentRegistered` (gives the TAMS flow id, last timerange and time) and
    `TamsError` events on the shared Strom event socket. This is served at
-   `GET /api/v1/productions/:id/tams-capture` and summarised on the production resource; Studio
+   `GET /api/v1/productions/:id/tams-capture` ([A16]: `GET /api/v1/productions/:id/tams-status`) and summarised on the production resource; Studio
    shows a capture indicator per captured source. open-live does not query the gateway for status
    and does not reimplement Strom's id derivation.
 
@@ -326,6 +348,17 @@ is why the default is 1000 ms, not the minimum.
   read client and gateway auth in open-live for status only; Strom's events already carry the TAMS
   flow id per block.
 
+- **[A16] Keep OL-81's own TAMS resources** (connection resource, `tamsCapture`, `capture`). Rejected:
+  three TAMS-only places to configure where every other output uses storage → output → assignment,
+  and a released version would make the change a migration.
+- **[A16] `feeds` keyed by mixer input.** Rejected: a source swap on a pad would send a different
+  source into a ticked slot under a key that names the old one (#649 observation); source ids match
+  `tams_key`.
+- **[A16] Only move the gateway to Storage** (the fallback in #657). Not taken: `feeds` is an optional,
+  additive field on `{ outputId }`, and the config-file format is unreleased.
+- **[A16] Writing settings on the assignment instead of on the output.** Rejected: outputs are where
+  writing settings live for every other type; a second latency is a second `tams` output.
+
 ## Amendments to the draft
 
 - **[A1]** OSC auth decided: open-live pushes its own `OscAccessToken` per Strom flow id; static
@@ -369,3 +402,30 @@ is why the default is 1000 ms, not the minimum.
   the production owns (`tamsCredentialKeys`). Every path that deletes a flow before it goes live
   (start failure, the §4.6 fallback, an aborted or failed activation) also deletes its key (or
   retires it now when the delete fails).
+- **[A16]** Configuration model (OL-82, Eyevinn/open-live#657, requested by the product owner on
+  2026-12-02, before OL-81 is released; Studio Eyevinn/open-live-studio#275). Contract in
+  `docs/specs/tams-storage-output.md`. Decided there:
+  1. A TAMS gateway is a `StorageConnectionDoc` with `kind: 'tams'` (union on `kind`; absent = `s3`;
+     `kind` immutable; `role` n/a). Clip and recording pickers refuse it (`400`); a `tams` output
+     refuses an `s3` connection (`400`). Replaces Decision 7's resource.
+  2. A new output type `tams` holds `segmentMs`, `retentionS`, `container`, `videoBitrateKbps` (ranges
+     and instance defaults of Decision 6) and a required `connectionId`. Replaces Decision 6's
+     per-production scope. At most one `tams` output per production (`409` at assignment).
+  3. `ProductionOutputAssignment.feeds = { program, sources }`, generic, allowed only on output types
+     that take more than one feed (`tams` now; recording may adopt it later), `400` elsewhere.
+     Default program on, no sources. `sources` are **source ids**, pruned in the same write that
+     unassigns a source. It replaces `tamsCapture.program` and every `capture` flag. Read at activation.
+  4. Activation reads settings from the assigned `tams` output; the blocks for a given choice are the
+     same as OL-81's (snapshot test). `duplicate-source` is no longer a warning (a source is chosen
+     once by id); `tams-capture-skipped` gains `sourceIds`. `tamsCaptureRun` gains `outputId`.
+     The "output already active elsewhere" guard skips `tams`, so a shared `tams` output runs in
+     several productions at once, each with its own flows.
+  5. Removed (`404`): `/api/v1/tams-connections`, `/productions/:id/tams-capture`,
+     `/productions/:id/sources/:mixerInput/capture`. Status moves to
+     `GET /productions/:id/tams-status`. OL-81 documents are **dropped, not converted** (nothing
+     released: `git grep -il tams v0.9.0 -- src` finds only the clip reference type): an idempotent
+     clean-up on every start deletes `tams-connection` documents and strips `tamsCapture` and
+     `capture`, one log line per document.
+  6. Config file (format unreleased, `schemaVersion` stays 1): TAMS connections under `storage`,
+     `tams` outputs under `outputs`, `feeds` on output assignments; the `tams` section, `tamsCapture`
+     and `capture` are gone, and a file that has them is refused with a clear `400`.
