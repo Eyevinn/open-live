@@ -202,6 +202,30 @@ describe('DELETE /api/v1/storage-connections/:id (referential integrity)', () =>
     expect(store.has(id)).toBe(true);
   });
 
+  it('409s when referenced by a tams output (OL-82 ticket 2)', async () => {
+    const id = seed();
+    outputsDocs.push({ _id: 'output-tams', outputType: 'tams', connectionId: id });
+    const res = await app.inject({ method: 'DELETE', url: `/api/v1/storage-connections/${id}`, headers: AUTH });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().references.outputs).toBe(1);
+    expect(res.json().error).toBe('Storage connection is referenced by 0 source(s), 1 output(s), 0 recording(s) and cannot be deleted');
+    expect(store.has(id)).toBe(true);
+  });
+
+  it('counts only recording and tams outputs as references', async () => {
+    const id = seed();
+    outputsDocs.push({ _id: 'output-rec', outputType: 'recording', connectionId: id });
+    outputsDocs.push({ _id: 'output-tams', outputType: 'tams', connectionId: id });
+    outputsDocs.push({ _id: 'output-whep', outputType: 'whep', connectionId: id });
+    const res = await app.inject({ method: 'DELETE', url: `/api/v1/storage-connections/${id}`, headers: AUTH });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().references.outputs).toBe(2);
+    expect(outputsDb.find).toHaveBeenLastCalledWith(expect.objectContaining({
+      selector: { type: 'output', connectionId: id },
+      limit: 1000,
+    }));
+  });
+
   it('409s when referenced by an s3 clip source (connectionId inside the address JSON)', async () => {
     const id = seed();
     sourcesDocs.push({ address: JSON.stringify({ type: 's3', bucket: 'b', key: 'k', connectionId: id }) });

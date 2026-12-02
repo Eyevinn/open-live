@@ -20,6 +20,7 @@ import type {
   TamsCaptureSettings,
   TamsCaptureUnavailableReason,
   TamsContainer,
+  TamsOutputSettings,
 } from '../db/types.js';
 import type { BlockDefinition } from './strom.js';
 import { storedPadIndex } from './input-recording.js';
@@ -72,6 +73,26 @@ export function effectiveTamsCaptureSettings(
     enabled: stored?.enabled === true,
     connectionId: stored?.connectionId ?? null,
     program: stored?.program ?? true,
+    segmentMs: stored?.segmentMs ?? defaults.segmentMs,
+    retentionS: stored?.retentionS ?? defaults.retentionS,
+    container: stored?.container ?? DEFAULT_TAMS_CONTAINER,
+    videoBitrateKbps: stored?.videoBitrateKbps ?? defaults.videoBitrateKbps,
+  };
+}
+
+/** A `tams` output's settings with every absent field filled from the instance defaults (OL-82 spec §3.2 `tamsEffective`). */
+export interface EffectiveTamsOutputSettings {
+  segmentMs: number;
+  retentionS: number;
+  container: TamsContainer;
+  videoBitrateKbps: number;
+}
+
+export function effectiveTamsOutputSettings(
+  stored: TamsOutputSettings | undefined,
+  defaults: TamsCaptureDefaults = tamsCaptureDefaults(),
+): EffectiveTamsOutputSettings {
+  return {
     segmentMs: stored?.segmentMs ?? defaults.segmentMs,
     retentionS: stored?.retentionS ?? defaults.retentionS,
     container: stored?.container ?? DEFAULT_TAMS_CONTAINER,

@@ -206,6 +206,35 @@ describe('GET /api/v1/config/export', () => {
   });
 });
 
+describe('tams outputs stay out of config files until OL-82 ticket 5', () => {
+  function addTamsOutput(): void {
+    stores.output = [...seedOutputs(), {
+      _id: 'output-tams', type: 'output', name: 'Replay', outputType: 'tams', connectionId: 'stconn-T',
+      tams: { segmentMs: 1000 }, createdAt: 'x', updatedAt: 'x',
+    }];
+    const prod = productions.get('prod-show')!;
+    productions.set(prod._id, { ...prod, outputAssignments: [...(prod.outputAssignments ?? []), { outputId: 'output-tams' }] });
+  }
+
+  it('the I/O export leaves a tams output out', async () => {
+    addTamsOutput();
+    const res = await app.inject({ method: 'GET', url: '/api/v1/config/export', headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain('output-tams');
+    const file = res.json();
+    expect([...file.outputs, ...file.recordings].map((o: { outputType: string }) => o.outputType)).not.toContain('tams');
+  });
+
+  it('the production export drops its assignment of a tams output', async () => {
+    addTamsOutput();
+    const res = await app.inject({ method: 'GET', url: '/api/v1/productions/prod-show/config/export', headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    const file = res.json();
+    expect(file.production.outputAssignments.map((o: { outputRef: string }) => o.outputRef)).not.toContain('output-tams');
+    expect(res.body).not.toContain('output-tams');
+  });
+});
+
 describe('GET /api/v1/productions/:id/config/export', () => {
   it('requires the API key', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/productions/prod-show/config/export' });

@@ -2,7 +2,16 @@ import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { getOutputsDb, getDb, getStorageConnectionsDb } from '../db/index.js';
-import { type OutputDoc, type ProductionDoc, type OutputStatus, type RtmpDestination, type StorageConnectionDoc, isS3StorageConnection } from '../db/types.js';
+import {
+  type OutputDoc,
+  type ProductionDoc,
+  type OutputStatus,
+  type RtmpDestination,
+  type StorageConnectionDoc,
+  type TamsOutputSettings,
+  isS3StorageConnection,
+  isTamsStorageConnection,
+} from '../db/types.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';
 import { deriveOutputStatus } from '../lib/production-health.js';
 import { srtUrl } from '../lib/url-validation.js';
@@ -15,6 +24,19 @@ import { config, isObjectStorageConfigured } from '../config.js';
 import { DEFAULT_CONNECTION_ID } from '../lib/storage-connection.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { srtWriteErrorBody, writeWithSrtAddress } from '../services/srt-address-write.js';
+import {
+  DEFAULT_TAMS_CONTAINER,
+  TAMS_RETENTION_S_MAX,
+  TAMS_RETENTION_S_MIN,
+  TAMS_SEGMENT_MS_MAX,
+  TAMS_SEGMENT_MS_MIN,
+  TAMS_VIDEO_BITRATE_KBPS_MAX,
+  TAMS_VIDEO_BITRATE_KBPS_MIN,
+  effectiveTamsOutputSettings,
+  expectedDelayMs,
+  tamsCaptureDefaults,
+} from '../lib/tams-capture.js';
+import { getTamsCapability } from '../services/strom-tams-capability.js';
 
 const SRT_OUTPUT_TYPES = new Set(['mpegtssrt', 'efpsrt']);
 
@@ -107,6 +129,79 @@ async function recordingTargetError(connectionId: string | undefined): Promise<s
   return conn.defaultBucket ? null : 'Storage connection has no default bucket';
 }
 
+const TAMS_NEEDS_TAMS_CONNECTION = 'A tams output needs a tams storage connection';
+
+/**
+ * Why a `tams` output cannot write through this `connectionId`, or null when
+ * it can (OL-82 spec §3.2). It must be a stored storage connection of
+ * `kind: 'tams'`; the reserved `"default"` is the env S3 store, so it is
+ * refused like any `s3` connection. A database failure other than not-found
+ * is thrown (the caller answers 503).
+ */
+async function tamsTargetError(connectionId: string): Promise<string | null> {
+  if (connectionId === DEFAULT_CONNECTION_ID) return TAMS_NEEDS_TAMS_CONNECTION;
+  let conn: StorageConnectionDoc;
+  try {
+    conn = await getStorageConnectionsDb().get(connectionId);
+  } catch (err) {
+    if (isDocNotFoundError(err)) return 'Storage connection not found';
+    throw err;
+  }
+  return isTamsStorageConnection(conn) ? null : TAMS_NEEDS_TAMS_CONNECTION;
+}
+
+// `tams` output settings (OL-82 spec §3.2): same ranges as OL-81's capture settings.
+const tamsSettingFields = {
+  segmentMs: z.number().int().min(TAMS_SEGMENT_MS_MIN).max(TAMS_SEGMENT_MS_MAX),
+  retentionS: z
+    .number()
+    .int()
+    .refine((v) => v === 0 || (v >= TAMS_RETENTION_S_MIN && v <= TAMS_RETENTION_S_MAX), {
+      message: `retentionS must be 0 or an integer from ${TAMS_RETENTION_S_MIN} to ${TAMS_RETENTION_S_MAX}`,
+    }),
+  container: z.enum(['mpegts', 'mp4']),
+  videoBitrateKbps: z.number().int().min(TAMS_VIDEO_BITRATE_KBPS_MIN).max(TAMS_VIDEO_BITRATE_KBPS_MAX),
+};
+const TAMS_SETTING_KEYS = ['segmentMs', 'retentionS', 'container', 'videoBitrateKbps'] as const;
+
+/** Create: every field optional (absent = instance default). Unknown keys are a 400. */
+const TamsSettingsInput = z.object({
+  segmentMs: tamsSettingFields.segmentMs.optional(),
+  retentionS: tamsSettingFields.retentionS.optional(),
+  container: tamsSettingFields.container.optional(),
+  videoBitrateKbps: tamsSettingFields.videoBitrateKbps.optional(),
+}).strict();
+
+/** Patch: omitted keeps the stored value, `null` goes back to the instance default. */
+const TamsSettingsPatch = z.object({
+  segmentMs: tamsSettingFields.segmentMs.nullable().optional(),
+  retentionS: tamsSettingFields.retentionS.nullable().optional(),
+  container: tamsSettingFields.container.nullable().optional(),
+  videoBitrateKbps: tamsSettingFields.videoBitrateKbps.nullable().optional(),
+}).strict();
+type TamsSettingsPatch = z.infer<typeof TamsSettingsPatch>;
+
+/** The settings to store or return, field by field (never a spread, so nothing unknown is carried). */
+function tamsSettingsOf(source: TamsOutputSettings | undefined): TamsOutputSettings {
+  const out: Record<string, unknown> = {};
+  for (const key of TAMS_SETTING_KEYS) {
+    if (source?.[key] !== undefined) out[key] = source[key];
+  }
+  return out as TamsOutputSettings;
+}
+
+/** `patch` over `stored`, field by field: omitted keeps, `null` removes (= the instance default). */
+function mergeTamsSettings(stored: TamsOutputSettings | undefined, patch: TamsSettingsPatch | undefined): TamsOutputSettings {
+  const out: Record<string, unknown> = {};
+  for (const key of TAMS_SETTING_KEYS) {
+    const value = patch?.[key];
+    if (value === null) continue;
+    const kept = value === undefined ? stored?.[key] : value;
+    if (kept !== undefined) out[key] = kept;
+  }
+  return out as TamsOutputSettings;
+}
+
 // RTMP destination fields on create/patch. `streamKey` is write-only (accepted
 // here, never returned); `ingestUrl` is only honoured for the 'custom' platform
 // — named presets resolve their ingest URL server-side from the static table.
@@ -118,17 +213,31 @@ const RtmpInput = z.object({
 
 const OutputInput = z.object({
   name: z.string().min(1).max(256),
-  outputType: z.enum(['mpegtssrt', 'efpsrt', 'whep', 'recording', 'rtmp']),
+  outputType: z.enum(['mpegtssrt', 'efpsrt', 'whep', 'recording', 'rtmp', 'tams']),
   url: z.string().optional(),
   rtmp: RtmpInput.optional(),
   // Optional storage connection for a `recording` output (issue #520). Absent =
   // the default (env) connection, exactly as today. Must exist (checked in the
   // handler, issue #534) so a bad id is a 400 here, not a silent upload failure.
+  // Required on a `tams` output, where it must be a `tams` connection (OL-82).
   connectionId: z.string().min(1).max(128).optional(),
+  // Writing settings of a `tams` output (OL-82 spec §3.2).
+  tams: TamsSettingsInput.optional(),
 }).superRefine((data, ctx) => {
   const isRtmp = data.outputType === 'rtmp';
-  if (data.connectionId !== undefined && data.outputType !== 'recording') {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['connectionId'], message: 'connectionId is only valid on a recording output' });
+  const isTams = data.outputType === 'tams';
+  if (data.connectionId !== undefined && data.outputType !== 'recording' && !isTams) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['connectionId'], message: 'connectionId is only valid on a recording or tams output' });
+  }
+  if (isTams && data.connectionId === undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['connectionId'], message: 'connectionId is required on a tams output' });
+  }
+  if (!isTams && data.tams !== undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tams'], message: 'tams is only valid on a tams output' });
+  }
+  // A tams output writes to its storage connection; it has no SRT/RTMP address.
+  if (isTams && data.url !== undefined) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['url'], message: 'url is not valid on a tams output' });
   }
   // `rtmp` must be present on an rtmp output and absent on every other type.
   if (isRtmp && !data.rtmp) {
@@ -174,8 +283,10 @@ const OutputPatch = z.object({
     streamKey: z.string().optional(),
     ingestUrl: z.string().optional(),
   }).optional(),
-  // Re-point a recording output at a different storage connection (issue #520).
+  // Re-point a recording output at a different storage connection (issue #520),
+  // or a tams output at another tams connection (OL-82).
   connectionId: z.string().min(1).max(128).optional(),
+  tams: TamsSettingsPatch.optional(),
 });
 
 /** Masks passphrase values in SRT URIs so credentials are never returned to clients. */
@@ -183,7 +294,29 @@ function maskSrtPassphrase(url: string): string {
   return url.replace(/([?&]passphrase=)[^&]*/gi, '$1***');
 }
 
+/**
+ * The view of a `tams` output (OL-82 spec §3.2), built field by field: `tams`
+ * is what is stored, `tamsEffective` fills in the instance defaults, and
+ * `expectedDelayMs` is the ADR-015 budget for the effective segment length.
+ * No `url`, `rtmp` or `status`.
+ */
+function toTamsApi(doc: OutputDoc) {
+  const tamsEffective = effectiveTamsOutputSettings(doc.tams);
+  return {
+    id: doc._id,
+    name: doc.name,
+    outputType: doc.outputType,
+    connectionId: doc.connectionId,
+    tams: tamsSettingsOf(doc.tams),
+    tamsEffective,
+    expectedDelayMs: expectedDelayMs(tamsEffective.segmentMs),
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+}
+
 function toApi(doc: OutputDoc, status?: OutputStatus, strom?: SrtStromInfo) {
+  if (doc.outputType === 'tams') return toTamsApi(doc);
   // Destructure `rtmp` out of the spread so the stored object (which holds
   // `streamKeyEnc`) is NEVER echoed. We re-add an explicit, key-free projection
   // below — the API only ever exposes platform, ingestUrl, and a streamKeySet
@@ -239,6 +372,29 @@ const outputsRoutes: FastifyPluginAsync = async (fastify) => {
     return reply.send(docs.map((doc) => toApi(doc, outputStatusFor(doc._id, live), strom)));
   });
 
+  // What Studio needs for a tams output form before an output exists (OL-82
+  // spec §3.2). Registered before `/api/v1/outputs/:id`; a static route wins in
+  // Fastify anyway, and output ids are `output-<uuid>`, so there is no clash.
+  fastify.get('/api/v1/outputs/tams-defaults', async (_req, reply) => {
+    const defaults = tamsCaptureDefaults();
+    const capability = await getTamsCapability();
+    return reply.send({
+      defaults: {
+        segmentMs: defaults.segmentMs,
+        retentionS: defaults.retentionS,
+        container: DEFAULT_TAMS_CONTAINER,
+        videoBitrateKbps: defaults.videoBitrateKbps,
+        maxInputs: defaults.maxInputs,
+      },
+      ranges: {
+        segmentMs: [TAMS_SEGMENT_MS_MIN, TAMS_SEGMENT_MS_MAX],
+        retentionS: [TAMS_RETENTION_S_MIN, TAMS_RETENTION_S_MAX],
+        videoBitrateKbps: [TAMS_VIDEO_BITRATE_KBPS_MIN, TAMS_VIDEO_BITRATE_KBPS_MAX],
+      },
+      capability: { state: capability.state, ...(capability.reason ? { reason: capability.reason } : {}) },
+    });
+  });
+
   fastify.post('/api/v1/outputs', async (req, reply) => {
     const body = OutputInput.parse(req.body);
     // A 'recording' output needs somewhere to upload to — Strom's recorder writes
@@ -250,6 +406,36 @@ const outputsRoutes: FastifyPluginAsync = async (fastify) => {
       if (targetError) return reply.status(400).send({ error: targetError, statusCode: 400 });
     }
     const id = `output-${randomUUID()}`;
+    // A tams output writes through a `tams` storage connection (OL-82 spec §3.2).
+    // It leases no SRT port and has no url; settings are stored field by field.
+    if (body.outputType === 'tams') {
+      const connectionId = body.connectionId!; // superRefine guarantees presence
+      try {
+        const targetError = await tamsTargetError(connectionId);
+        if (targetError) return reply.status(400).send({ error: targetError, statusCode: 400 });
+      } catch (err) {
+        fastify.log.warn({ connectionId, error: err instanceof Error ? err.message : String(err) }, 'POST /api/v1/outputs — storage connection read failed');
+        return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+      }
+      const now = new Date().toISOString();
+      const doc: OutputDoc = {
+        _id: id,
+        type: 'output',
+        name: body.name,
+        outputType: 'tams',
+        connectionId,
+        tams: tamsSettingsOf(body.tams),
+        createdAt: now,
+        updatedAt: now,
+      };
+      try {
+        await getOutputsDb().insert(doc);
+      } catch (err) {
+        fastify.log.warn({ outputId: id, error: err instanceof Error ? err.message : String(err) }, 'POST /api/v1/outputs — insert failed');
+        return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+      }
+      return reply.status(201).send(toApi(doc));
+    }
     // RTMP is an outbound connect to the platform — it leases NO SRT listener
     // port (unlike the SRT-listener path below), so skip that branch entirely.
     // The ingest URL is resolved server-side (named preset → static table; a
@@ -334,7 +520,7 @@ const outputsRoutes: FastifyPluginAsync = async (fastify) => {
 
       // Separate the rtmp patch from the generic field spread so a plaintext
       // streamKey is NEVER written straight onto the persisted doc.
-      const { rtmp: rtmpPatch, ...scalarPatch } = body;
+      const { rtmp: rtmpPatch, tams: tamsPatch, ...scalarPatch } = body;
 
       // Field/type coherence: rtmp fields only on an rtmp output; url only off it.
       if (rtmpPatch && doc.outputType !== 'rtmp') {
@@ -343,12 +529,53 @@ const outputsRoutes: FastifyPluginAsync = async (fastify) => {
       if (doc.outputType === 'rtmp' && body.url !== undefined) {
         return reply.status(400).send({ error: 'url is not valid on an rtmp output', statusCode: 400 });
       }
-      if (body.connectionId !== undefined && doc.outputType !== 'recording') {
-        return reply.status(400).send({ error: 'connectionId is only valid on a recording output', statusCode: 400 });
+      if (tamsPatch !== undefined && doc.outputType !== 'tams') {
+        return reply.status(400).send({ error: 'tams is only valid on a tams output', statusCode: 400 });
       }
-      if (body.connectionId !== undefined) {
+      if (doc.outputType === 'tams' && body.url !== undefined) {
+        return reply.status(400).send({ error: 'url is not valid on a tams output', statusCode: 400 });
+      }
+      if (body.connectionId !== undefined && doc.outputType !== 'recording' && doc.outputType !== 'tams') {
+        return reply.status(400).send({ error: 'connectionId is only valid on a recording or tams output', statusCode: 400 });
+      }
+      if (body.connectionId !== undefined && doc.outputType === 'recording') {
         const targetError = await recordingTargetError(body.connectionId);
         if (targetError) return reply.status(400).send({ error: targetError, statusCode: 400 });
+      }
+
+      // ---- tams patch (OL-82 spec §3.2) ----
+      // Allowed while a production using it is on air: settings are read at
+      // activation, so `appliesFrom` says when the change takes effect.
+      if (doc.outputType === 'tams') {
+        let active: boolean;
+        try {
+          if (body.connectionId !== undefined) {
+            const targetError = await tamsTargetError(body.connectionId);
+            if (targetError) return reply.status(400).send({ error: targetError, statusCode: 400 });
+          }
+          active = await outputInActiveProduction(doc._id);
+        } catch (err) {
+          fastify.log.warn({ outputId: doc._id, error: err instanceof Error ? err.message : String(err) }, 'PATCH /api/v1/outputs/:id — DB read failed');
+          return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+        }
+        const updated: OutputDoc = {
+          _id: doc._id,
+          _rev: doc._rev,
+          type: 'output',
+          name: body.name ?? doc.name,
+          outputType: 'tams',
+          connectionId: body.connectionId ?? doc.connectionId,
+          tams: mergeTamsSettings(doc.tams, tamsPatch),
+          createdAt: doc.createdAt,
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          await getOutputsDb().insert(updated);
+        } catch (err) {
+          fastify.log.warn({ outputId: doc._id, error: err instanceof Error ? err.message : String(err) }, 'PATCH /api/v1/outputs/:id — write failed');
+          return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
+        }
+        return reply.send({ ...toTamsApi(updated), appliesFrom: active ? 'next-activation' : 'now' });
       }
 
       // ---- RTMP patch: re-resolve ingestUrl, re-encrypt/clear/keep key ----

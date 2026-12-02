@@ -10,12 +10,12 @@ import type {
   GatewayDoc,
   GraphicDoc,
   IntercomConnectionDoc,
-  OutputDoc,
   ProductionDoc,
   SourceDoc,
   S3StorageConnectionDoc,
   TamsConnectionDoc,
 } from '../../db/types.js';
+import type { FileOutputDoc } from '../../lib/config-file.js';
 
 export const SECRETS = {
   srtSourcePassphrase: 'SrtSourcePass-7f3a9c',
@@ -154,7 +154,7 @@ export function seedGraphics(): GraphicDoc[] {
   ];
 }
 
-export function seedOutputs(): OutputDoc[] {
+export function seedOutputs(): FileOutputDoc[] {
   return [
     {
       _id: 'output-srt', type: 'output', name: 'Program SRT', outputType: 'mpegtssrt',

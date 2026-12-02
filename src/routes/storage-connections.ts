@@ -675,9 +675,12 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
 /**
  * Counts live references to a connection id across clip `s3` sources (the
  * connectionId lives inside the serialized `SourceDoc.address` JSON, so these are
- * scanned and parsed), `recording` outputs, and recordings. Mirrors the gateway
- * forget-guard shape (§2.6).
+ * scanned and parsed), `recording` and `tams` outputs (OL-82), and recordings.
+ * Mirrors the gateway forget-guard shape (§2.6).
  */
+/** Output types whose `connectionId` names a storage connection. */
+const REFERENCING_OUTPUT_TYPES: ReadonlySet<string> = new Set(['recording', 'tams']);
+
 async function countReferences(id: string): Promise<{ sources: number; outputs: number; recordings: number }> {
   // Clip sources — connectionId is embedded in the serialized address.
   let sources = 0;
@@ -695,14 +698,17 @@ async function countReferences(id: string): Promise<{ sources: number; outputs: 
     }
   }
 
-  // Recording outputs — connectionId is a first-class field. `id` is a scalar
-  // value (not a selector operator), so find()'s injection guard permits it.
+  // Recording and tams outputs — connectionId is a first-class field. `id` is a
+  // scalar value (not a selector operator), so find()'s injection guard permits
+  // it; the output type is filtered here rather than with an `$in` operator.
   const outResult = await getOutputsDb().find({
-    selector: { type: 'output', outputType: 'recording', connectionId: id },
-    fields: ['_id'],
+    selector: { type: 'output', connectionId: id },
+    fields: ['_id', 'outputType'],
     limit: 1000,
   });
-  const outputs = (Array.isArray(outResult?.docs) ? outResult.docs : []).length;
+  const outputs = (Array.isArray(outResult?.docs) ? outResult.docs : [])
+    .filter((o) => REFERENCING_OUTPUT_TYPES.has((o as { outputType?: string }).outputType ?? ''))
+    .length;
 
   const recResult = await getRecordingsDb().find({
     selector: { type: 'recording', connectionId: id },

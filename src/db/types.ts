@@ -266,7 +266,23 @@ export interface GraphicDoc {
 
 // --------------- Output types ---------------
 
-export type OutputType = 'mpegtssrt' | 'efpsrt' | 'whep' | 'recording' | 'rtmp';
+export type OutputType = 'mpegtssrt' | 'efpsrt' | 'whep' | 'recording' | 'rtmp' | 'tams';
+
+/**
+ * `OutputDoc.tams` — the stored writing settings of a `tams` output (OL-82,
+ * `docs/specs/tams-storage-output.md` §3.2, §4.1). An absent field means the
+ * instance default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`,
+ * `TAMS_VIDEO_BITRATE_KBPS`; `container` `mpegts`). Holds no secret.
+ */
+export interface TamsOutputSettings {
+  /** 200 to 10 000. */
+  segmentMs?: number;
+  /** 0 (keep all) or 30 to 2 592 000. */
+  retentionS?: number;
+  container?: TamsContainer;
+  /** 500 to 50 000. */
+  videoBitrateKbps?: number;
+}
 
 /**
  * Platform preset for an RTMP destination (spec: rtmp-multi-destination.md,
@@ -336,8 +352,15 @@ export interface OutputDoc {
    * its segments to (issue #520, OL-21). Present only on `recording` outputs;
    * absent = the implicit default connection built from the env, exactly as
    * today. Stamped onto each {@link RecordingDoc} written by this output.
+   * Required on a `tams` output, where it names a `kind: 'tams'` storage
+   * connection (OL-82).
    */
   connectionId?: string;
+  /**
+   * Writing settings of a `tams` output (OL-82). Present only when
+   * `outputType === 'tams'`; absent field = instance default.
+   */
+  tams?: TamsOutputSettings;
   /**
    * Derived output health (issue #255). Optional; when absent, read as
    * `unknown`. Computed on read from the owning production's live flow state
