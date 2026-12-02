@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
-  RecorderType, ActiveInputRecording, TamsCaptureRun,
+  RecorderType, ActiveInputRecording, TamsCaptureRun, OutputFeeds,
 } from '../db/types.js';
 import { getSourcesDb, getGraphicsDb } from '../db/index.js';
 import { deserializeClipReference } from './clip-reference.js';
@@ -20,9 +20,10 @@ import { PREVIEW_STREAM_TYPES } from './commentator-preview.js';
 import { inputRecordingDir, inputRecordingPrefix, planInputRecordings } from './input-recording.js';
 import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reservation.js';
 import { listenerPortRequest } from '../services/listener-ports.js';
-import { effectiveTamsCaptureSettings, stromHasTamsCapture } from './tams-capture.js';
+import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
 import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
+import { mergeFeeds } from './output-feeds.js';
 import { scrubbedErrorMessage, truncateText } from './secret-scrub.js';
 
 /**
@@ -283,6 +284,36 @@ const portLog = {
   debug: (obj: object, msg?: string) => console.debug('[flow-generator]', msg ?? '', obj),
   warn: (obj: object, msg?: string) => console.warn('[flow-generator]', msg ?? '', obj),
 };
+
+/**
+ * The production's `tams` output and the feeds chosen for it (OL-82 spec
+ * §5.1 step 1): the first assignment, in `outputAssignments` order, whose
+ * output is of type `tams`. The assignment route allows one (`409`); a second
+ * one, possible only through a direct database edit, is ignored with a log
+ * line. An assignment without `feeds` (assigned before OL-82 ticket 3) reads
+ * as the defaults: program on, no sources.
+ */
+export function selectTamsOutput(
+  production: Pick<ProductionDoc, '_id' | 'outputAssignments'>,
+  outputDocs: readonly OutputDoc[] | undefined,
+): { output: OutputDoc; feeds: OutputFeeds } | null {
+  const byId = new Map((outputDocs ?? []).map((o) => [o._id, o]));
+  let found: { output: OutputDoc; feeds: OutputFeeds } | null = null;
+  for (const a of production.outputAssignments ?? []) {
+    const output = byId.get(a.outputId);
+    if (output?.outputType !== 'tams') continue;
+    if (found) {
+      console.warn('[flow-generator] More than one tams output assigned — using the first', {
+        productionId: production._id,
+        used: found.output._id,
+        ignored: output._id,
+      });
+      continue;
+    }
+    found = { output, feeds: mergeFeeds(a.feeds, undefined) };
+  }
+  return found;
+}
 
 export async function activateStromFlow(
   production: ProductionDoc,
@@ -1650,12 +1681,19 @@ export async function activateStromFlow(
 
   // Replay capture to TAMS (OL-81, spec §4.1-§4.5). Built as a separate set of
   // blocks/elements/links appended to the flow, so the §4.6 fallback can create
-  // the very same flow without them. Read only when capture is enabled.
+  // the very same flow without them. Since OL-82 (tams-storage-output.md §5.1)
+  // the settings come from the production's `tams` output and what is captured
+  // from that assignment's `feeds`; read only when one is assigned and asks
+  // for something.
   let tamsParts: TamsFlowParts | null = null;
   let tamsConnection: TamsBlockConnection | null = null;
   let tamsConnectionId: string | null = null;
-  const tamsSettings = effectiveTamsCaptureSettings(production.tamsCapture);
-  if (tamsSettings.enabled) {
+  const tamsOutput = selectTamsOutput(production, outputDocs);
+  const tamsFeeds = tamsOutput?.feeds;
+  const tamsSettings = effectiveTamsOutputSettings(tamsOutput?.output.tams);
+  const tamsAsked = tamsFeeds !== undefined
+    && (tamsFeeds.program || tamsFeeds.sources.some((id) => liveAssignments.some((a) => a.sourceId === id)));
+  if (tamsOutput && tamsFeeds && tamsAsked) {
     if (!stromHasTamsCapture(await getStromBlocks())) {
       warnings.push({
         type: 'tams-capture-unavailable',
@@ -1665,7 +1703,7 @@ export async function activateStromFlow(
           'and tams_key (needs a Strom release after v0.8.4).',
       });
     } else {
-      const resolved = await resolveTamsConnection(tamsSettings.connectionId ?? undefined, {
+      const resolved = await resolveTamsConnection(tamsOutput.output.connectionId, {
         productionId: production._id,
         ...(options.signal ? { signal: options.signal } : {}),
       });
@@ -1676,11 +1714,12 @@ export async function activateStromFlow(
         // mixer sees, so every angle and PGM line up at one TAI instant.
         const selection = selectTamsInputs(
           liveAssignments,
+          tamsFeeds.sources,
           (mixerInput) => mixerInput in sourceOffsetBlockIds,
           config.tamsMaxInputs,
         );
         warnings.push(...selection.warnings);
-        const program = tamsSettings.program && mixerBlockId
+        const program = tamsFeeds.program && mixerBlockId
           ? { videoPad: `${mixerBlockId}:pgm_out`, audioPad: mainAudioSource }
           : null;
         const inputs = selection.selected.map((a) => {
@@ -1860,8 +1899,9 @@ export async function activateStromFlow(
     });
   }
 
-  const tamsCaptureRun: TamsCaptureRun | undefined = tamsParts && tamsConnectionId
+  const tamsCaptureRun: TamsCaptureRun | undefined = tamsParts && tamsConnectionId && tamsOutput
     ? {
+        outputId: tamsOutput.output._id,
         connectionId: tamsConnectionId,
         segmentMs: tamsSettings.segmentMs,
         credential: tamsCredential,

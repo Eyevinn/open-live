@@ -6,6 +6,7 @@ import { type SourceDoc, type ProductionDoc, type HtmlSourceAuth, storageKind } 
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { DEFAULT_CONNECTION_ID } from '../lib/storage-connection.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';
+import { withSourcesPruned } from '../lib/output-feeds.js';
 import { graphicUrl, srtUrl } from '../lib/url-validation.js';
 import { deserializeClipReference } from '../lib/clip-reference.js';
 import { encryptAddressPassphrase, decryptAddressPassphrase } from '../lib/srt-passphrase-crypto.js';
@@ -755,9 +756,9 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
           if (!IDLE_PRODUCTION_STATUSES.includes(prod.status)) return null;
           const sources = prod.sources.filter((s) => s.sourceId !== req.params.id);
           if (sources.length === prod.sources.length) return null;
+          // Pruned from every `feeds.sources` in this same write (OL-82 spec §3.3).
           return {
-            ...prod,
-            sources,
+            ...withSourcesPruned(prod, sources),
             deletionWarnings: [...(prod.deletionWarnings ?? []), { type: 'source', name: doc.name }],
           };
         });

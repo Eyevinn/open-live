@@ -74,39 +74,54 @@ describe('capturedVia', () => {
   });
 });
 
-describe('tamsCaptureStatus', () => {
-  const doc = (o: Partial<ProductionDoc>) => ({ status: 'inactive' as const, ...o }) as ProductionDoc;
-  it('is off when not active, or active without capture', () => {
-    expect(tamsCaptureStatus(doc({ tamsCapture: { enabled: true, connectionId: 'c' } })).state).toBe('off');
+describe('tamsCaptureStatus (OL-82 spec §3.4: asked for through the tams assignment feeds)', () => {
+  const doc = (o: Partial<ProductionDoc>) => ({ status: 'inactive' as const, sources: [], ...o }) as ProductionDoc;
+  const tams = (program: boolean, sources: string[] = []) => ({
+    outputAssignments: [{ outputId: 'out-srt' }, { outputId: 'out-tams', feeds: { program, sources } }],
+  });
+  it('is off when not active, or active without capture asked for', () => {
+    expect(tamsCaptureStatus(doc(tams(true))).state).toBe('off');
     expect(tamsCaptureStatus(doc({ status: 'active' })).state).toBe('off');
-    expect(tamsCaptureStatus(doc({ status: 'active', tamsCapture: { enabled: false, connectionId: 'c' } })).state).toBe('off');
+    expect(tamsCaptureStatus(doc({ status: 'active', ...tams(false) })).state).toBe('off');
+    // A chosen source that is on no pad asks for nothing.
+    expect(tamsCaptureStatus(doc({ status: 'active', ...tams(false, ['src-gone']) })).state).toBe('off');
   });
 
   it('is unavailable when active with capture asked for and nothing built, with the warning reason', () => {
-    expect(tamsCaptureStatus(doc({ status: 'active', tamsCapture: { enabled: true, connectionId: 'c' } }))).toEqual({
-      state: 'unavailable', reason: null, segmentMs: null, connectionId: 'c', flows: [],
+    expect(tamsCaptureStatus(doc({ status: 'active', ...tams(true) }), undefined, undefined, { outputId: 'out-tams', connectionId: 'c' })).toEqual({
+      state: 'unavailable', reason: null, segmentMs: null, connectionId: 'c', outputId: 'out-tams', flows: [],
     });
+    expect(
+      tamsCaptureStatus(doc({ status: 'active', ...tams(false, ['src-a']), sources: [{ sourceId: 'src-a', mixerInput: 'video_in_0' }] })),
+    ).toMatchObject({ state: 'unavailable', reason: null, connectionId: null, outputId: 'out-tams' });
     expect(
       tamsCaptureStatus(
         doc({
           status: 'active',
-          tamsCapture: { enabled: true, connectionId: 'c' },
+          ...tams(true),
           activationWarnings: [{ type: 'tams-capture-unavailable', reason: 'strom-capability-missing', message: 'x' }],
         }),
       ),
     ).toMatchObject({ state: 'unavailable', reason: 'strom-capability-missing' });
+  });
+
+  it('feeds passed by the caller win over the stored assignment (an assignment stored without feeds)', () => {
+    const d = doc({ status: 'active', outputAssignments: [{ outputId: 'out-tams' }] });
+    expect(tamsCaptureStatus(d).state).toBe('off');
+    expect(tamsCaptureStatus(d, undefined, undefined, { outputId: 'out-tams', connectionId: 'c', feeds: { program: true, sources: [] } }).state)
+      .toBe('unavailable');
   });
 });
 
 describe('publicTamsCaptureRun', () => {
   it('strips each flow block id', () => {
     const run: TamsCaptureRun = {
-      connectionId: 'c', segmentMs: 1000, credential: 'pushed',
+      outputId: 'out-tams', connectionId: 'c', segmentMs: 1000, credential: 'pushed',
       flows: [{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'p/pgm', label: 'P – PGM', blockId: 'b-tams-pgm-1' }],
     };
     const view = publicTamsCaptureRun(run);
     expect(view.flows[0]).not.toHaveProperty('blockId');
-    expect(view).toMatchObject({ connectionId: 'c', segmentMs: 1000, credential: 'pushed', flows: [{ tamsKey: 'p/pgm' }] });
+    expect(view).toMatchObject({ outputId: 'out-tams', connectionId: 'c', segmentMs: 1000, credential: 'pushed', flows: [{ tamsKey: 'p/pgm' }] });
   });
 });
 

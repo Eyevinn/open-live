@@ -371,8 +371,37 @@ export interface OutputDoc {
   updatedAt: string;
 }
 
+/**
+ * Output types that take more than one feed, so their production assignment
+ * carries {@link OutputFeeds} (OL-82, `docs/specs/tams-storage-output.md`
+ * §3.3). `recording` may join later (spec OQ8).
+ */
+export const MULTI_FEED_OUTPUT_TYPES: ReadonlySet<OutputType> = new Set<OutputType>(['tams']);
+
+/**
+ * What a multi-feed output receives from the production (OL-82 spec §3.3):
+ * the program and/or any of the production's sources.
+ */
+export interface OutputFeeds {
+  program: boolean;
+  /**
+   * Source ids (`SourceDoc._id` or a built-in id: 'Whip', '__test1__',
+   * '__test2__'), not mixer inputs, so swapping the source on a pad never
+   * sends a different source into a ticked slot. De-duplicated, in the order
+   * given; an id leaves this list in the same write that unassigns it from the
+   * production's last pad.
+   */
+  sources: string[];
+}
+
 export interface ProductionOutputAssignment {
   outputId: string;      // references OutputDoc._id
+  /**
+   * Only on outputs in {@link MULTI_FEED_OUTPUT_TYPES}; always present
+   * (defaults filled in: program on, no sources) on a `tams` assignment.
+   * Read at activation (OL-82 spec §3.3, §5).
+   */
+  feeds?: OutputFeeds;
 }
 
 // --------------- Recording (VOD) types ---------------
@@ -1005,8 +1034,8 @@ export interface ProductionSourceAssignment {
   /**
    * Write this input to TAMS for Open Replay (OL-81, `docs/specs/tams-capture.md`
    * §3.3, §5.1). Stored only when true, like `record`; absent = not captured.
-   * Read at activation, so a change applies from the next activation. Only
-   * honoured while the production's `tamsCapture.enabled` is true.
+   * No longer read since OL-82 ticket 3: activation captures the sources in
+   * the `tams` output assignment's `feeds` (removed in ticket 4).
    */
   capture?: true;
 }
@@ -1108,8 +1137,11 @@ export type ActivationWarning =
    * (OL-81, `docs/specs/tams-capture.md` §4.4). The program is on air without it.
    */
   | { type: 'tams-capture-unavailable'; reason: TamsCaptureUnavailableReason; message: string }
-  /** Inputs flagged for capture that were left out (spec §4.3, §4.4). */
-  | { type: 'tams-capture-skipped'; reason: 'capped' | 'duplicate-source' | 'not-in-flow'; mixerInputs: string[]; message: string };
+  /**
+   * Sources chosen in the `tams` assignment's `feeds` that were left out
+   * (OL-82 spec §5.2). `mixerInputs` are the pads concerned.
+   */
+  | { type: 'tams-capture-skipped'; reason: 'capped' | 'not-in-flow'; sourceIds: string[]; mixerInputs: string[]; message: string };
 
 /** Why replay capture is not built for a broadcast (`tams-capture-unavailable`, spec §4.4). */
 export type TamsCaptureUnavailableReason =
@@ -1152,6 +1184,12 @@ export interface TamsCaptureSettings {
  * stripped from every production response (`toProductionView`).
  */
 export interface TamsCaptureRun {
+  /**
+   * The `tams` output this run writes for (OL-82 spec §3.4, §5.1). Absent only
+   * on a run built by an OL-81 image before the upgrade.
+   */
+  outputId?: string;
+  /** The `kind: 'tams'` storage connection (`stconn-…`) the run writes to. */
   connectionId: string;
   segmentMs: number;
   credential: 'n/a' | 'pushed' | 'pending';
@@ -1382,6 +1420,8 @@ export interface ProductionDoc {
    * Replay capture (TAMS) settings (OL-81, `docs/specs/tams-capture.md` §3.2,
    * §5.1). Typed and validated, so not in the free-form `values` map. Absent =
    * capture off. `TamsConnectionDoc` delete checks `tamsCapture.connectionId`.
+   * No longer read at activation since OL-82 ticket 3 (the `tams` output and
+   * its assignment's `feeds` are); removed in ticket 4.
    */
   tamsCapture?: TamsCaptureSettings;
   /** What this activation built for replay capture (spec §5.1). INTERNAL parts stripped from responses. */

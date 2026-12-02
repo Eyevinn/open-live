@@ -7,15 +7,15 @@
  * block builder. CouchDB is mocked.
  */
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
-import type { TamsConnectionDoc } from '../db/types.js';
+import type { TamsStorageConnectionDoc } from '../db/types.js';
 
 const OLD_KEY = Buffer.alloc(32, 11).toString('base64');
 const NEW_KEY = Buffer.alloc(32, 12).toString('base64');
 const TOKEN = 'tams-SENTINEL-659-ol81-token';
 
-const docs = new Map<string, TamsConnectionDoc>();
+const docs = new Map<string, TamsStorageConnectionDoc>();
 vi.mock('../db/index.js', () => ({
-  getTamsConnectionsDb: () => ({
+  getStorageConnectionsDb: () => ({
     get: vi.fn(async (id: string) => {
       const d = docs.get(id);
       if (!d) throw Object.assign(new Error('missing'), { statusCode: 404 });
@@ -43,9 +43,9 @@ beforeEach(() => {
   process.env['STORAGE_CONNECTION_KEY'] = NEW_KEY;
 });
 
-function staticDoc(tokenEnc: string): TamsConnectionDoc {
+function staticDoc(tokenEnc: string): TamsStorageConnectionDoc {
   return {
-    _id: 'tamsconn-1', type: 'tams-connection', name: 'gw', gatewayUrl: 'https://tams.example.com',
+    _id: 'tamsconn-1', type: 'storage-connection', kind: 'tams', name: 'gw', gatewayUrl: 'https://tams.example.com',
     authMode: 'static', modeOverridden: false, tokenEnc, createdAt: '', updatedAt: '',
   };
 }

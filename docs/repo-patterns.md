@@ -872,3 +872,22 @@ Until ticket 5 the config file has no `tams` output: `loadConfigData` drops them
 `FileOutputDoc`), so an export never writes one and a production file drops its assignment of one
 like an assignment of a deleted output. The flow generator skips a `tams` assignment explicitly;
 ticket 3 builds its TAMS blocks from the output and the assignment's `feeds`.
+
+## `feeds` on output assignments: source ids, pruned in the same write, one `tams` per production
+
+Since OL-82 ticket 3 (#661) activation reads replay capture from the production's `tams` output
+(settings, `connectionId` → a `kind: 'tams'` storage connection) and that assignment's `feeds`
+(`{ program, sources }`), never from `tamsCapture`/`capture` (still stored until ticket 4, inert).
+`feeds` exists only on `MULTI_FEED_OUTPUT_TYPES` (`tams`), so code that has no `OutputDoc` at hand
+(the production view's `tamsCaptureState`) may treat "the assignment with `feeds`" as the `tams`
+one; anything that can read the output (activation, `tams-status`, the assign route) checks
+`outputType` and treats a `tams` assignment stored without `feeds` as the defaults (program on,
+no sources). `feeds.sources` holds **source ids**, not pads: every write that changes which
+sources are on a production's pads (`POST`/`DELETE …/sources`, `DELETE /sources/:id`) must run
+its new `sources` through `withSourcesPruned()` (`src/lib/output-feeds.ts`) in the **same** doc
+write, or a removed source stays ticked. The assign/PATCH routes write through
+`mutateProductionDoc` (which now returns `{ doc, rev }`) and throw `AssignmentRefusal` from the
+mutate callback for checks that must hold on the fresh doc. The activation guard "output already
+active in another production" skips `tams` like `whep`. The OL-81 parity snapshot
+(`__tests__/tams-ol81-parity.test.ts`) compares against a flow JSON recorded from the OL-81 code
+(`__tests__/fixtures/tams-ol81-parity.json`); never regenerate that fixture from the new code.

@@ -17,8 +17,8 @@
  */
 
 import { config } from '../config.js';
-import { getDb, getTamsConnectionsDb } from '../db/index.js';
-import type { ProductionDoc, TamsConnectionDoc, TamsCredentialKey, TamsCaptureUnavailableReason } from '../db/types.js';
+import { getDb, getStorageConnectionsDb } from '../db/index.js';
+import { isTamsStorageConnection, type ProductionDoc, type StorageConnectionDoc, type TamsCredentialKey, type TamsCaptureUnavailableReason } from '../db/types.js';
 import { StromClientError, type StromClient } from './strom.js';
 import { getOscServiceToken } from './strom-token.js';
 import { DEFAULT_TAMS_OSC_SERVICE_ID, decryptTamsToken, validateTamsTarget } from './tams-connection.js';
@@ -153,7 +153,9 @@ function unavailable(reason: TamsCaptureUnavailableReason, why: string): TamsCon
 }
 
 /**
- * Spec §4.2 (and consult req. 12): the connection exists; its gateway still
+ * Spec §4.2 (and consult req. 12), reading the `tams` output's
+ * `connectionId` (OL-82 spec §5.1 step 3): the connection exists and is a
+ * `kind: 'tams'` storage connection (else `connection-missing`); its gateway still
  * passes `validateTamsTarget` (`osc`: an https host of `oscServiceId`;
  * `static`: never an OSC host; allowlist re-checked); `osc`: `config.oscPat`
  * is set and a SAT for the service can be minted (with the bounded retry);
@@ -164,15 +166,19 @@ export async function resolveTamsConnection(
   ctx: { productionId: string; signal?: AbortSignal },
 ): Promise<TamsConnectionResolution> {
   if (!connectionId) return unavailable('connection-missing', 'no TAMS connection is selected.');
-  let doc: TamsConnectionDoc;
+  let stored: StorageConnectionDoc;
   try {
-    doc = await getTamsConnectionsDb().get(connectionId);
+    stored = await getStorageConnectionsDb().get(connectionId);
   } catch (err) {
     const status = (err as { statusCode?: number } | null)?.statusCode;
     return status === 404
       ? unavailable('connection-missing', 'the selected TAMS connection no longer exists.')
       : unavailable('connection-invalid', 'the TAMS connection could not be read.');
   }
+  if (!isTamsStorageConnection(stored)) {
+    return unavailable('connection-missing', 'the selected storage connection is not a TAMS connection.');
+  }
+  const doc = stored;
 
   let target;
   try {

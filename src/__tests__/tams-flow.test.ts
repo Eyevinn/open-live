@@ -63,26 +63,42 @@ describe('GOP and label', () => {
   });
 });
 
-describe('selectTamsInputs (spec §4.3)', () => {
-  const a = (mixerInput: string, sourceId: string, capture = true) => ({ mixerInput, sourceId, ...(capture ? { capture: true as const } : {}) });
+describe('selectTamsInputs (OL-82 spec §5.2)', () => {
+  const a = (mixerInput: string, sourceId: string) => ({ mixerInput, sourceId });
 
-  it('orders by numeric stored pad, de-duplicates by source (lowest pad wins), then caps', () => {
+  it('captures each chosen source on its lowest pad, ordered by numeric stored pad, then caps', () => {
     const res = selectTamsInputs(
-      [a('video_in_10', 'src-a'), a('video_in_2', 'src-a'), a('video_in_3', 'src-b'), a('video_in_4', 'src-c'), a('video_in_5', 'src-d', false)],
+      [a('video_in_10', 'src-a'), a('video_in_2', 'src-a'), a('video_in_3', 'src-b'), a('video_in_4', 'src-c'), a('video_in_5', 'src-d')],
+      ['src-c', 'src-a', 'src-b'],
       () => true,
       2,
     );
     expect(res.selected.map((s) => s.mixerInput)).toEqual(['video_in_2', 'video_in_3']);
+    // A source on two pads is captured once, with no warning (the duplicate-source reason is gone).
     expect(res.warnings).toEqual([
-      expect.objectContaining({ type: 'tams-capture-skipped', reason: 'duplicate-source', mixerInputs: ['video_in_10'] }),
-      expect.objectContaining({ type: 'tams-capture-skipped', reason: 'capped', mixerInputs: ['video_in_4'] }),
+      { type: 'tams-capture-skipped', reason: 'capped', sourceIds: ['src-c'], mixerInputs: ['video_in_4'], message: expect.stringContaining('video_in_4') },
     ]);
   });
 
-  it('an input without a post-offset tap is not-in-flow and does not claim its source', () => {
-    const res = selectTamsInputs([a('video_in_0', 'src-a'), a('video_in_1', 'src-a')], (mi) => mi !== 'video_in_0', 4);
+  it('the first pad with a post-offset tap captures the source; none with a tap is not-in-flow', () => {
+    const res = selectTamsInputs(
+      [a('video_in_0', 'src-a'), a('video_in_1', 'src-a'), a('video_in_2', 'src-b'), a('video_in_3', 'src-b')],
+      ['src-a', 'src-b'],
+      (mi: string) => mi === 'video_in_1',
+      4,
+    );
     expect(res.selected.map((s) => s.mixerInput)).toEqual(['video_in_1']);
-    expect(res.warnings).toEqual([expect.objectContaining({ reason: 'not-in-flow', mixerInputs: ['video_in_0'] })]);
+    expect(res.warnings).toEqual([
+      expect.objectContaining({ reason: 'not-in-flow', sourceIds: ['src-b'], mixerInputs: ['video_in_2', 'video_in_3'] }),
+    ]);
+  });
+
+  it('an id on no pad is ignored without a warning; duplicates in the choice count once; 0 = program only', () => {
+    expect(selectTamsInputs([a('video_in_0', 'src-a')], ['src-gone', 'src-a', 'src-a'], () => true, 4))
+      .toEqual({ selected: [a('video_in_0', 'src-a')], warnings: [] });
+    const capped = selectTamsInputs([a('video_in_0', 'src-a')], ['src-a'], () => true, 0);
+    expect(capped.selected).toEqual([]);
+    expect(capped.warnings).toEqual([expect.objectContaining({ reason: 'capped', sourceIds: ['src-a'] })]);
   });
 });
 

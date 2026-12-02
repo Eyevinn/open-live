@@ -128,7 +128,7 @@ describe('GET /api/v1/productions/:id/tams-capture', () => {
       defaults: { segmentMs: 1000, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 4 },
       expectedDelayMs: { low: 2500, high: 3700 },
       capability: { state: 'missing', reason: 'This Strom has no TAMS Output' },
-      status: { state: 'off', reason: null, segmentMs: null, connectionId: null, flows: [] },
+      status: { state: 'off', reason: null, segmentMs: null, connectionId: null, outputId: null, flows: [] },
     });
   });
 
