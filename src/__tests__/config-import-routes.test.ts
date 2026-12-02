@@ -16,7 +16,8 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
-  seedTams,
+  seedTamsOutput,
+  seedTamsStorage,
 } from './fixtures/config-export-seed.js';
 
 const TEST_KEY = 'test-secret-key';
@@ -26,7 +27,6 @@ const stores = {
   source: [] as unknown[],
   gateway: [] as unknown[],
   'storage-connection': [] as unknown[],
-  'tams-connection': [] as unknown[],
   graphic: [] as unknown[],
   output: [] as unknown[],
   production: [] as unknown[],
@@ -66,7 +66,6 @@ vi.mock('../db/index.js', () => ({
   getSourcesDb: () => scope('source'),
   getGatewaysDb: () => scope('gateway'),
   getStorageConnectionsDb: () => scope('storage-connection'),
-  getTamsConnectionsDb: () => scope('tams-connection'),
   getGraphicsDb: () => scope('graphic'),
   getOutputsDb: () => scope('output'),
   getIntercomConnectionDb: () => intercomDb,
@@ -103,10 +102,9 @@ beforeAll(async () => {
 function seed(): void {
   stores.source = seedSources();
   stores.gateway = seedGateways();
-  stores['storage-connection'] = seedStorage();
-  stores['tams-connection'] = seedTams();
+  stores['storage-connection'] = [...seedStorage(), ...seedTamsStorage()];
   stores.graphic = seedGraphics();
-  stores.output = seedOutputs();
+  stores.output = [...seedOutputs(), seedTamsOutput()];
   stores.production = [seedProduction()];
   intercomDoc = seedIntercom();
 }
@@ -203,6 +201,7 @@ describe('POST /api/v1/config/import/plan', () => {
     for (const item of items) expect(item.status, item.ref).toBe('new');
     expect(items.find((i) => i.ref === 'output-rtmp')!.needsSecret).toEqual(['rtmp.streamKey']);
     expect(items.find((i) => i.ref === 'stconn-clips')!.needsSecret).toEqual(['secretKey']);
+    expect(items.find((i) => i.ref === 'stconn-tams-static')!.needsSecret).toEqual(['token']);
     expect(items.find((i) => i.ref === 'src-srt')!.needsSecret).toEqual(['passphrase']);
     expectNoWrites();
   });
@@ -215,7 +214,10 @@ describe('POST /api/v1/config/import/plan', () => {
       if (typeof s['address'] === 'string') s['address'] = stripPass(s['address']);
       delete s['authHeaderValueEnc'];
     }
-    for (const c of stores['storage-connection'] as Array<Record<string, unknown>>) delete c['secretKeyEnc'];
+    for (const c of stores['storage-connection'] as Array<Record<string, unknown>>) {
+      delete c['secretKeyEnc'];
+      delete c['tokenEnc'];
+    }
     for (const o of stores.output as Array<Record<string, unknown> & { rtmp?: Record<string, unknown> }>) {
       if (typeof o['url'] === 'string') o['url'] = stripPass(o['url']);
       if (o.rtmp) delete o.rtmp['streamKeyEnc'];
@@ -235,6 +237,7 @@ describe('POST /api/v1/config/import/plan', () => {
     expect(secrets).toMatchObject({
       'src-srt': ['passphrase'],
       'stconn-clips': ['secretKey'],
+      'stconn-tams-static': ['token'],
       'intercom-connection': ['apiKey', 'whipKey'],
       'output-rtmp': ['rtmp.streamKey'],
       'output-srt': ['passphrase'],
@@ -248,6 +251,14 @@ describe('POST /api/v1/config/import/plan', () => {
     const res = await postPlan(exp.json());
     expect(res.statusCode).toBe(200);
     expect(res.json().production).toEqual({ ref: 'prod-show', name: 'Evening show', nameTaken: true, existingId: 'prod-show', existingActive: true });
+    expectNoWrites();
+  });
+
+  it('refuses an OL-81 layout file (tams section) with a clear 400 (OL-82 §6)', async () => {
+    const file = { ...(await exportIo()), tams: [] };
+    const res = await postPlan(file);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain('OL-81');
     expectNoWrites();
   });
 

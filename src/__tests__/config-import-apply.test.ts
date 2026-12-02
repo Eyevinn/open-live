@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import type { S3StorageConnectionDoc } from '../db/types.js';
 import { assignedAddress, buildConfigImport, restoredName } from '../lib/config-import-apply.js';
 import { buildIoConfigFile, buildProductionConfigFile, IO_SECTIONS } from '../lib/config-file.js';
 import type { PlanData } from '../lib/config-import-plan.js';
@@ -88,7 +89,7 @@ describe('buildConfigImport', () => {
     const file = buildIoConfigFile(data, [...IO_SECTIONS]);
     const rtmp = data.outputs.find((o) => o._id === 'output-rtmp')!;
     rtmp.name = 'YouTube old';
-    const storage = data.storage.find((s) => s._id === 'stconn-clips')!;
+    const storage = (data.storage.find((s) => s._id === 'stconn-clips') as S3StorageConnectionDoc);
     storage.region = 'us-west-2';
     data.productions[0]!.status = 'inactive'; // output-rtmp is assigned to it
     const built = buildConfigImport({ file, resolutions: { 'output-rtmp': 'replace', 'stconn-clips': 'replace' } }, data, opts);
@@ -105,7 +106,7 @@ describe('buildConfigImport', () => {
     const data = seeded();
     const file = buildIoConfigFile(data, ['storage']);
     // Another connection with the same name but a different endpoint: replacing it must not keep its key.
-    data.storage = [{ ...data.storage[0]!, _id: 'stconn-other', endpoint: 'other.example.com', secretKeyEnc: 'encv1:other' }];
+    data.storage = [{ ...(data.storage[0] as S3StorageConnectionDoc), _id: 'stconn-other', endpoint: 'other.example.com', secretKeyEnc: 'encv1:other' }];
     const built = buildConfigImport({ file, resolutions: { 'stconn-clips': 'replace' } }, data, opts);
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -126,7 +127,7 @@ describe('buildConfigImport', () => {
     expect(built.result.needsSecret).toEqual([]);
 
     // The same item without its stored secret does ask for it.
-    data.storage.find((s) => s._id === 'stconn-clips')!.secretKeyEnc = '';
+    (data.storage.find((s) => s._id === 'stconn-clips') as S3StorageConnectionDoc).secretKeyEnc = '';
     const again = buildConfigImport({ file }, data, opts);
     expect(again.ok && again.result.needsSecret).toEqual([{ kind: 'storage', id: 'stconn-clips', fields: ['secretKey'] }]);
   });

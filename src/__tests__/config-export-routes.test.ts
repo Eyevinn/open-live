@@ -21,7 +21,8 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
-  seedTams,
+  seedTamsOutput,
+  seedTamsStorage,
 } from './fixtures/config-export-seed.js';
 
 const TEST_KEY = 'test-secret-key';
@@ -32,7 +33,6 @@ const stores = {
   source: [] as unknown[],
   gateway: [] as unknown[],
   'storage-connection': [] as unknown[],
-  'tams-connection': [] as unknown[],
   graphic: [] as unknown[],
   output: [] as unknown[],
 };
@@ -76,7 +76,6 @@ vi.mock('../db/index.js', () => ({
   getSourcesDb: () => scope('source'),
   getGatewaysDb: () => scope('gateway'),
   getStorageConnectionsDb: () => scope('storage-connection'),
-  getTamsConnectionsDb: () => scope('tams-connection'),
   getGraphicsDb: () => scope('graphic'),
   getOutputsDb: () => scope('output'),
   getIntercomConnectionDb: () => intercomDb,
@@ -114,10 +113,9 @@ beforeEach(() => {
   dbDown = false;
   stores.source = seedSources();
   stores.gateway = seedGateways();
-  stores['storage-connection'] = seedStorage();
-  stores['tams-connection'] = seedTams();
+  stores['storage-connection'] = [...seedStorage(), ...seedTamsStorage()];
   stores.graphic = seedGraphics();
-  stores.output = seedOutputs();
+  stores.output = [...seedOutputs(), seedTamsOutput()];
   intercomDoc = seedIntercom();
   productions.clear();
   const prod = seedProduction();
@@ -146,7 +144,8 @@ describe('GET /api/v1/config/export', () => {
     expect(file).toMatchObject({ format: 'open-live-config', schemaVersion: 1, kind: 'io' });
     expect(typeof file.openLiveVersion).toBe('string');
     expect(Number.isNaN(Date.parse(file.exportedAt))).toBe(false);
-    expect(file.sections).toEqual(['sources', 'gateways', 'storage', 'intercom', 'tams', 'graphics', 'outputs', 'recordings']);
+    expect(file.sections).toEqual(['sources', 'gateways', 'storage', 'intercom', 'graphics', 'outputs', 'recordings']);
+    expect(file).not.toHaveProperty('tams');
     for (const s of file.sections) expect(file[s].length, s).toBeGreaterThan(0);
 
     // The known stream key, S3 secret, SRT passphrases and HTML auth header value are nowhere in the file…
@@ -165,12 +164,16 @@ describe('GET /api/v1/config/export', () => {
     expect(byRef(file.outputs, 'output-srt')['passphraseSet']).toBe(true);
     expect(byRef(file.sources, 'src-html')['secretSet']).toBe(true);
     expect(file.intercom[0]).toMatchObject({ secretSet: true, whipKeySet: true });
-    // TAMS connections (OL-81): the static token becomes secretSet.
-    expect(byRef(file.tams, 'tamsconn-static')).toEqual({
-      ref: 'tamsconn-static', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
+    // TAMS (OL-82 §6): gateways are `tams` storage items, the static token becomes secretSet.
+    expect(byRef(file.storage, 'stconn-tams-static')).toEqual({
+      ref: 'stconn-tams-static', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
       modeOverridden: true, secretSet: true,
     });
-    expect(byRef(file.tams, 'tamsconn-osc')).toMatchObject({ authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', secretSet: false });
+    expect(byRef(file.storage, 'stconn-tams-osc')).toMatchObject({ kind: 'tams', authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', secretSet: false });
+    expect(byRef(file.storage, 'stconn-clips')['kind']).toBe('s3');
+    expect(byRef(file.outputs, 'output-tams')).toEqual({
+      ref: 'output-tams', name: 'Replay', outputType: 'tams', storageRef: 'stconn-tams-static', tams: { segmentMs: 500, container: 'mpegts' },
+    });
   });
 
   it('exports only the requested sections (comma-separated, any order)', async () => {
@@ -178,8 +181,10 @@ describe('GET /api/v1/config/export', () => {
     expect(res.statusCode).toBe(200);
     const file = res.json();
     expect(file.sections).toEqual(['graphics', 'outputs']);
+    // `storage` is written too, holding only the tams connection the tams output points at.
     expect(Object.keys(file).filter((k) => ['sources', 'gateways', 'storage', 'intercom', 'graphics', 'outputs', 'recordings'].includes(k)).sort())
-      .toEqual(['graphics', 'outputs']);
+      .toEqual(['graphics', 'outputs', 'storage']);
+    expect(file.storage.map((s: { ref: string }) => s.ref)).toEqual(['stconn-tams-static']);
   });
 
   it('accepts a repeated sections parameter', async () => {
@@ -194,6 +199,19 @@ describe('GET /api/v1/config/export', () => {
     expect(res.json().error).toContain('bogus');
   });
 
+  it('returns 400 for the removed tams section (OL-82 §6)', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/config/export?sections=tams', headers: AUTH });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain('tams');
+  });
+
+  it('writes the tams storage connection a tams output uses when storage is not ticked', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/config/export?sections=outputs', headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    const file = res.json();
+    expect(file.storage.map((s: { ref: string }) => s.ref)).toEqual(['stconn-tams-static']);
+  });
+
   it('returns 400 for an empty sections list', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/config/export?sections=', headers: AUTH });
     expect(res.statusCode).toBe(400);
@@ -203,35 +221,6 @@ describe('GET /api/v1/config/export', () => {
     dbDown = true;
     const res = await app.inject({ method: 'GET', url: '/api/v1/config/export', headers: AUTH });
     expect(res.statusCode).toBe(503);
-  });
-});
-
-describe('tams outputs stay out of config files until OL-82 ticket 5', () => {
-  function addTamsOutput(): void {
-    stores.output = [...seedOutputs(), {
-      _id: 'output-tams', type: 'output', name: 'Replay', outputType: 'tams', connectionId: 'stconn-T',
-      tams: { segmentMs: 1000 }, createdAt: 'x', updatedAt: 'x',
-    }];
-    const prod = productions.get('prod-show')!;
-    productions.set(prod._id, { ...prod, outputAssignments: [...(prod.outputAssignments ?? []), { outputId: 'output-tams' }] });
-  }
-
-  it('the I/O export leaves a tams output out', async () => {
-    addTamsOutput();
-    const res = await app.inject({ method: 'GET', url: '/api/v1/config/export', headers: AUTH });
-    expect(res.statusCode).toBe(200);
-    expect(res.body).not.toContain('output-tams');
-    const file = res.json();
-    expect([...file.outputs, ...file.recordings].map((o: { outputType: string }) => o.outputType)).not.toContain('tams');
-  });
-
-  it('the production export drops its assignment of a tams output', async () => {
-    addTamsOutput();
-    const res = await app.inject({ method: 'GET', url: '/api/v1/productions/prod-show/config/export', headers: AUTH });
-    expect(res.statusCode).toBe(200);
-    const file = res.json();
-    expect(file.production.outputAssignments.map((o: { outputRef: string }) => o.outputRef)).not.toContain('output-tams');
-    expect(res.body).not.toContain('output-tams');
   });
 });
 
@@ -277,9 +266,16 @@ describe('GET /api/v1/productions/:id/config/export', () => {
     expect(deps.recordings[0].storageRef).toBe('stconn-rec');
     expect(storageRefs.has('stconn-rec')).toBe(true);
     expect(storageRefs.has('stconn-clips')).toBe(true);
-    // Replay capture (OL-81): settings with the connection by name, the capture flag, no run state.
-    expect(file.production.tamsCapture).toEqual({ enabled: true, connectionName: 'Venue TAMS', segmentMs: 500, container: 'mpegts' });
-    expect(file.production.sources.find((a: { mixerInput: string }) => a.mixerInput === 'video_in_3')).toMatchObject({ capture: true });
-    expect(file.production.sources.find((a: { mixerInput: string }) => a.mixerInput === 'video_in_0')).not.toHaveProperty('capture');
+    // TAMS (OL-82 §6): the tams output with its connection, and the assignment's feeds by
+    // reference; a feed source with no document left is dropped like its pad.
+    expect(storageRefs.has('stconn-tams-static')).toBe(true);
+    expect(storageRefs.has('stconn-tams-osc')).toBe(false);
+    expect(deps.outputs.find((o: { ref: string }) => o.ref === 'output-tams')).toMatchObject({ outputType: 'tams', storageRef: 'stconn-tams-static' });
+    expect(file.production.outputAssignments.find((o: { outputRef: string }) => o.outputRef === 'output-tams')).toEqual({
+      outputRef: 'output-tams', feeds: { program: true, sources: [{ sourceRef: 'src-srt' }, { builtinSource: 'Whip' }] },
+    });
+    expect(file.production.outputAssignments.find((o: { outputRef: string }) => o.outputRef === 'output-srt')).toEqual({ outputRef: 'output-srt' });
+    expect(file.production).not.toHaveProperty('tamsCapture');
+    for (const a of file.production.sources) expect(a).not.toHaveProperty('capture');
   });
 });

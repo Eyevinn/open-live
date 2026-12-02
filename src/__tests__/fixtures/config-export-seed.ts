@@ -10,12 +10,12 @@ import type {
   GatewayDoc,
   GraphicDoc,
   IntercomConnectionDoc,
+  OutputDoc,
   ProductionDoc,
   SourceDoc,
   S3StorageConnectionDoc,
-  TamsConnectionDoc,
+  TamsStorageConnectionDoc,
 } from '../../db/types.js';
-import type { FileOutputDoc } from '../../lib/config-file.js';
 
 export const SECRETS = {
   srtSourcePassphrase: 'SrtSourcePass-7f3a9c',
@@ -132,19 +132,30 @@ export function seedIntercom(): IntercomConnectionDoc {
   };
 }
 
-/** TAMS connections (OL-81): one OSC, one static with a token stored in the worst case (plaintext). */
-export function seedTams(): TamsConnectionDoc[] {
+/**
+ * `tams` storage connections (OL-82): one OSC, one static with a token stored
+ * in the worst case (plaintext).
+ */
+export function seedTamsStorage(): TamsStorageConnectionDoc[] {
   return [
     {
-      _id: 'tamsconn-osc', type: 'tams-connection', name: 'OSC replay store',
+      _id: 'stconn-tams-osc', type: 'storage-connection', kind: 'tams', name: 'OSC replay store',
       gatewayUrl: 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io', authMode: 'osc', modeOverridden: false,
       oscServiceId: 'eyevinn-tams-gateway', createdAt: T, updatedAt: T,
     },
     {
-      _id: 'tamsconn-static', type: 'tams-connection', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com',
+      _id: 'stconn-tams-static', type: 'storage-connection', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com',
       authMode: 'static', modeOverridden: true, tokenEnc: SECRETS.tamsToken, createdAt: T, updatedAt: T,
     },
   ];
+}
+
+/** A `tams` output writing to the static `tams` connection (OL-82). */
+export function seedTamsOutput(): OutputDoc {
+  return {
+    _id: 'output-tams', type: 'output', name: 'Replay', outputType: 'tams', connectionId: 'stconn-tams-static',
+    tams: { segmentMs: 500, container: 'mpegts' }, createdAt: T, updatedAt: T,
+  };
 }
 
 export function seedGraphics(): GraphicDoc[] {
@@ -154,7 +165,7 @@ export function seedGraphics(): GraphicDoc[] {
   ];
 }
 
-export function seedOutputs(): FileOutputDoc[] {
+export function seedOutputs(): OutputDoc[] {
   return [
     {
       _id: 'output-srt', type: 'output', name: 'Program SRT', outputType: 'mpegtssrt',
@@ -182,11 +193,15 @@ export function seedProduction(): ProductionDoc {
       { sourceId: 'src-srt', mixerInput: 'video_in_0', record: 'transcode' },
       { sourceId: 'src-clip', mixerInput: 'video_in_1', commentatorPreview: true },
       { sourceId: 'src-gw', mixerInput: 'video_in_2', returnFeed: { synced: 'program-minus' } },
-      { sourceId: 'Whip', mixerInput: 'video_in_3', capture: true },
+      { sourceId: 'Whip', mixerInput: 'video_in_3' },
       { sourceId: 'src-deleted', mixerInput: 'video_in_4' },
     ],
     graphicAssignments: [{ graphicId: 'gfx-score', dskInput: 'dsk_in_0' }, { graphicId: 'gfx-gone', dskInput: 'dsk_in_1' }],
-    outputAssignments: [{ outputId: 'output-srt' }, { outputId: 'output-rtmp' }, { outputId: 'output-rec' }, { outputId: 'output-gone' }],
+    outputAssignments: [
+      { outputId: 'output-srt' }, { outputId: 'output-rtmp' }, { outputId: 'output-rec' }, { outputId: 'output-gone' },
+      // A `tams` output (in the data only with `seedTamsOutput()`); `src-deleted` has no source document.
+      { outputId: 'output-tams', feeds: { program: true, sources: ['src-srt', 'Whip', 'src-deleted'] } },
+    ],
     whepOutputUrls: [{ outputId: 'output-whep', url: RUNTIME_VALUES.whepOutputUrl }],
     pipConfigs: [{ bg: 0, zones: [{ rect: { x: 0.6, y: 0.6, w: 0.3, h: 0.3 }, capacity: 1, sources: [1] }], transforms: {} }],
     stromFlowId: RUNTIME_VALUES.stromFlowId,
@@ -221,9 +236,8 @@ export function seedProduction(): ProductionDoc {
     activationWarnings: [{ type: 'recording-no-audio', message: 'runtime warning' }],
     activatedAt: T,
     gpuHours: { '2026-11-01T10': 1 },
-    tamsCapture: { enabled: true, connectionId: 'tamsconn-static', segmentMs: 500, container: 'mpegts' },
     tamsCaptureRun: {
-      connectionId: 'tamsconn-static', segmentMs: 500, credential: 'n/a',
+      connectionId: 'stconn-tams-static', segmentMs: 500, credential: 'n/a',
       flows: [{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'prod-show/pgm', label: 'Evening show – PGM', blockId: RUNTIME_VALUES.tamsBlockId }],
     },
     tamsCredentialKeys: [{ stromFlowId: RUNTIME_VALUES.tamsFlowKey, retireAt: null }],

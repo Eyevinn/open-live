@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import type { S3StorageConnectionDoc } from '../db/types.js';
 import {
   CONFIG_FILE_FORMAT,
   CONFIG_SCHEMA_VERSION,
@@ -144,7 +145,7 @@ describe('buildIoConfigFile', () => {
 
   it('reports secretSet false when no secret is stored', () => {
     const data = seedData();
-    data.storage[0]!.secretKeyEnc = '';
+    (data.storage[0] as S3StorageConnectionDoc).secretKeyEnc = '';
     data.outputs.find((o) => o._id === 'output-rtmp')!.rtmp!.streamKeyEnc = undefined;
     data.sources.find((s) => s._id === 'src-html')!.authHeaderValueEnc = undefined;
     data.intercom = { ...data.intercom!, mode: 'osc', tokenEnc: undefined, whipKeyEnc: undefined };
@@ -223,7 +224,7 @@ describe('buildProductionConfigFile', () => {
       { sourceRef: 'src-srt', mixerInput: 'video_in_0', record: 'transcode' },
       { sourceRef: 'src-clip', mixerInput: 'video_in_1', commentatorPreview: true },
       { sourceRef: 'src-gw', mixerInput: 'video_in_2', returnFeed: { synced: 'program-minus' } },
-      { builtinSource: 'Whip', mixerInput: 'video_in_3', capture: true },
+      { builtinSource: 'Whip', mixerInput: 'video_in_3' },
     ]);
     expect(production.graphicAssignments).toEqual([{ graphicRef: 'gfx-score', dskInput: 'dsk_in_0' }]);
     expect(production.graphics).toEqual([{ ref: 'ovl-lower', name: 'Lower third', template: 'lower-third', params: { title: 'Host' } }]);

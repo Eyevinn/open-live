@@ -15,9 +15,10 @@
  *         updates the existing item in place (same id), keepBoth creates
  *         `"<name> (restored)"` or the next free `(restored N)`.
  *     Ids for created items are chosen here, so `refMap` is complete before
- *     anything is written and every reference (production assignments, a
- *     clip source's or recording output's storage connection, a source's
- *     gateway, a macro's `overlayId`) is rewritten through it.
+ *     anything is written and every reference (production assignments and
+ *     their `feeds`, a clip source's, recording output's or `tams` output's
+ *     storage connection, a source's gateway, a macro's `overlayId`) is
+ *     rewritten through it.
  *  2. `executeConfigImport(writes, log)` — performs the writes in order. On
  *     the first failure it deletes what it created and restores the earlier
  *     version of what it replaced, newest first, and reports the failure.
@@ -43,7 +44,6 @@ import {
   getOutputsDb,
   getSourcesDb,
   getStorageConnectionsDb,
-  getTamsConnectionsDb,
 } from '../db/index.js';
 import type {
   GatewayDoc,
@@ -53,15 +53,16 @@ import type {
   Macro,
   MacroAction,
   OutputDoc,
+  OutputType,
   ProductionDoc,
+  ProductionOutputAssignment,
   ProductionSourceAssignment,
   SourceDoc,
   StorageConnectionDoc,
   S3StorageConnectionDoc,
-  TamsCaptureSettings,
-  TamsConnectionDoc,
+  TamsStorageConnectionDoc,
 } from '../db/types.js';
-import { storageKind } from '../db/types.js';
+import { MULTI_FEED_OUTPUT_TYPES, storageKind } from '../db/types.js';
 import type { PipConfig } from './strom.js';
 import { validateTarget } from '../routes/intercom-connection.js';
 import { validateEndpoint } from '../routes/storage-connections.js';
@@ -76,13 +77,13 @@ import {
   type ProductionItem,
   type SourceItem,
   type StorageItem,
-  type TamsItem,
-  type FileOutputDoc,
+  type S3StorageItem,
+  type TamsStorageItem,
+  tamsSettingsItem,
   toIntercomItem,
   toOutputItem,
   toSourceItem,
   toStorageItem,
-  toTamsItem,
 } from './config-file.js';
 import {
   analyseConfigImport,
@@ -90,8 +91,8 @@ import {
   type AnalysedItem,
   type PlanData,
   type PlanItemKind,
-  tamsConnectionByName,
 } from './config-import-plan.js';
+import { DEFAULT_TAMS_FEEDS } from './output-feeds.js';
 import { validateTamsTarget } from './tams-connection.js';
 import { generateGatewayToken } from './gateway-token.js';
 import { INTERCOM_CONNECTION_DOC_ID } from './intercom-connection.js';
@@ -144,9 +145,9 @@ export interface ApplyResult {
 // Writes
 // ---------------------------------------------------------------------------
 
-export type DocKind = 'source' | 'gateway' | 'storage' | 'intercom' | 'tams' | 'graphic' | 'output' | 'production';
+export type DocKind = 'source' | 'gateway' | 'storage' | 'intercom' | 'graphic' | 'output' | 'production';
 
-type AnyDoc = SourceDoc | GatewayDoc | StorageConnectionDoc | IntercomConnectionDoc | TamsConnectionDoc | GraphicDoc | OutputDoc | ProductionDoc;
+type AnyDoc = SourceDoc | GatewayDoc | StorageConnectionDoc | IntercomConnectionDoc | GraphicDoc | OutputDoc | ProductionDoc;
 
 /**
  * An SRT address the write must resolve on the shared Strom (listener port /
@@ -187,7 +188,6 @@ const DOC_KIND: Record<PlanItemKind, DocKind> = {
   gateway: 'gateway',
   storage: 'storage',
   intercom: 'intercom',
-  tams: 'tams',
   graphic: 'graphic',
   output: 'output',
   recording: 'output',
@@ -198,7 +198,6 @@ const ID_PREFIX: Record<DocKind, string> = {
   gateway: 'gw',
   storage: 'stconn',
   intercom: '',
-  tams: 'tamsconn',
   graphic: 'gfx',
   output: 'output',
   production: 'prod',
@@ -369,7 +368,7 @@ class ImportBuilder {
   };
   private readonly gatewaysById: Map<string, GatewayDoc>;
   /** Names in use per document namespace (outputs and recordings share one). */
-  private readonly names: Record<'source' | 'gateway' | 'storage' | 'tams' | 'graphic' | 'output', Set<string>>;
+  private readonly names: Record<'source' | 'gateway' | 'storage' | 'graphic' | 'output', Set<string>>;
   /** Created gateways, so restored gateway sources can be linked back to their input. */
   private readonly createdGateways = new Map<string, GatewayDoc>();
 
@@ -385,7 +384,6 @@ class ImportBuilder {
       source: new Set(data.sources.map((d) => d.name)),
       gateway: new Set(data.gateways.map((d) => d.name)),
       storage: new Set(data.storage.map((d) => d.name)),
-      tams: new Set((data.tams ?? []).map((d) => d.name)),
       graphic: new Set(data.graphics.map((d) => d.name)),
       output: new Set(data.outputs.map((d) => d.name)),
     };
@@ -394,7 +392,7 @@ class ImportBuilder {
   build(items: AnalysedItem[], production: ProductionItem | undefined, target: ProductionDoc | undefined) {
     // References are resolved in the order the plan matched them: gateways and
     // storage first, then what points at them.
-    const order: PlanItemKind[] = ['gateway', 'storage', 'source', 'intercom', 'tams', 'graphic', 'output', 'recording'];
+    const order: PlanItemKind[] = ['gateway', 'storage', 'source', 'intercom', 'graphic', 'output', 'recording'];
     for (const kind of order) {
       for (const a of items) if (a.line.kind === kind) this.item(a);
     }
@@ -447,7 +445,6 @@ class ImportBuilder {
       kind === 'source' ? this.data.sources
       : kind === 'gateway' ? this.data.gateways
       : kind === 'storage' ? this.data.storage
-      : kind === 'tams' ? (this.data.tams ?? [])
       : kind === 'graphic' ? this.data.graphics
       // The intercom connection has no name; callers fall back to the file's name (its URL).
       : kind === 'intercom' ? []
@@ -508,7 +505,6 @@ class ImportBuilder {
       case 'gateway': return this.data.gateways.find((d) => d._id === id);
       case 'storage': return this.data.storage.find((d) => d._id === id);
       case 'intercom': return this.data.intercom?._id === id ? this.data.intercom : undefined;
-      case 'tams': return (this.data.tams ?? []).find((d) => d._id === id);
       case 'graphic': return this.data.graphics.find((d) => d._id === id);
       default: return this.data.outputs.find((d) => d._id === id);
     }
@@ -518,11 +514,10 @@ class ImportBuilder {
   private project(kind: PlanItemKind, doc: AnyDoc): unknown {
     switch (kind) {
       case 'source': return toSourceItem(doc as SourceDoc, this.gatewaysById);
-      case 'storage': return toStorageItem(doc as S3StorageConnectionDoc);
+      case 'storage': return toStorageItem(doc as StorageConnectionDoc);
       case 'intercom': return toIntercomItem(doc as IntercomConnectionDoc);
-      case 'tams': return toTamsItem(doc as TamsConnectionDoc);
       case 'output':
-      case 'recording': return toOutputItem(doc as FileOutputDoc);
+      case 'recording': return toOutputItem(doc as OutputDoc);
       default: return {};
     }
   }
@@ -549,7 +544,6 @@ class ImportBuilder {
       case 'storage': return { doc: this.storageDoc(id, item as StorageItem, name, previous as StorageConnectionDoc | undefined) };
       case 'source': return this.sourceDoc(id, item as SourceItem, name, previous as SourceDoc | undefined);
       case 'intercom': return { doc: this.intercomDoc(item as IntercomItem, previous as IntercomConnectionDoc | undefined) };
-      case 'tams': return { doc: this.tamsDoc(id, item as TamsItem, name, previous as TamsConnectionDoc | undefined) };
       case 'graphic': return { doc: this.graphicDoc(id, item as GraphicItem, name, previous as GraphicDoc | undefined) };
       default: return this.outputDoc(id, item as OutputItem, name, previous as OutputDoc | undefined);
     }
@@ -566,13 +560,20 @@ class ImportBuilder {
     return doc;
   }
 
-  private storageDoc(id: string, item: StorageItem, name: string, prior: StorageConnectionDoc | undefined): S3StorageConnectionDoc {
-    // A `tams` connection is never in the plan data (`loadConfigData` keeps only
-    // `s3`, OL-82 ticket 1); refuse to write an S3 item over one regardless.
+  /**
+   * A storage connection of either kind. The plan matches only within a kind
+   * (`kind` is immutable), so a replace across kinds is refused regardless.
+   */
+  private storageDoc(id: string, item: StorageItem, name: string, prior: StorageConnectionDoc | undefined): StorageConnectionDoc {
     check(`storage "${item.ref}"`, () => {
-      if (prior && storageKind(prior) !== 's3') throw new Error('the existing connection is a tams connection');
+      if (prior && storageKind(prior) !== item.kind) throw new Error(`the existing connection is a ${storageKind(prior)} connection`);
     });
-    const previous = prior as S3StorageConnectionDoc | undefined;
+    return item.kind === 'tams'
+      ? this.tamsStorageDoc(id, item, name, prior as TamsStorageConnectionDoc | undefined)
+      : this.s3StorageDoc(id, item, name, prior as S3StorageConnectionDoc | undefined);
+  }
+
+  private s3StorageDoc(id: string, item: S3StorageItem, name: string, previous: S3StorageConnectionDoc | undefined): S3StorageConnectionDoc {
     let endpoint = '';
     let useSsl = item.useSsl;
     check(`storage "${item.ref}"`, () => {
@@ -582,7 +583,7 @@ class ImportBuilder {
     // The secret key is kept only for the same endpoint and access key: it is never sent somewhere new.
     const keep = !!previous && item.secretSet && previous.endpoint === endpoint && previous.accessKey === item.accessKey;
     return {
-      _id: id, ...this.rev(previous), type: 'storage-connection', name, endpoint, useSsl, region: item.region,
+      _id: id, ...this.rev(previous), type: 'storage-connection', kind: 's3', name, endpoint, useSsl, region: item.region,
       accessKey: item.accessKey, secretKeyEnc: keep ? previous.secretKeyEnc : '',
       ...(item.defaultBucket ? { defaultBucket: item.defaultBucket } : {}),
       role: item.role, ...this.stamp(previous),
@@ -685,14 +686,20 @@ class ImportBuilder {
   }
 
   /**
-   * A TAMS connection (OL-81), checked like `POST /api/v1/tams-connections`
-   * (SSRF gate against `TRUSTED_TAMS_HOSTS`, osc/static cross-field rules). A
-   * stored static token is kept only on replace, when the file says one is set,
-   * and the gateway origin is unchanged in static mode (as the PATCH route).
+   * A `tams` storage connection, checked like `POST /api/v1/storage-connections`
+   * with `kind: 'tams'` (SSRF gate against `TRUSTED_TAMS_HOSTS`, osc/static
+   * cross-field rules). A stored static token is kept only on replace, when the
+   * file says one is set, and the gateway origin is unchanged in static mode
+   * (as the PATCH route): a token is never sent to a new host.
    */
-  private tamsDoc(id: string, item: TamsItem, name: string, previous: TamsConnectionDoc | undefined): TamsConnectionDoc {
+  private tamsStorageDoc(
+    id: string,
+    item: TamsStorageItem,
+    name: string,
+    previous: TamsStorageConnectionDoc | undefined,
+  ): TamsStorageConnectionDoc {
     let target!: ReturnType<typeof validateTamsTarget>;
-    check(`tams "${item.ref}"`, () => {
+    check(`storage "${item.ref}"`, () => {
       target = validateTamsTarget({
         gatewayUrl: item.gatewayUrl,
         ...(item.modeOverridden ? { authMode: item.authMode } : {}),
@@ -703,7 +710,7 @@ class ImportBuilder {
       item.secretSet && target.authMode === 'static' && previous?.authMode === 'static' && previous.tokenEnc &&
       originOf(previous.gatewayUrl) === originOf(target.gatewayUrl);
     return {
-      _id: id, ...this.rev(previous), type: 'tams-connection', name, gatewayUrl: target.gatewayUrl,
+      _id: id, ...this.rev(previous), type: 'storage-connection', kind: 'tams', name, gatewayUrl: target.gatewayUrl,
       authMode: target.authMode, modeOverridden: target.modeOverridden,
       ...(target.oscServiceId ? { oscServiceId: target.oscServiceId } : {}),
       ...(keep ? { tokenEnc: previous.tokenEnc } : {}),
@@ -742,6 +749,16 @@ class ImportBuilder {
       if (connectionId) doc.connectionId = connectionId;
       return { doc };
     }
+    if (item.outputType === 'tams') {
+      // As `POST /api/v1/outputs`: the connection must be a `tams` storage connection.
+      const connectionId = this.ref(item.storageRef);
+      check(what, () => {
+        if (!connectionId || this.storageKindOf(connectionId) !== 'tams') throw new Error('A tams output needs a tams storage connection');
+      });
+      doc.connectionId = connectionId;
+      doc.tams = tamsSettingsItem(item.tams);
+      return { doc };
+    }
     if (item.url === undefined) return { doc };
     if (!SRT_OUTPUT_TYPES.has(item.outputType)) {
       doc.url = item.url;
@@ -751,6 +768,19 @@ class ImportBuilder {
     const passphraseParam = item.passphraseSet && previous ? storedPassphraseParam(previous.url) : undefined;
     doc.url = withParam(item.url, passphraseParam);
     return { doc, srt: { address: item.url, ...(passphraseParam ? { passphraseParam } : {}), ...(previous?.url ? { keepFrom: previous.url } : {}) } };
+  }
+
+  /** The kind of the storage connection an id resolves to: one this apply writes, else a stored one. */
+  private storageKindOf(id: string): 's3' | 'tams' | undefined {
+    const written = this.writes.find((w) => w.kind === 'storage' && w.doc._id === id)?.doc as StorageConnectionDoc | undefined;
+    const doc = written ?? this.data.storage.find((d) => d._id === id);
+    return doc ? storageKind(doc) : undefined;
+  }
+
+  /** The type of the output an id resolves to: one this apply writes, else a stored one. */
+  private outputTypeOf(id: string): OutputType | undefined {
+    const written = this.writes.find((w) => w.kind === 'output' && w.doc._id === id)?.doc as OutputDoc | undefined;
+    return (written ?? this.data.outputs.find((d) => d._id === id))?.outputType;
   }
 
   // ---- Production -----------------------------------------------------------
@@ -775,11 +805,10 @@ class ImportBuilder {
         ...(a.returnFeed ? { returnFeed: a.returnFeed } : {}),
         ...(a.commentatorPreview !== undefined ? { commentatorPreview: a.commentatorPreview } : {}),
         ...(a.record !== undefined ? { record: a.record } : {}),
-        ...(a.capture === true ? { capture: true as const } : {}),
       }];
     });
     const graphicAssignments = prod.graphicAssignments.map((g) => ({ graphicId: this.ref(g.graphicRef)!, dskInput: g.dskInput }));
-    const outputAssignments = prod.outputAssignments.map((o) => ({ outputId: this.ref(o.outputRef)! }));
+    const outputAssignments = this.outputAssignments(prod, sources, sourceId);
     const macros: Macro[] = prod.macros.map((m) => {
       const id = this.newId('macro');
       this.result.refMap[m.ref] = id;
@@ -806,7 +835,6 @@ class ImportBuilder {
       macros,
       pipConfigs: prod.pipConfigs as unknown as PipConfig[],
     };
-    const tamsCapture = this.tamsCapture(prod);
 
     if (target) {
       const doc: ProductionDoc = { ...target, ...settings, updatedAt: this.now };
@@ -814,8 +842,6 @@ class ImportBuilder {
       else delete doc.values;
       if (prod.audioProcessing) doc.audioProcessing = prod.audioProcessing as ProductionDoc['audioProcessing'];
       else delete doc.audioProcessing;
-      if (tamsCapture) doc.tamsCapture = tamsCapture;
-      else delete doc.tamsCapture;
       this.result.refMap[prod.ref] = target._id;
       this.writes.push({ op: 'replace', kind: 'production', doc, previous: target });
       this.result.replaced.push(this.entry('production', prod.ref, target._id, target.name));
@@ -830,7 +856,6 @@ class ImportBuilder {
       _id: id, type: 'production', name, status: 'inactive', ...settings,
       ...(prod.values ? { values: { ...prod.values } } : {}),
       ...(prod.audioProcessing ? { audioProcessing: prod.audioProcessing as ProductionDoc['audioProcessing'] } : {}),
-      ...(tamsCapture ? { tamsCapture } : {}),
       pipeline: { stromConfig: null, status: 'stopped' },
       tally: { pgm: null, pvw: null },
       createdAt: this.now,
@@ -843,24 +868,36 @@ class ImportBuilder {
   }
 
   /**
-   * The production's replay-capture settings (OL-81), projected field by field
-   * with `connectionName` resolved to a connection of this instance. A name
-   * that matches none (the plan warns) imports capture switched off without a
-   * connection, so `enabled` never holds without a `connectionId`.
+   * The production's output assignments with ids of this instance. A
+   * multi-feed (`tams`) output's assignment always gets `feeds` (the defaults
+   * when the file has none, as the assign route stores them); its sources are
+   * resolved to this instance's ids and pruned against the production's own
+   * pads, as every write path prunes (OL-82 §3.3). The output type is the one
+   * the assignment ends up pointing at (a `keepExisting` conflict points at the
+   * existing output), checked again here like the assign route: `feeds` only
+   * on a `tams` output, at most one `tams` output.
    */
-  private tamsCapture(prod: ProductionItem): TamsCaptureSettings | undefined {
-    const t = prod.tamsCapture;
-    if (!t) return undefined;
-    const connection = t.connectionName !== undefined ? tamsConnectionByName(t.connectionName, this.data.tams) : undefined;
-    return {
-      enabled: t.enabled && !!connection,
-      ...(connection ? { connectionId: connection._id } : {}),
-      ...(t.program !== undefined ? { program: t.program } : {}),
-      ...(t.segmentMs !== undefined ? { segmentMs: t.segmentMs } : {}),
-      ...(t.retentionS !== undefined ? { retentionS: t.retentionS } : {}),
-      ...(t.container !== undefined ? { container: t.container } : {}),
-      ...(t.videoBitrateKbps !== undefined ? { videoBitrateKbps: t.videoBitrateKbps } : {}),
-    };
+  private outputAssignments(
+    prod: ProductionItem,
+    sources: ProductionSourceAssignment[],
+    sourceId: (t: { sourceRef?: string; builtinSource?: string }) => string | undefined,
+  ): ProductionOutputAssignment[] {
+    const onPads = new Set(sources.map((s) => s.sourceId));
+    let tamsOutputs = 0;
+    return prod.outputAssignments.map((o) => {
+      const outputId = this.ref(o.outputRef)!;
+      const type = this.outputTypeOf(outputId);
+      if (type === 'tams' && ++tamsOutputs > 1) {
+        throw new ImportInputError(`production "${prod.ref}": only one TAMS output can be assigned to a production`);
+      }
+      if (!type || !MULTI_FEED_OUTPUT_TYPES.has(type)) return { outputId };
+      const feeds = o.feeds ?? { program: DEFAULT_TAMS_FEEDS.program, sources: [] };
+      const ids = feeds.sources.flatMap((t) => {
+        const id = sourceId(t);
+        return id && onPads.has(id) ? [id] : [];
+      });
+      return { outputId, feeds: { program: feeds.program, sources: [...new Set(ids)] } };
+    });
   }
 }
 
@@ -879,7 +916,6 @@ function scopeFor(kind: DocKind): Scope {
     case 'gateway': return getGatewaysDb() as unknown as Scope;
     case 'storage': return getStorageConnectionsDb() as unknown as Scope;
     case 'intercom': return getIntercomConnectionDb() as unknown as Scope;
-    case 'tams': return getTamsConnectionsDb() as unknown as Scope;
     case 'graphic': return getGraphicsDb() as unknown as Scope;
     case 'output': return getOutputsDb() as unknown as Scope;
     case 'production': return getDb() as unknown as Scope;

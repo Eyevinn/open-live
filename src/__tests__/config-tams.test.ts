@@ -1,16 +1,35 @@
 /**
- * Config export/import of TAMS capture (OL-81 ticket 2, issue #646,
- * `docs/specs/tams-capture.md` §3.4): the `tams` I/O section (connections with
- * `secretSet` instead of the token), the production's `tamsCapture` (the
- * connection referenced by name, resolved to an id on import) and the
- * per-assignment `capture` flag. Pure: plan and build, no database.
+ * TAMS in config files (OL-82 ticket 5, issue #663,
+ * `docs/specs/tams-storage-output.md` §6, AC7): `tams` storage connections in
+ * `storage` (token → `secretSet`), `tams` outputs in `outputs` (storage
+ * connection by `storageRef`), `feeds` on the production's `tams` assignment
+ * (sources by reference), the old OL-81 layout refused with a 400, matching
+ * by normalised `gatewayUrl` (name as fallback), and the round trip
+ * export → plan identical → apply on an empty instance → export equal.
+ * Pure: plan and build, no database.
  */
 
 import { describe, it, expect } from 'vitest';
-import { buildIoConfigFile, buildProductionConfigFile, IO_SECTIONS, toTamsCaptureItem } from '../lib/config-file.js';
-import { planConfigImport, type PlanData } from '../lib/config-import-plan.js';
-import { buildConfigImport } from '../lib/config-import-apply.js';
-import type { ProductionDoc, TamsConnectionDoc } from '../db/types.js';
+import {
+  IO_SECTIONS,
+  buildIoConfigFile,
+  buildProductionConfigFile,
+  type ConfigFile,
+  type IoConfigFile,
+  type ProductionConfigFile,
+} from '../lib/config-file.js';
+import { OL81_LAYOUT_ERROR, planConfigImport, type PlanData } from '../lib/config-import-plan.js';
+import { buildConfigImport, type ApplyResult, type ImportWrite } from '../lib/config-import-apply.js';
+import type {
+  GatewayDoc,
+  GraphicDoc,
+  IntercomConnectionDoc,
+  OutputDoc,
+  ProductionDoc,
+  SourceDoc,
+  StorageConnectionDoc,
+  TamsStorageConnectionDoc,
+} from '../db/types.js';
 import {
   SECRETS,
   seedGateways,
@@ -20,26 +39,28 @@ import {
   seedProduction,
   seedSources,
   seedStorage,
-  seedTams,
+  seedTamsOutput,
+  seedTamsStorage,
 } from './fixtures/config-export-seed.js';
+
+const META = { now: new Date('2026-12-02T12:00:00.000Z'), openLiveVersion: '9.9.9' };
 
 function seeded(): PlanData {
   return {
     sources: seedSources(),
     gateways: seedGateways(),
-    storage: seedStorage(),
+    storage: [...seedStorage(), ...seedTamsStorage()],
     intercom: seedIntercom(),
-    tams: seedTams(),
     graphics: seedGraphics(),
-    outputs: seedOutputs(),
+    outputs: [...seedOutputs(), seedTamsOutput()],
     productions: [seedProduction()],
   };
 }
 
-const EMPTY: PlanData = { sources: [], gateways: [], storage: [], tams: [], graphics: [], outputs: [], productions: [] };
+const empty = (): PlanData => ({ sources: [], gateways: [], storage: [], graphics: [], outputs: [], productions: [] });
 
 let n = 0;
-const opts = { now: new Date('2026-11-30T12:00:00Z'), newId: (p: string) => `${p}-new${++n}` };
+const opts = { now: new Date('2026-12-02T12:00:00Z'), newId: (p: string) => `${p}-new${++n}` };
 
 function plan(raw: unknown, data: PlanData) {
   const result = planConfigImport(raw, data);
@@ -47,147 +68,337 @@ function plan(raw: unknown, data: PlanData) {
   return result.plan;
 }
 
-describe('config export: tams', () => {
-  it('lists tams as an I/O section and writes connections without the token', () => {
-    expect(IO_SECTIONS).toContain('tams');
-    const file = buildIoConfigFile(seeded(), ['tams']);
-    expect(file.sections).toEqual(['tams']);
-    expect(file.tams).toEqual([
+function build(body: Parameters<typeof buildConfigImport>[0], data: PlanData) {
+  const built = buildConfigImport(body, data, opts);
+  if (!built.ok) throw new Error(`${built.statusCode} ${built.error}`);
+  return built;
+}
+
+const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+describe('config export: TAMS in storage and outputs', () => {
+  it('has no tams section', () => {
+    expect(IO_SECTIONS).not.toContain('tams');
+  });
+
+  it('writes tams storage connections with kind and without the token, and tams outputs with storageRef and settings', () => {
+    const file = buildIoConfigFile(seeded(), ['storage', 'outputs']);
+    expect(file).not.toHaveProperty('tams');
+    expect(file.storage!.filter((s) => s.kind === 'tams')).toEqual([
       {
-        ref: 'tamsconn-osc', name: 'OSC replay store', gatewayUrl: 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io',
+        ref: 'stconn-tams-osc', kind: 'tams', name: 'OSC replay store',
+        gatewayUrl: 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io',
         authMode: 'osc', modeOverridden: false, oscServiceId: 'eyevinn-tams-gateway', secretSet: false,
       },
       {
-        ref: 'tamsconn-static', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
-        modeOverridden: true, secretSet: true,
+        ref: 'stconn-tams-static', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com',
+        authMode: 'static', modeOverridden: true, secretSet: true,
       },
     ]);
-    expect(JSON.stringify(file)).not.toContain(SECRETS.tamsToken);
-  });
-
-  it('writes the production tamsCapture with the connection by name and no run state', () => {
-    const file = buildProductionConfigFile(seedProduction(), seeded());
-    expect(file.production.tamsCapture).toEqual({ enabled: true, connectionName: 'Venue TAMS', segmentMs: 500, container: 'mpegts' });
+    expect(file.storage!.filter((s) => s.kind === 's3').map((s) => s.ref)).toEqual(['stconn-clips', 'stconn-rec']);
+    expect(file.outputs!.find((o) => o.ref === 'output-tams')).toEqual({
+      ref: 'output-tams', name: 'Replay', outputType: 'tams', storageRef: 'stconn-tams-static',
+      tams: { segmentMs: 500, container: 'mpegts' },
+    });
+    expect(file.recordings ?? []).toEqual([]);
     const body = JSON.stringify(file);
-    for (const k of ['tamsCaptureRun', 'tamsCredentialKeys', 'blockId', 'tamsconn-static']) expect(body).not.toContain(k);
+    expect(body).not.toContain(SECRETS.tamsToken);
+    expect(body).not.toContain('tokenEnc');
+    expect(body).not.toContain('connectionId');
   });
 
-  it('leaves the connection out when it no longer exists', () => {
-    expect(toTamsCaptureItem({ enabled: true, connectionId: 'tamsconn-gone', retentionS: 0 }, seedTams())).toEqual({
-      enabled: true, retentionS: 0,
-    });
-  });
-});
-
-describe('config import plan: tams', () => {
-  it('plans an exported tams section as identical', () => {
-    const data = seeded();
-    const p = plan(buildIoConfigFile(data, ['tams']), data);
-    expect(p.items.map((i) => [i.kind, i.ref, i.status])).toEqual([
-      ['tams', 'tamsconn-osc', 'identical'],
-      ['tams', 'tamsconn-static', 'identical'],
-    ]);
-  });
-
-  it('a new connection with a stored token needs its token', () => {
-    const p = plan(buildIoConfigFile(seeded(), ['tams']), EMPTY);
-    expect(p.items.find((i) => i.ref === 'tamsconn-static')).toMatchObject({ status: 'new', needsSecret: ['token'] });
-    expect(p.items.find((i) => i.ref === 'tamsconn-osc')).not.toHaveProperty('needsSecret');
-  });
-
-  it('another gateway under the same name (any case) is a conflict', () => {
-    const file = buildIoConfigFile(seeded(), ['tams']);
-    const data: PlanData = {
-      ...EMPTY,
-      tams: [{ ...seedTams()[1]!, _id: 'tamsconn-here', name: 'VENUE tams', gatewayUrl: 'https://other.example.com' }],
-    };
-    const p = plan(file, data);
-    expect(p.items.find((i) => i.ref === 'tamsconn-static')).toMatchObject({
-      status: 'conflict', existingId: 'tamsconn-here', differingFields: ['gatewayUrl', 'name'],
-    });
-  });
-
-  it('refuses oscServiceId on a static connection', () => {
-    const file = buildIoConfigFile(seeded(), ['tams']);
-    file.tams![1]!.oscServiceId = 'eyevinn-tams-gateway';
-    expect(plan(file, EMPTY).items.find((i) => i.ref === 'tamsconn-static')).toMatchObject({ status: 'invalid' });
-  });
-
-  it('warns when the production names a connection this instance does not have', () => {
+  it('writes the tams assignment with feeds by reference, dropping a source with no document', () => {
     const file = buildProductionConfigFile(seedProduction(), seeded());
-    expect(plan(file, EMPTY).warnings).toEqual([
-      expect.stringContaining('production.tamsCapture.connectionName "Venue TAMS" matches no TAMS connection'),
+    expect(file.production.outputAssignments.at(-1)).toEqual({
+      outputRef: 'output-tams',
+      feeds: { program: true, sources: [{ sourceRef: 'src-srt' }, { builtinSource: 'Whip' }] },
+    });
+    expect(file.production).not.toHaveProperty('tamsCapture');
+    expect(file.dependencies.outputs.map((o) => o.ref)).toContain('output-tams');
+    expect(file.dependencies.storage.map((s) => s.ref)).toEqual(['stconn-clips', 'stconn-rec', 'stconn-tams-static']);
+  });
+
+  it('writes the default feeds for a tams assignment stored without them, and none on other outputs', () => {
+    const prod = seedProduction();
+    prod.outputAssignments = [{ outputId: 'output-tams' }, { outputId: 'output-srt', feeds: { program: true, sources: [] } }];
+    const file = buildProductionConfigFile(prod, seeded());
+    expect(file.production.outputAssignments).toEqual([
+      { outputRef: 'output-tams', feeds: { program: true, sources: [] } },
+      { outputRef: 'output-srt' },
     ]);
-    expect(plan(file, seeded()).warnings).toEqual([]);
   });
 });
 
-describe('config import apply: tams', () => {
-  it('creates connections without a token, checked like the create route', () => {
-    const built = buildConfigImport({ file: buildIoConfigFile(seeded(), ['tams']) }, EMPTY, opts);
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    const docs = built.writes.map((w) => w.doc as TamsConnectionDoc);
-    expect(built.writes.every((w) => w.kind === 'tams' && w.op === 'create')).toBe(true);
-    expect(docs.map((d) => d._id)).toEqual([built.result.refMap['tamsconn-osc'], built.result.refMap['tamsconn-static']]);
-    expect(docs[0]).toMatchObject({ type: 'tams-connection', authMode: 'osc', modeOverridden: false, oscServiceId: 'eyevinn-tams-gateway' });
-    expect(docs[1]).toMatchObject({ authMode: 'static', modeOverridden: true });
-    expect(docs[1]).not.toHaveProperty('tokenEnc');
-    expect(built.result.needsSecret).toEqual([{ kind: 'tams', id: built.result.refMap['tamsconn-static'], fields: ['token'] }]);
+describe('config import: the OL-81 layout is refused with a clear 400', () => {
+  const io = () => buildIoConfigFile(seeded(), [...IO_SECTIONS]) as unknown as Record<string, unknown>;
+  const prodFile = () => buildProductionConfigFile(seedProduction(), seeded()) as unknown as Record<string, unknown>;
+
+  const cases: Array<[string, () => unknown]> = [
+    ['a top-level tams key', () => ({ ...io(), tams: [] })],
+    ['"tams" in sections', () => ({ ...io(), sections: ['sources', 'tams'] })],
+    ['production.tamsCapture', () => {
+      const f = prodFile();
+      (f['production'] as Record<string, unknown>)['tamsCapture'] = { enabled: true, connectionName: 'Venue TAMS' };
+      return f;
+    }],
+    ['capture on a source assignment', () => {
+      const f = prodFile();
+      ((f['production'] as Record<string, unknown>)['sources'] as Array<Record<string, unknown>>)[0]!['capture'] = true;
+      return f;
+    }],
+  ];
+
+  for (const [what, file] of cases) {
+    it(`plan and apply refuse ${what}`, () => {
+      expect(planConfigImport(file(), seeded())).toEqual({ ok: false, error: OL81_LAYOUT_ERROR });
+      expect(buildConfigImport({ file: file() }, seeded(), opts)).toEqual({ ok: false, statusCode: 400, error: OL81_LAYOUT_ERROR });
+    });
+  }
+
+  it('names the cause and the way out', () => {
+    expect(OL81_LAYOUT_ERROR).toContain('OL-81');
+    expect(OL81_LAYOUT_ERROR).toContain('Export it again');
+  });
+});
+
+describe('config import plan: TAMS', () => {
+  it('a tams connection is matched by normalised gatewayUrl', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['storage']);
+    const item = file.storage!.find((s) => s.ref === 'stconn-tams-static')! as { gatewayUrl: string; name: string };
+    item.gatewayUrl = 'HTTPS://TAMS.example.com:443/';
+    item.name = 'Renamed';
+    expect(plan(file, data).items.find((i) => i.ref === 'stconn-tams-static')).toMatchObject({
+      status: 'conflict', existingId: 'stconn-tams-static', differingFields: ['name'],
+    });
+  });
+
+  it('falls back to a same-name tams connection, never to an s3 one', () => {
+    const file = buildIoConfigFile(seeded(), ['storage']);
+    const moved: TamsStorageConnectionDoc = { ...seedTamsStorage()[1]!, _id: 'stconn-here', gatewayUrl: 'https://other.example.com' };
+    const data: PlanData = { ...empty(), storage: [moved] };
+    expect(plan(file, data).items.find((i) => i.ref === 'stconn-tams-static')).toMatchObject({
+      status: 'conflict', existingId: 'stconn-here', differingFields: ['gatewayUrl'],
+    });
+    // An s3 connection called "Venue TAMS" is not the same connection.
+    const s3: StorageConnectionDoc = { ...seedStorage()[0]!, _id: 'stconn-s3', name: 'Venue TAMS' };
+    expect(plan(file, { ...empty(), storage: [s3] }).items.find((i) => i.ref === 'stconn-tams-static')).toMatchObject({
+      status: 'new', needsSecret: ['token'],
+    });
+  });
+
+  it('reads a storage item without kind as s3', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['storage']);
+    for (const s of file.storage!) if (s.kind === 's3') delete (s as { kind?: string }).kind;
+    const p = plan(file, data);
+    expect(p.warnings).toEqual([]);
+    expect(p.items.every((i) => i.status === 'identical')).toBe(true);
+  });
+
+  it('a tams output needs a tams storageRef; a recording output or clip an s3 one', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['sources', 'storage', 'outputs', 'recordings']) as IoConfigFile;
+    file.outputs!.find((o) => o.ref === 'output-tams')!.storageRef = 'stconn-rec';
+    file.recordings!.find((o) => o.ref === 'output-rec')!.storageRef = 'stconn-tams-osc';
+    const clip = file.sources!.find((s) => s.ref === 'src-clip')!;
+    clip.clip = { ...clip.clip!, storageRef: 'stconn-tams-osc' } as typeof clip.clip;
+    const lines = plan(file, data).items;
+    expect(lines.find((i) => i.ref === 'output-tams')).toMatchObject({
+      status: 'invalid', reason: 'storageRef: stconn-rec is not a tams storage connection',
+    });
+    expect(lines.find((i) => i.ref === 'output-rec')).toMatchObject({ status: 'invalid', reason: expect.stringContaining('is a tams storage connection') });
+    expect(lines.find((i) => i.ref === 'src-clip')).toMatchObject({ status: 'invalid', reason: expect.stringContaining('clip.storageRef') });
+
+    delete file.outputs!.find((o) => o.ref === 'output-tams')!.storageRef;
+    expect(plan(file, data).items.find((i) => i.ref === 'output-tams')).toMatchObject({
+      status: 'invalid', reason: expect.stringContaining('storageRef: required on a tams output'),
+    });
+  });
+
+  it('refuses tams settings on another output type and out-of-range settings', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['storage', 'outputs']);
+    file.outputs!.find((o) => o.ref === 'output-srt')!.tams = { segmentMs: 1000 };
+    file.outputs!.find((o) => o.ref === 'output-tams')!.tams = { segmentMs: 50 };
+    const lines = plan(file, data).items;
+    expect(lines.find((i) => i.ref === 'output-srt')).toMatchObject({ status: 'invalid', reason: 'tams: only valid on a tams output' });
+    expect(lines.find((i) => i.ref === 'output-tams')).toMatchObject({ status: 'invalid', reason: expect.stringContaining('tams.segmentMs') });
+  });
+
+  it('a changed tams setting is a conflict on that field', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['storage', 'outputs']);
+    file.outputs!.find((o) => o.ref === 'output-tams')!.tams = { segmentMs: 1000, container: 'mpegts' };
+    expect(plan(file, data).items.find((i) => i.ref === 'output-tams')).toMatchObject({
+      status: 'conflict', existingId: 'output-tams', differingFields: ['tams.segmentMs'],
+    });
+  });
+
+  it('refuses feeds.sources that are not assigned in the file production, feeds on another output, two tams outputs', () => {
+    const data = seeded();
+    const base = () => clone(buildProductionConfigFile(seedProduction(), data));
+
+    let file: ProductionConfigFile = base();
+    file.production.outputAssignments.at(-1)!.feeds!.sources.push({ sourceRef: 'src-efp' });
+    let result = planConfigImport(file, data);
+    expect(result).toEqual({
+      ok: false,
+      error: 'Invalid config file: production.outputAssignments[3].feeds.sources[2]: src-efp is not assigned in this production',
+    });
+
+    file = base();
+    file.production.outputAssignments[0]!.feeds = { program: true, sources: [] };
+    result = planConfigImport(file, data);
+    expect(result.ok === false && result.error).toContain('feeds is only valid on a tams output');
+
+    file = base();
+    file.dependencies.outputs.push({ ...file.dependencies.outputs.find((o) => o.ref === 'output-tams')!, ref: 'output-tams-2', name: 'Replay 2' });
+    file.production.outputAssignments.push({ outputRef: 'output-tams-2' });
+    result = planConfigImport(file, data);
+    expect(result.ok === false && result.error).toContain('only one TAMS output can be assigned to a production');
+  });
+});
+
+describe('config import apply: TAMS', () => {
+  it('creates tams connections without a token, checked like the create route', () => {
+    const built = build({ file: buildIoConfigFile(seeded(), ['storage']) }, empty());
+    const tams = built.writes.filter((w) => (w.doc as StorageConnectionDoc).kind === 'tams').map((w) => w.doc as TamsStorageConnectionDoc);
+    expect(tams).toHaveLength(2);
+    expect(tams[0]).toMatchObject({
+      _id: built.result.refMap['stconn-tams-osc'], type: 'storage-connection', kind: 'tams', authMode: 'osc', modeOverridden: false,
+      oscServiceId: 'eyevinn-tams-gateway',
+    });
+    expect(tams[1]).toMatchObject({ kind: 'tams', authMode: 'static', modeOverridden: true });
+    expect(tams[1]).not.toHaveProperty('tokenEnc');
+    expect(built.result.needsSecret).toContainEqual({ kind: 'storage', id: built.result.refMap['stconn-tams-static'], fields: ['token'] });
   });
 
   it('refuses a gateway URL the create route would refuse (SSRF)', () => {
-    const file = buildIoConfigFile(seeded(), ['tams']);
-    file.tams![1]!.gatewayUrl = 'https://10.0.0.5';
-    const built = buildConfigImport({ file }, EMPTY, opts);
-    expect(built).toMatchObject({ ok: false, statusCode: 400 });
+    const file = buildIoConfigFile(seeded(), ['storage']);
+    (file.storage!.find((s) => s.ref === 'stconn-tams-static') as { gatewayUrl: string }).gatewayUrl = 'https://10.0.0.5';
+    expect(buildConfigImport({ file }, empty(), opts)).toMatchObject({ ok: false, statusCode: 400 });
   });
 
   it('replace keeps the stored token for the same origin only', () => {
     const data = seeded();
-    const file = buildIoConfigFile(data, ['tams']);
-    file.tams![1]!.name = 'Venue TAMS (main)';
-    let built = buildConfigImport({ file, resolutions: { 'tamsconn-static': 'replace' } }, data, opts);
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    const replaced = built.writes.find((w) => w.op === 'replace')!.doc as TamsConnectionDoc;
-    expect(replaced).toMatchObject({ _id: 'tamsconn-static', name: 'Venue TAMS (main)', tokenEnc: SECRETS.tamsToken });
+    const file = buildIoConfigFile(data, ['storage']);
+    const item = file.storage!.find((s) => s.ref === 'stconn-tams-static') as { name: string; gatewayUrl: string };
+    item.name = 'Venue TAMS (main)';
+    let built = build({ file, resolutions: { 'stconn-tams-static': 'replace' } }, data);
+    expect(built.writes.find((w) => w.op === 'replace')!.doc).toMatchObject({
+      _id: 'stconn-tams-static', kind: 'tams', name: 'Venue TAMS (main)', tokenEnc: SECRETS.tamsToken,
+    });
 
-    // Same name, other host: a conflict whose replace drops the token.
-    const moved = buildIoConfigFile(data, ['tams']);
-    moved.tams![1]!.gatewayUrl = 'https://tams2.example.com';
-    built = buildConfigImport({ file: moved, resolutions: { 'tamsconn-static': 'replace' } }, data, opts);
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    const doc = built.writes.find((w) => w.op === 'replace')!.doc as TamsConnectionDoc;
+    // Same name, other host: matched by name, and a replace drops the token.
+    item.name = 'Venue TAMS';
+    item.gatewayUrl = 'https://tams2.example.com';
+    built = build({ file, resolutions: { 'stconn-tams-static': 'replace' } }, data);
+    const doc = built.writes.find((w) => w.op === 'replace')!.doc as TamsStorageConnectionDoc;
     expect(doc.gatewayUrl).toBe('https://tams2.example.com');
     expect(doc).not.toHaveProperty('tokenEnc');
-    expect(built.result.needsSecret).toEqual([{ kind: 'tams', id: 'tamsconn-static', fields: ['token'] }]);
+    expect(built.result.needsSecret).toEqual([{ kind: 'storage', id: 'stconn-tams-static', fields: ['token'] }]);
   });
 
-  it('resolves the production connection by name (case-insensitive) and restores capture flags', () => {
-    const file = buildProductionConfigFile(seedProduction(), seeded());
-    const data: PlanData = { ...EMPTY, tams: [{ ...seedTams()[1]!, _id: 'tamsconn-local', name: 'venue tams' }] };
-    const built = buildConfigImport({ file }, data, opts);
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
-    const prod = built.writes.at(-1)!.doc as ProductionDoc;
-    expect(prod.tamsCapture).toEqual({ enabled: true, connectionId: 'tamsconn-local', segmentMs: 500, container: 'mpegts' });
-    expect(prod.sources.find((s) => s.mixerInput === 'video_in_3')).toMatchObject({ sourceId: 'Whip', capture: true });
-    expect(prod.sources.find((s) => s.mixerInput === 'video_in_0')).not.toHaveProperty('capture');
+  it('a tams output keeping an existing connection points at it', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['storage', 'outputs']);
+    data.outputs = data.outputs.filter((o) => o._id !== 'output-tams');
+    const built = build({ file }, data);
+    const out = built.writes.find((w) => (w.doc as OutputDoc).outputType === 'tams')!.doc as OutputDoc;
+    expect(out).toMatchObject({ outputType: 'tams', connectionId: 'stconn-tams-static', tams: { segmentMs: 500, container: 'mpegts' } });
   });
 
-  it('replace mode overwrites or removes the target production tamsCapture', () => {
+  it('writes the default feeds for a tams assignment without them, and only feeds of sources on a pad', () => {
+    const file = clone(buildProductionConfigFile(seedProduction(), seeded()));
+    delete file.production.outputAssignments.at(-1)!.feeds;
+    let built = build({ file }, empty());
+    let prod = built.writes.at(-1)!.doc as ProductionDoc;
+    expect(prod.outputAssignments!.at(-1)).toEqual({ outputId: built.result.refMap['output-tams'], feeds: { program: true, sources: [] } });
+
+    // keepExisting on a same-name output of another type: the assignment points at it, without feeds.
+    const data = seeded();
+    data.outputs = data.outputs.map((o) => (o._id === 'output-tams' ? { ...o, _id: 'output-whep-replay', outputType: 'whep', connectionId: undefined, tams: undefined } : o));
+    built = build({ file: buildProductionConfigFile(seedProduction(), seeded()) }, data);
+    prod = built.writes.at(-1)!.doc as ProductionDoc;
+    expect(prod.outputAssignments!.at(-1)).toEqual({ outputId: 'output-whep-replay' });
+  });
+
+  it('a production replace drops nothing it does not own and writes the file feeds', () => {
     const target: ProductionDoc = { ...seedProduction(), _id: 'prod-target', name: 'Target', status: 'inactive', _rev: '1-x' };
     const data: PlanData = { ...seeded(), productions: [target] };
-    const source = { ...seedProduction() };
-    delete source.tamsCapture;
-    const file = buildProductionConfigFile(source, data);
-    const built = buildConfigImport({ file, production: { mode: 'replace', targetId: 'prod-target' } }, data, opts);
-    expect(built.ok).toBe(true);
-    if (!built.ok) return;
+    const built = build({ file: buildProductionConfigFile(seedProduction(), data), production: { mode: 'replace', targetId: 'prod-target' } }, data);
     const doc = built.writes.at(-1)!.doc as ProductionDoc;
     expect(doc._id).toBe('prod-target');
-    expect(doc).not.toHaveProperty('tamsCapture');
+    expect(doc.outputAssignments!.at(-1)).toEqual({ outputId: 'output-tams', feeds: { program: true, sources: ['src-srt', 'Whip'] } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AC7: export → import plan identical → apply on an empty instance → export equal
+// ---------------------------------------------------------------------------
+
+/** The instance an apply leaves behind: the build's documents, as `executeConfigImport` writes them. */
+function restored(writes: ImportWrite[]): PlanData {
+  const data = empty();
+  for (const { kind, doc } of writes) {
+    if (kind === 'source') data.sources.push(doc as SourceDoc);
+    else if (kind === 'gateway') data.gateways.push(doc as GatewayDoc);
+    else if (kind === 'storage') data.storage.push(doc as StorageConnectionDoc);
+    else if (kind === 'intercom') data.intercom = doc as IntercomConnectionDoc;
+    else if (kind === 'graphic') data.graphics.push(doc as GraphicDoc);
+    else if (kind === 'output') data.outputs.push(doc as OutputDoc);
+    else data.productions.push(doc as ProductionDoc);
+  }
+  return clone(data);
+}
+
+/**
+ * The file with every ref renamed through `refMap` and the secret markers
+ * cleared: an apply never takes a secret (its items are created without one
+ * and listed in `needsSecret`), so the markers are the one thing a round
+ * trip cannot carry.
+ */
+function comparable(file: ConfigFile, refMap: ApplyResult['refMap'] = {}): unknown {
+  return JSON.parse(JSON.stringify(file), (k, v: unknown) => {
+    if (k === 'secretSet' || k === 'passphraseSet' || k === 'whipKeySet') return false;
+    return typeof v === 'string' && Object.prototype.hasOwnProperty.call(refMap, v) ? refMap[v] : v;
+  });
+}
+
+describe('config round trip with TAMS (AC7)', () => {
+  it('I/O file: plans identical, restores on an empty instance, exports the same file', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, [...IO_SECTIONS], META);
+    expect(file.storage!.some((s) => s.kind === 'tams')).toBe(true);
+    expect(file.outputs!.some((o) => o.outputType === 'tams')).toBe(true);
+
+    const p = plan(clone(file), data);
+    expect(p.warnings).toEqual([]);
+    for (const line of p.items) expect(line.status, line.ref).toBe('identical');
+
+    const built = build({ file: clone(file) }, empty());
+    const instance = restored(built.writes);
+    const again = buildIoConfigFile(instance, [...IO_SECTIONS], META);
+    expect(comparable(again)).toEqual(comparable(file, built.result.refMap));
+
+    // And the restored instance plans the original file as identical again.
+    for (const line of plan(clone(file), instance).items) expect(line.status, line.ref).toBe('identical');
+  });
+
+  it('production file: the tams output, its connection and feeds survive the round trip', () => {
+    const data = seeded();
+    const file = buildProductionConfigFile(seedProduction(), data, META);
+    for (const line of plan(clone(file), data).items) expect(line.status, line.ref).toBe('identical');
+
+    const built = build({ file: clone(file) }, empty());
+    const instance = restored(built.writes);
+    const prod = instance.productions[0]!;
+    const again = buildProductionConfigFile(prod, instance, META);
+    expect(comparable(again)).toEqual(comparable(file, built.result.refMap));
+    expect(again.production.outputAssignments.at(-1)).toEqual({
+      outputRef: built.result.refMap['output-tams'],
+      feeds: { program: true, sources: [{ sourceRef: built.result.refMap['src-srt'] }, { builtinSource: 'Whip' }] },
+    });
   });
 });

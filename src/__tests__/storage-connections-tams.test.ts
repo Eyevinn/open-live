@@ -539,15 +539,19 @@ describe('S3-only routes and resolvers refuse a tams connection', () => {
   });
 });
 
-describe('config export / import leave tams connections out (until ticket 5)', () => {
-  it('export never writes a tams connection', async () => {
-    await createStatic();
+describe('config export / import carry tams connections in storage (OL-82 ticket 5)', () => {
+  it('export writes a tams connection with its kind and secretSet, never the token', async () => {
+    const t = await createStatic();
     const res = await call('GET', '/api/v1/config/export?sections=storage');
     expect(res.statusCode).toBe(200);
-    expect(res.json().storage).toEqual([]);
+    expect(res.json().storage).toEqual([
+      { ref: t.id, kind: 'tams', name: 'Static gw', gatewayUrl: 'https://tams.example.com/api', authMode: 'static', modeOverridden: false, secretSet: true },
+    ]);
+    expect(res.body).not.toContain(TOKEN);
+    expect(res.body).not.toContain('encv1:');
   });
 
-  it('an import plan never matches a tams connection, even by name', async () => {
+  it('an import plan never matches an s3 item to a tams connection, even by name', async () => {
     await createStatic({ name: 'Archive' });
     const file = (await call('GET', '/api/v1/config/export?sections=storage')).json();
     file.storage = [{ ref: 's1', name: 'Archive', endpoint: 's3.example.com', useSsl: true, region: 'us-east-1', accessKey: 'AK', role: 'both', secretSet: false }];
