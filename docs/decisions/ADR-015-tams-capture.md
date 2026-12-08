@@ -376,7 +376,7 @@ is why the default is 1000 ms, not the minimum.
 - **[A10]** Open Replay: leave `margin_ms` unset rather than derive it from the tag.
 - **[A11]** One picture size for every captured video flow: a `builtin.videoformat` with
   `resolution: <pgm_resolution>` in each input's branch (Decision 4, spec §4.5, §11 item 9). From Open
-  Replay, which cannot replay cameras of different sizes.
+  Replay, which cannot replay cameras of different sizes. **Replaced by A17.**
 - **[A12]** Tags: `openlive-input=<n>` on iso flows, and the rule that a consumer selects the
   sources of a production on `openlive-production` **and** `openlive-role=iso` (Decision 3, spec
   §4.5). From Open Replay, which selects cameras by tag and orders them by input.
@@ -429,3 +429,10 @@ is why the default is 1000 ms, not the minimum.
   6. Config file (format unreleased, `schemaVersion` stays 1): TAMS connections under `storage`,
      `tams` outputs under `outputs`, `feeds` on output assignments; the `tams` section, `tamsCapture`
      and `capture` are gone, and a file that has them is refused with a clear `400`.
+- **[A17]** An input is captured at its own size: the `builtin.videoformat` of A11 is gone, and each
+  input goes from its leaky queue to its own encoder. Open Replay no longer needs one size: each camera
+  is a player of its own, and Strom's clip player follows the size of the source it shows (Strom
+  `feat/replay-strip-block-on-main`, the output caps follow the lane shown). Program is still the mixer's
+  output at `pgm_resolution`. Removes one scaling step and its GPU to CPU copy per captured input. Not
+  handled, as before: an interlaced source among progressive ones, and pixel formats other than the
+  encoder's.

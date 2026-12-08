@@ -387,15 +387,13 @@ Input `n` (stored pad index), for each captured source:
 | id | type | links |
 | --- | --- | --- |
 | `e-tams-vq-<n>-<sfx>` | `queue` (leaky, as above) | `<b-offset-n>:out → sink` |
-| `b-tams-vfmt-<n>-<sfx>` | `builtin.videoformat` `TAMS <mixerInput> format` (`resolution: <pgm_resolution>`, ADR-015 A11) | `vq:src → video_in` |
-| `b-tams-venc-<n>-<sfx>` | `builtin.videoenc` `TAMS <mixerInput> video` (`codec: h264`, `bitrate`, `keyframe_interval: G`) | `vfmt:video_out → video_in` |
+| `b-tams-venc-<n>-<sfx>` | `builtin.videoenc` `TAMS <mixerInput> video` (`codec: h264`, `bitrate`, `keyframe_interval: G`) | `vq:src → video_in` |
 | `e-tams-aq-<n>-<sfx>` | `queue` (leaky) — only when `<b-audio-offset-n>` exists | `<b-audio-offset-n>:out → sink` |
 | `b-tams-aenc-<n>-<sfx>` | `builtin.audioenc` (`codec: aac`) — only with audio | `aq:src → audio_in` |
 | `b-tams-<n>-<sfx>` | `builtin.tams_output` `TAMS <mixerInput>` | `venc:encoded_out → video_in_0` (+ `aenc:encoded_out → audio_in_0`) |
 
-Every captured video flow has one picture size (ADR-015 A11): program is the mixer's output at
-`pgm_resolution`, and each input is scaled to `pgm_resolution` by its `b-tams-vfmt-<n>-<sfx>` block.
-The replay reader needs every camera of a group to match in width and height.
+Program is the mixer's output at `pgm_resolution`; each input is captured at its own size, with no
+scaling block (ADR-015 A17, which replaces A11). Open Replay accepts cameras of different sizes.
 
 No audio-mixer pad or encoder is shared with any other output. A captured input that is also ISO
 recorded gets its own encoder (ADR-015 A2). On a Strom without `builtin.audioenc` (< 0.6.9) the
@@ -744,8 +742,8 @@ Only OQ1 waits on a human, and only as a confirmation; the spec is buildable as 
    is registered again and parked segments drain.
 8. An input with no audio, and a WHIP guest slot nobody has joined, do not stall program or other
    captures (strom#937, #938).
-9. All video flows of one production have the same width and height, with sources of different
-   sizes (ADR-015 A11).
+9. Each input is captured at its own width and height; program is at `pgm_resolution`
+   (ADR-015 A17, which replaces A11).
 10. The sources of a production can be selected with `openlive-production` and `openlive-role=iso`
     together, without the program, and ordered by `openlive-input` (ADR-015 A12, A14).
 

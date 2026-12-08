@@ -181,8 +181,6 @@ export interface TamsBuildInput {
   container: TamsContainer;
   videoBitrateKbps: number;
   connection: TamsBlockConnection;
-  /** `pgm_resolution` of the production: every captured input is scaled to it (A11). */
-  pgmResolution: string;
   /** `pgm_framerate` as stored (string), for the GOP length. */
   pgmFramerate?: string;
   /** Program taps; null when program capture is off or the flow has no vision mixer. */
@@ -236,8 +234,8 @@ function outputProperties(
 
 /**
  * The TAMS branches for program and each captured input (spec §4.5 tables, as
- * amended by A11: a `builtin.videoformat` at `pgm_resolution` between each
- * input's leaky queue and its encoder). Nothing here is shared with another
+ * as amended by A17: an input is captured at its own size, with no scaling step
+ * between its leaky queue and its encoder). Nothing here is shared with another
  * output: every branch has its own queue(s) and encoder(s) (ADR-015 A2).
  */
 export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
@@ -305,7 +303,6 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
   for (const inp of input.inputs) {
     const n = inp.padIndex;
     const vqId = `e-tams-vq-${n}-${sfx}`;
-    const vfmtId = `b-tams-vfmt-${n}-${sfx}`;
     const vencId = `b-tams-venc-${n}-${sfx}`;
     const aqId = `e-tams-aq-${n}-${sfx}`;
     const aencId = `b-tams-aenc-${n}-${sfx}`;
@@ -316,16 +313,6 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
     parts.elements.push({ id: vqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y] });
     parts.blocks.push(
       {
-        id: vfmtId,
-        block_definition_id: 'builtin.videoformat',
-        name: `TAMS ${inp.mixerInput} format`,
-        // Resolution only, no framerate (#647 triage): Strom's videoformat has
-        // no videorate, so a framerate is a caps constraint that can fail to
-        // negotiate, and the replay reader does not compare frame rates.
-        properties: { resolution: input.pgmResolution },
-        position: { x: x - 400, y },
-      },
-      {
         id: vencId,
         block_definition_id: 'builtin.videoenc',
         name: `TAMS ${inp.mixerInput} video`,
@@ -335,8 +322,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
     );
     parts.links.push(
       { from: inp.videoPad, to: `${vqId}:sink` },
-      { from: `${vqId}:src`, to: `${vfmtId}:video_in` },
-      { from: `${vfmtId}:video_out`, to: `${vencId}:video_in` },
+      { from: `${vqId}:src`, to: `${vencId}:video_in` },
       { from: `${vencId}:encoded_out`, to: `${outId}:video_in_0` },
     );
     if (hasAudio) {

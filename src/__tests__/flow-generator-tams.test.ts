@@ -1,6 +1,6 @@
 /**
  * Replay capture to TAMS in the flow generator (OL-81 ticket 3, issue #647,
- * `docs/specs/tams-capture.md` §4.1-§4.6, ADR-015 A11, A12, A14), driven since
+ * `docs/specs/tams-capture.md` §4.1-§4.6, ADR-015 A12, A14, A17), driven since
  * OL-82 ticket 3 (#661, `tams-storage-output.md` §5) by the production's
  * `tams` output (settings, `kind: 'tams'` storage connection) and the
  * assignment's `feeds`. The block snapshots are the ones OL-81 recorded for
@@ -9,7 +9,7 @@
  * Strom, CouchDB and the OSC token service are mocked. Covers: the capability
  * check, connection resolution (missing, invalid host, no PAT, SAT refused,
  * static token), §4.3 selection warnings, the §4.5 blocks as JSON snapshots
- * (osc and static), one picture size for every input (A11), the iso-only
+ * (osc and static), each input at its own size (A17), the iso-only
  * `openlive-input` tag and dot-free tag names (A12, A14), the PAT push (body,
  * URL, key recorded first, transient retry, pending on failure) and the §4.6
  * start fallback (PAT key deleted, or retired when the DELETE fails).
@@ -446,7 +446,7 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     expect(strom.osc.setPat).not.toHaveBeenCalled();
   });
 
-  it('A11: every input is scaled to pgm_resolution before its own encoder (no framerate)', async () => {
+  it('A17: every input goes from its queue straight to its own encoder, at its own size (no scaling block)', async () => {
     const { strom, created } = makeStrom();
     await activate(makeProduction({
       sources: [
@@ -456,12 +456,11 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
       ],
     }, { feeds: { sources: ['src-cam1', '__test1__'] } }), strom);
     const flow = created[0]!;
+    expect((flow.blocks as { id: string }[]).filter((b) => b.id.startsWith('b-tams-') && b.id.includes('vfmt'))).toEqual([]);
     for (const n of [0, 1]) {
       const sfx = '1a2b3c4d';
-      expect(props(flow, `b-tams-vfmt-${n}-${sfx}`)).toEqual({ resolution: '1280x720' });
-      expect(flow.links).toContainEqual({ from: `e-tams-vq-${n}-${sfx}:src`, to: `b-tams-vfmt-${n}-${sfx}:video_in` });
       expect(flow.links.filter((l) => l.to === `b-tams-venc-${n}-${sfx}:video_in`))
-        .toEqual([{ from: `b-tams-vfmt-${n}-${sfx}:video_out`, to: `b-tams-venc-${n}-${sfx}:video_in` }]);
+        .toEqual([{ from: `e-tams-vq-${n}-${sfx}:src`, to: `b-tams-venc-${n}-${sfx}:video_in` }]);
       // Tapped after the input's offset (ADR-015 D4).
       expect(flow.links).toContainEqual({ from: `b-offset-${n}-${sfx}:out`, to: `e-tams-vq-${n}-${sfx}:sink` });
     }
