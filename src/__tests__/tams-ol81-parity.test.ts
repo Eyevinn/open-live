@@ -21,6 +21,9 @@
  * changed BY HAND from "4" to "3" — the mixer is now sized to the exact source count (3) instead of
  * being rounded up to an even number. Nothing else was changed.
  *
+ * Amended for Eyevinn/strom#1325: `arrival_retiming: false` was added BY HAND to the properties of
+ * every `builtin.mpegtssrt_input` block. Nothing else was changed.
+ *
  * Template block ids are random per activation (32 hex chars); they are
  * numbered in order of first appearance, as when the fixture was recorded.
  */
