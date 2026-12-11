@@ -193,7 +193,7 @@ Settings with effective defaults filled in, plus runtime status:
     "container": "mpegts",
     "videoBitrateKbps": 4000
   },
-  "defaults": { "segmentMs": 1000, "retentionS": 0, "videoBitrateKbps": 4000, "maxInputs": 4 },
+  "defaults": { "segmentMs": 500, "retentionS": 0, "videoBitrateKbps": 4000, "maxInputs": 4 },
   "expectedDelayMs": { "low": 2500, "high": 3700 },
   "capability": { "state": "ok" | "missing" | "unknown", "reason": "…" },
   "status": {
@@ -682,7 +682,7 @@ toasts.
 
 | Var | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `TAMS_SEGMENT_MS` | 1000 | 200 to 10 000 | Default segment length. |
+| `TAMS_SEGMENT_MS` | 500 | 200 to 10 000 | Default segment length. |
 | `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). A shared dev or staging store must set a bound: with 0, Open Replay's dev store filled up after about three hours with three 720p streams (ADR-015 A13). |
 | `TAMS_VIDEO_BITRATE_KBPS` | 4000 | 500 to 50 000 | Default capture encode bitrate. |
 | `TAMS_MAX_INPUTS` | 4 | 0 to 16 | Max captured inputs per production (0 = program only). |
@@ -786,4 +786,4 @@ and a TAMS connection.
 - **Unknown-property silence** on old Strom: capability check requires both properties.
 - **PAT on the shared Strom**: memory only, per-flow key, deleted after `TAMS_PAT_RETAIN_S`;
   `security-engineer` review in ticket 3.
-- **Gateway index load** at short segments: default 1000 ms; documented in Studio hint.
+- **Gateway index load** at short segments: default 500 ms; documented in Studio hint.

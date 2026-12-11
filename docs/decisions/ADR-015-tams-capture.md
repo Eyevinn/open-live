@@ -182,7 +182,7 @@ Constraints:
 
    | Setting | Strom property | Range | Default |
    | --- | --- | --- | --- |
-   | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 1000 |
+   | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 500 |
    | Rolling buffer | `retention_s` | 0 (keep all) or 30 to 2 592 000 | `TAMS_RETENTION_S`, 0 [A9]; dev and staging set a bound [A13] |
    | Container | `container` | `mpegts`, `mp4` | `mpegts` |
    | Capture video bitrate | encoder `bitrate` (kbps) | 500 to 50 000 | `TAMS_VIDEO_BITRATE_KBPS`, 4000 |
@@ -319,7 +319,7 @@ is why the default is 1000 ms, not the minimum.
   drifts tens of ppm on a non-TAI/PTP pipeline clock. Mitigation: the production `clock` value.
 - **Tag injection**: only generated ids and integers go into `tags`; ids are validated to contain
   no `,` or `=` before use.
-- **Gateway load at short segments**: documented sizing; default 1000 ms.
+- **Gateway load at short segments**: documented sizing; default 500 ms.
 
 ## Alternatives considered
 
