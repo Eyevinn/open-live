@@ -1,12 +1,13 @@
 /**
  * `feeds` on production output assignments (OL-82 ticket 3, issue #661,
- * `docs/specs/tams-storage-output.md` §3.3, §5).
+ * `docs/specs/tams-storage-output.md` §3.3, §5), and the program-only flag of
+ * a `recording` assignment (OL-86, issue #671).
  *
  * Pure helpers shared by the assignment routes, the source write paths that
  * prune `feeds.sources`, the activation and the `tams-status` route. No I/O.
  */
 
-import type { OutputFeeds, ProductionDoc, ProductionOutputAssignment, ProductionSourceAssignment } from '../db/types.js';
+import type { OutputFeeds, ProductionDoc, ProductionOutputAssignment, ProductionSourceAssignment, ProgramFeeds } from '../db/types.js';
 
 /** At most this many entries in `feeds.sources` (spec §3.3). */
 export const FEEDS_SOURCES_MAX = 64;
@@ -23,15 +24,42 @@ export interface OutputFeedsInput {
 export const DEFAULT_TAMS_FEEDS: Readonly<OutputFeeds> = Object.freeze({ program: true, sources: [] as string[] });
 
 /**
+ * Whether stored `feeds` are a multi-feed output's ({@link OutputFeeds}, with
+ * `sources`) rather than a recording's program-only flag ({@link ProgramFeeds},
+ * which never has `sources`: the assignment routes and config import refuse
+ * it there). For the pure paths that have no output type to hand.
+ */
+export function isOutputFeeds(feeds: OutputFeeds | ProgramFeeds | undefined): feeds is OutputFeeds {
+  return feeds !== undefined && Array.isArray((feeds as Partial<OutputFeeds>).sources);
+}
+
+/**
  * `input` over `stored` (or the defaults), field by field. `sources` is
  * de-duplicated in the order given (spec §3.3).
  */
-export function mergeFeeds(stored: OutputFeeds | undefined, input: OutputFeedsInput | undefined): OutputFeeds {
+export function mergeFeeds(stored: OutputFeeds | ProgramFeeds | undefined, input: OutputFeedsInput | undefined): OutputFeeds {
   const base = stored ?? DEFAULT_TAMS_FEEDS;
   return {
     program: input?.program ?? base.program,
-    sources: [...new Set(input?.sources ?? base.sources)],
+    sources: [...new Set(input?.sources ?? (isOutputFeeds(base) ? base.sources : []))],
   };
+}
+
+/**
+ * Whether a `recording` assignment records program (OL-86): on unless its
+ * `feeds.program` is `false`. An assignment without `feeds` (every one made
+ * before OL-86) records program.
+ */
+export function recordsProgram(assignment: Pick<ProductionOutputAssignment, 'feeds'> | undefined): boolean {
+  return assignment?.feeds?.program !== false;
+}
+
+/**
+ * The `feeds` to store on a `recording` assignment (OL-86): `{ program: false }`
+ * when program is off, else nothing (absent = program on).
+ */
+export function storedProgramFeeds(program: boolean): ProgramFeeds | undefined {
+  return program ? undefined : { program: false };
 }
 
 /** Source ids on at least one pad of the production. */
@@ -61,7 +89,9 @@ export function pruneFeedSources(
   const assigned = assignedSourceIds(sources);
   let changed = false;
   const next = outputAssignments.map((a) => {
-    if (!a.feeds) return a;
+    // Only a multi-feed (`tams`) assignment names sources; a recording's
+    // program-only flag has none to prune.
+    if (!isOutputFeeds(a.feeds)) return a;
     const kept = a.feeds.sources.filter((id) => assigned.has(id));
     if (kept.length === a.feeds.sources.length) return a;
     changed = true;

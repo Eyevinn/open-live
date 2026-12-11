@@ -240,7 +240,7 @@ describe('config import plan: TAMS', () => {
     const base = () => clone(buildProductionConfigFile(seedProduction(), data));
 
     let file: ProductionConfigFile = base();
-    file.production.outputAssignments.at(-1)!.feeds!.sources.push({ sourceRef: 'src-efp' });
+    file.production.outputAssignments.at(-1)!.feeds!.sources!.push({ sourceRef: 'src-efp' });
     let result = planConfigImport(file, data);
     expect(result).toEqual({
       ok: false,
@@ -250,7 +250,7 @@ describe('config import plan: TAMS', () => {
     file = base();
     file.production.outputAssignments[0]!.feeds = { program: true, sources: [] };
     result = planConfigImport(file, data);
-    expect(result.ok === false && result.error).toContain('feeds is only valid on a tams output');
+    expect(result.ok === false && result.error).toContain('feeds is only valid on a tams or recording output');
 
     file = base();
     file.dependencies.outputs.push({ ...file.dependencies.outputs.find((o) => o.ref === 'output-tams')!, ref: 'output-tams-2', name: 'Replay 2' });
@@ -400,5 +400,64 @@ describe('config round trip with TAMS (AC7)', () => {
       outputRef: built.result.refMap['output-tams'],
       feeds: { program: true, sources: [{ sourceRef: built.result.refMap['src-srt'] }, { builtinSource: 'Whip' }] },
     });
+  });
+});
+
+describe('config file: program-only flag on a recording assignment (OL-86, issue #671 AC 3)', () => {
+  const withProgramOff = (): ProductionDoc => {
+    const prod = seedProduction();
+    prod.outputAssignments = prod.outputAssignments!.map((o) => (o.outputId === 'output-rec' ? { ...o, feeds: { program: false } } : o));
+    return prod;
+  };
+  const recItem = (file: ProductionConfigFile, ref = 'output-rec') => file.production.outputAssignments.find((o) => o.outputRef === ref);
+
+  it('exports { program: false } only when program is off', () => {
+    expect(recItem(buildProductionConfigFile(seedProduction(), seeded()))).toEqual({ outputRef: 'output-rec' });
+    expect(recItem(buildProductionConfigFile(withProgramOff(), seeded()))).toEqual({ outputRef: 'output-rec', feeds: { program: false } });
+  });
+
+  it('round-trips feeds.program: false through save and restore', () => {
+    const data = { ...seeded(), productions: [withProgramOff()] };
+    const file = buildProductionConfigFile(withProgramOff(), data, META);
+    for (const line of plan(clone(file), data).items) expect(line.status, line.ref).toBe('identical');
+
+    const built = build({ file: clone(file) }, empty());
+    const instance = restored(built.writes);
+    const prod = instance.productions[0]!;
+    const recId = built.result.refMap['output-rec']!;
+    expect(prod.outputAssignments!.find((o) => o.outputId === recId)).toEqual({ outputId: recId, feeds: { program: false } });
+    const again = buildProductionConfigFile(prod, instance, META);
+    expect(comparable(again)).toEqual(comparable(file, built.result.refMap));
+  });
+
+  it('a file without it restores with program on (no feeds stored); program: true stores none either', () => {
+    for (const feeds of [undefined, { program: true }]) {
+      const file = clone(buildProductionConfigFile(seedProduction(), seeded()));
+      if (feeds) recItem(file)!.feeds = feeds;
+      else expect(recItem(file)).not.toHaveProperty('feeds');
+      const built = build({ file }, empty());
+      const prod = built.writes.at(-1)!.doc as ProductionDoc;
+      const recId = built.result.refMap['output-rec']!;
+      expect(prod.outputAssignments!.find((o) => o.outputId === recId)).toEqual({ outputId: recId });
+    }
+  });
+
+  it("refuses feeds.sources on a recording assignment (use the source's record)", () => {
+    const file = clone(buildProductionConfigFile(withProgramOff(), seeded()));
+    recItem(file)!.feeds = { program: false, sources: [{ sourceRef: 'src-srt' }] };
+    const result = planConfigImport(file, seeded());
+    expect(result.ok === false && result.error).toContain(
+      "feeds.sources: not valid on a recording output: use the source's record setting to record an input",
+    );
+    expect(buildConfigImport({ file }, seeded(), opts).ok).toBe(false);
+  });
+
+  it('a tams feeds item without sources reads as no sources', () => {
+    const file = clone(buildProductionConfigFile(seedProduction(), seeded()));
+    const tams = recItem(file, 'output-tams')!;
+    tams.feeds = { program: true };
+    const built = build({ file }, empty());
+    const prod = built.writes.at(-1)!.doc as ProductionDoc;
+    expect(prod.outputAssignments!.at(-1)).toEqual({ outputId: built.result.refMap['output-tams'], feeds: { program: true, sources: [] } });
   });
 });

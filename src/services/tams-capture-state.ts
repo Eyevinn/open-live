@@ -1,5 +1,5 @@
 /**
- * Runtime state of replay capture to TAMS (OL-81 ticket 4, issue #648,
+ * Runtime state of capture to TAMS (OL-81 ticket 4, issue #648,
  * `docs/specs/tams-capture.md` §3.2, §4.6 step 4, §5.1, ADR-015 D9 [A5]).
  *
  * Per TAMS Output block, keyed by `(stromFlowId, blockId)`, from Strom's
@@ -147,7 +147,7 @@ export async function resumeTamsCaptureTracking(log: { warn: (obj: unknown, msg:
       }
     }
   } catch (err) {
-    log.warn({ err }, 'could not resume replay capture status tracking after restart');
+    log.warn({ err }, 'could not resume TAMS capture status tracking after restart');
   }
 }
 

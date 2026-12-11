@@ -451,7 +451,7 @@ describe('POST /api/v1/config/import/apply', () => {
       { sourceId: m('src-gw'), mixerInput: 'video_in_2', returnFeed: { synced: 'program-minus' } },
       { sourceId: 'Whip', mixerInput: 'video_in_3' },
     ]);
-    // No OL-81 replay-capture settings are written (OL-82 spec §3.5).
+    // No OL-81 TAMS capture settings are written (OL-82 spec §3.5).
     expect(prod['tamsCapture']).toBeUndefined();
     expect(prod['tamsCaptureRun']).toBeUndefined();
     expect(prod['tamsCredentialKeys']).toBeUndefined();

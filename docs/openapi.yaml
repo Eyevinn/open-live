@@ -367,7 +367,7 @@ components:
         With neither, creating the output returns 400 unless the server sets
         `RECORDING_LOCAL_ONLY=true` (default off); then the segments stay on
         Strom's media path with no upload and no retention.
-        'tams' (OL-82) writes replay flows to the TAMS gateway of a `kind: tams`
+        'tams' (OL-82) writes TAMS flows to the TAMS gateway of a `kind: tams`
         storage connection (`connectionId`, required) with the writing settings in
         `tams`. It is a reusable catalogue item: each production it is assigned to
         writes its own flows, so sharing it shares the settings only.
@@ -635,8 +635,8 @@ components:
         expectedDelayMs:
           type: object
           description: >-
-            `tams` outputs only. Expected replay delay behind live for the
-            effective segment length S (ADR-015 budget): `low = S + 100 + M`,
+            `tams` outputs only. Expected delay behind live, for a reader that
+            follows the live edge, for the effective segment length S (ADR-015 budget): `low = S + 100 + M`,
             `high = 2·S + 300 + M`, `M = clamp(S + 400, 800, 3000)`.
           required: [low, high]
           properties:
@@ -1444,12 +1444,16 @@ components:
               feeds:
                 type: object
                 description: >-
-                  Only (and always) on the assignment of a `tams` output (OL-82
-                  §3.3, §6): what it captures. Each source must be assigned to a
-                  pad of this production, else the file is refused (400); at
-                  most one `tams` output per production. Restored with this
-                  instance's source ids.
-                required: [program, sources]
+                  Always on the assignment of a `tams` output (OL-82 §3.3, §6):
+                  what it captures. Each source must be assigned to a pad of
+                  this production, else the file is refused (400); at most one
+                  `tams` output per production. Restored with this instance's
+                  source ids; `sources` absent there = none. On the assignment
+                  of a `recording` output (OL-86): `{ program: false }` only,
+                  written when the output does not record program; absent =
+                  program recorded. `sources` is refused there (400: use the
+                  source's `record`). Not valid on other outputs.
+                required: [program]
                 properties:
                   program:
                     type: boolean
@@ -1922,8 +1926,9 @@ components:
           type: string
           enum: ['off', transcode, passthrough]
           description: >-
-            Record this input to its own files beside the program recording
-            (OL-32): `transcode` re-encodes the input as it arrived (before the
+            Record this input to its own files (OL-32), with or without a
+            program recording (OL-86: a `recording` output with
+            `feeds.program: false` records only inputs): `transcode` re-encodes the input as it arrived (before the
             lipsync offset) to H.264 + AAC. Absent = `off`; `off` is stored as
             absent. `passthrough` is reserved and refused with 400
             `record-mode-unsupported`. Only WHIP, SRT and EFP sources can be
@@ -2020,7 +2025,28 @@ components:
         outputId:
           type: string
         feeds:
-          $ref: '#/components/schemas/OutputFeeds'
+          description: >-
+            `OutputFeeds` on a `tams` assignment; `ProgramFeeds` on a
+            `recording` one, stored only as `{ program: false }` (absent =
+            program recorded, OL-86); absent on every other output.
+          oneOf:
+            - $ref: '#/components/schemas/OutputFeeds'
+            - $ref: '#/components/schemas/ProgramFeeds'
+
+    ProgramFeeds:
+      type: object
+      description: >-
+        The program-only flag of a `recording` output assignment (OL-86,
+        open-live#671): whether the output records program. With `false` no
+        program recorder is built, and the inputs set to record (the source's
+        `record`) still record and upload to this output's storage connection.
+        Stored only when `false`; absent = `true`, so assignments made before
+        it record program. Has no `sources`: the inputs a recording output
+        records are chosen with each source's `record`.
+      required: [program]
+      properties:
+        program:
+          type: boolean
 
     OutputFeeds:
       type: object
@@ -2052,7 +2078,10 @@ components:
 
     OutputFeedsInput:
       type: object
-      description: '`feeds` in a request; an omitted field keeps the stored value (or the default).'
+      description: >-
+        `feeds` in a request; an omitted field keeps the stored value (or the
+        default). On a `recording` output only `program` is accepted;
+        `sources` there is refused with 400 (use the source's `record`).
       properties:
         program:
           type: boolean
@@ -2200,7 +2229,7 @@ components:
 
     TamsCaptureUnavailableWarning:
       type: object
-      description: Replay capture (TAMS) was asked for but is not built for this broadcast (OL-81, spec §4.4).
+      description: TAMS capture was asked for but is not built for this broadcast (OL-81, spec §4.4).
       required: [type, reason, message]
       properties:
         type:
@@ -2244,7 +2273,8 @@ components:
       description: >-
         Inputs set to record that this activation does not record (OL-32).
         `input-recording-unavailable`: this Strom has no Live Recorder (or
-        RECORDING_BLOCK=recorder); program still records. `input-recording-no-output`:
+        RECORDING_BLOCK=recorder); program still records unless the recording
+        output has `feeds.program: false`. `input-recording-no-output`:
         the production has no `recording` output. `input-recording-capped`: more
         recorded inputs than RECORDING_MAX_INPUTS; `mixerInputs` lists the ones
         skipped (the first N by pad number record). Never raised for a
@@ -2474,7 +2504,7 @@ components:
         tamsCaptureRun:
           type: object
           description: >-
-            What the running activation built for replay capture (OL-81). Set on
+            What the running activation built for TAMS capture (OL-81). Set on
             activate, cleared on deactivate. Internal block ids are not returned.
           properties:
             outputId:
@@ -2519,7 +2549,7 @@ components:
       type: string
       enum: ['off', unavailable, capturing, degraded]
       description: >-
-        Replay capture state (OL-81, spec §3.2): `off` (not active, or capture
+        TAMS capture state (OL-81, spec §3.2): `off` (not active, or capture
         not asked for), `unavailable` (active, capture asked for, not built),
         `capturing` (every flow writing), `degraded` (at least one flow not
         writing; a flow is `starting` until its first segment).
@@ -4313,7 +4343,7 @@ paths:
         Replaces any assignment on the same `mixerInput`: a request without
         `returnFeed`, `record` or `commentatorPreview` turns those off for the
         input. To toggle recording alone, use `PUT .../sources/{mixerInput}/record`.
-        Replay capture is chosen in the `tams` output assignment's `feeds`
+        TAMS capture is chosen in the `tams` output assignment's `feeds`
         (OL-82); a body that still has the removed OL-81 `capture` field is
         refused with 400 `capture was removed; choose sources in the tams output
         assignment's feeds`.
@@ -4480,11 +4510,11 @@ paths:
         schema:
           type: string
     get:
-      summary: Replay capture (TAMS) status
+      summary: TAMS capture status
       description: >-
         The production's `tams` output (the first assigned, as at activation),
         its feeds and effective settings, the instance defaults, the expected
-        replay delay, whether the shared Strom can capture, and the capture
+        delay behind live, whether the shared Strom can capture, and the capture
         status (OL-82, `docs/specs/tams-storage-output.md` §3.4; replaces the
         GET of `/tams-capture`). `outputId`, `feeds` and `settings` are null
         when no `tams` output is assigned. Read-only; Studio polls it every 5 s.
@@ -4817,8 +4847,11 @@ paths:
         Assigns an existing output. A `tams` output (the only multi-feed type)
         carries `feeds`, stored with the defaults filled in (`program: true`,
         `sources: []`); at most one `tams` output per production (OL-82,
-        `docs/specs/tams-storage-output.md` §3.3). Read-modify-write with
-        retry on a CouchDB conflict.
+        `docs/specs/tams-storage-output.md` §3.3). A `recording` output takes
+        `feeds.program` only (OL-86; default `true`): with `false` it records
+        no program, only the inputs set to record; stored only when `false`.
+        `feeds` on any other output is refused. Read-modify-write with retry
+        on a CouchDB conflict.
       operationId: assignOutput
       tags: [Productions]
       requestBody:
@@ -4846,13 +4879,20 @@ paths:
                   outputId:
                     type: string
                   feeds:
-                    $ref: '#/components/schemas/OutputFeeds'
+                    description: >-
+                      `tams`: the stored `OutputFeeds`. `recording`: the
+                      effective `{ program }` (OL-86). Absent on other outputs.
+                    oneOf:
+                      - $ref: '#/components/schemas/OutputFeeds'
+                      - $ref: '#/components/schemas/ProgramFeeds'
                   _rev:
                     type: string
         '400':
           description: >-
             Validation error; `Output not found`; `feeds is only valid on a tams
-            output`; `feeds.sources: <id> is not assigned to this production`.
+            or recording output`; `feeds.sources is not valid on a recording
+            output: use the source's record setting to record an input`;
+            `feeds.sources: <id> is not assigned to this production`.
           content:
             application/json:
               schema:
@@ -4886,8 +4926,9 @@ paths:
       summary: Change the feeds of a multi-feed output assignment
       description: >-
         Sets what a `tams` output receives from the production (OL-82,
-        `docs/specs/tams-storage-output.md` §3.3). An omitted field keeps the
-        stored value. Read at activation, so `appliesFrom` is
+        `docs/specs/tams-storage-output.md` §3.3), or whether a `recording`
+        output records program (OL-86: `feeds.program` only; `true` removes
+        the stored flag). An omitted field keeps the stored value. Read at activation, so `appliesFrom` is
         `next-activation` while the production is active or activating, else
         `now`.
       operationId: patchOutputAssignment
@@ -4914,14 +4955,21 @@ paths:
                   outputId:
                     type: string
                   feeds:
-                    $ref: '#/components/schemas/OutputFeeds'
+                    description: >-
+                      `tams`: the stored `OutputFeeds`. `recording`: the
+                      effective `{ program }` (OL-86).
+                    oneOf:
+                      - $ref: '#/components/schemas/OutputFeeds'
+                      - $ref: '#/components/schemas/ProgramFeeds'
                   appliesFrom:
                     type: string
                     enum: [now, next-activation]
         '400':
           description: >-
-            Validation error; `feeds is only valid on a tams output`;
-            `feeds.sources: <id> is not assigned to this production`.
+            Validation error; `feeds is only valid on a tams or recording output`;
+            `feeds.sources is not valid on a recording output: use the source's
+            record setting to record an input`; `feeds.sources: <id> is not
+            assigned to this production`.
           content:
             application/json:
               schema:

@@ -124,7 +124,7 @@ async function runOnceSteps(log: FastifyBaseLogger): Promise<void> {
   // Productions still live after a restart: upload the recording parts that
   // closed while open-live was down, and keep uploading (issue #556).
   await resumeLiveRecordingUploads(log);
-  // Replay capture (OL-81 #648, spec tams-capture.md §4.6, §6): listen again
+  // TAMS capture (OL-81 #648, spec tams-capture.md §4.6, §6): listen again
   // for the TAMS events of productions still live, and start the Strom PAT key
   // sweep (only with an OSC access token; it re-pushes keys a Strom restart lost).
   await resumeTamsCaptureTracking(log);

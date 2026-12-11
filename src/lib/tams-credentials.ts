@@ -1,5 +1,5 @@
 /**
- * Replay capture to TAMS at activation: connection resolution, the OSC PAT
+ * Capture to TAMS at activation: connection resolution, the OSC PAT
  * push to Strom and the PAT key bookkeeping (OL-81 ticket 3, issue #647,
  * `docs/specs/tams-capture.md` §4.2, §4.6, ADR-015 D7a, security consult
  * requirements 1-12).
@@ -146,7 +146,7 @@ export type TamsConnectionResolution =
   | { ok: true; connectionId: string; connection: TamsBlockConnection }
   | { ok: false; reason: TamsCaptureUnavailableReason; message: string };
 
-const OFF = 'Replay capture is off for this broadcast: ';
+const OFF = 'TAMS capture is off for this broadcast: ';
 
 function unavailable(reason: TamsCaptureUnavailableReason, why: string): TamsConnectionResolution {
   return { ok: false, reason, message: `${OFF}${why}` };

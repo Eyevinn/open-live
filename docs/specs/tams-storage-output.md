@@ -34,7 +34,8 @@ owner asked (2026-12-02) for TAMS to follow that pattern before OL-81 is release
 ### Out of scope
 
 - Recording outputs adopting `feeds` (recording is released and would need a migration). `feeds`
-  is designed so recording can adopt it later (§3.4, OQ8).
+  is designed so recording can adopt it later (§3.4, OQ8). *OL-86 (#671) later gave recording a
+  program-only `feeds: { program }` flag instead; see OQ8.*
 - Any change to the flow itself: taps, encoders, `tams_key`, tags, capability check, PAT push and
   sweep, start fallback, status from Strom events (ADR-015 D1 to D5, D8 to D10, A1 to A15).
 - Per-slot capture of WHIP guest slots or of a test pattern used on several pads (OQ7).
@@ -265,7 +266,7 @@ static route wins in Fastify; output ids are `output-<uuid>`, so no clash). `200
 ### 3.3 Output assignments gain `feeds`
 
 ```ts
-/** Output types that take more than one feed. `recording` may join later (OQ8). */
+/** Output types that take more than one feed. `recording` takes a program-only flag instead (OQ8, OL-86). */
 export const MULTI_FEED_OUTPUT_TYPES: ReadonlySet<OutputType> = new Set(['tams']);
 
 export interface OutputFeeds {
@@ -290,7 +291,7 @@ The route now loads the `OutputDoc` (it did not before):
 | --- | --- |
 | Output does not exist | `400 { error: "Output not found" }` (new; Studio only assigns existing outputs) |
 | Already assigned | `409 { error: "Output already assigned" }` (unchanged) |
-| `feeds` on a type not in `MULTI_FEED_OUTPUT_TYPES` | `400 { error: "feeds is only valid on a tams output" }` |
+| `feeds` on a type in neither `MULTI_FEED_OUTPUT_TYPES` nor `PROGRAM_FLAG_OUTPUT_TYPES` (OL-86) | `400 { error: "feeds is only valid on a tams or recording output" }` |
 | A second `tams` output on the production | `409 { error: "Only one TAMS output can be assigned to a production" }` |
 | `feeds.sources` names a source id not assigned to the production | `400 { error: "feeds.sources: <id> is not assigned to this production" }` |
 | `tams` without `feeds` (or with a partial `feeds`) | stored with the defaults filled in: `program: true`, `sources: []` |
@@ -740,7 +741,7 @@ All resolved; none waits on a human.
 | OQ5 | What happens to OL-81 data? | **Dropped.** Idempotent clean-up on every start, one log line per document; `tamsCaptureRun`/`tamsCredentialKeys` kept so a live production finishes cleanly (§4.2). |
 | OQ6 | Config file? | `storage` and `outputs` carry TAMS; `tams` section, `tamsCapture` and `capture` removed; `schemaVersion` stays 1 (format unreleased); an old-format file is refused with `400` and a clear message (§6). |
 | OQ7 | Built-in sources used on several pads (`Whip` guest slots, test patterns) share one source id. Capture per pad? | **No, parity with OL-81:** captured once on the lowest pad with a tap (`tamsKey` is per source id; per-pad capture would need a new key scheme). Studio shows such a source once with a note. A later additive change can add per-pad entries for built-in sources if asked for. |
-| OQ8 | Should recording adopt `feeds` now? | **No** (released; needs a migration; issue "Out of scope"). `MULTI_FEED_OUTPUT_TYPES` and the generic shape are the extension point. |
+| OQ8 | Should recording adopt `feeds` now? | **No** (released; needs a migration; issue "Out of scope"). `MULTI_FEED_OUTPUT_TYPES` and the generic shape are the extension point. *Updated by OL-86 ([#671](https://github.com/Eyevinn/open-live/issues/671), 2026-12-11):* recording takes a **program-only flag**, not `feeds`: `PROGRAM_FLAG_OUTPUT_TYPES = {recording}`, `ProgramFeeds = { program }`, stored only when `false` (absent = program on, so no migration). `recording` does not join `MULTI_FEED_OUTPUT_TYPES`; `feeds.sources` on it is refused (`400`, use the source's `record`). The one-TAMS check, `feedsAssignment` and `feeds.sources` pruning tell a `tams` assignment from a recording's flag by output type (or, where no output doc is at hand, by the stored shape: only `OutputFeeds` has `sources`), not by whether `feeds` is present. |
 | OQ9 | Where does capture status go when `/productions/:id/tams-capture` is removed? | **`GET /productions/:id/tams-status`**, same status body plus `outputId`, `feeds` and the output's effective settings (§3.4). Read-only. |
 | OQ10 | Where does Studio get instance defaults and the capability hint for the Outputs form? | **`GET /api/v1/outputs/tams-defaults`** (§3.2); expected delay computed in Studio with the documented formula and also returned on the output view. |
 | OQ11 | May a shared `tams` output run in two active productions at once? | **Yes.** The "output already active in another production" guard skips `tams` like `whep` (§3.3); flows are per production. |

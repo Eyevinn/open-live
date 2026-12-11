@@ -1,5 +1,5 @@
 /**
- * Strom blocks for replay capture to TAMS (OL-81 ticket 3, issue #647,
+ * Strom blocks for capture to TAMS (OL-81 ticket 3, issue #647,
  * `docs/specs/tams-capture.md` §4.3, §4.5, ADR-015 D2-D5, A11, A12, A14).
  *
  * Pure: no I/O. `flow-generator.ts` resolves the connection and the taps, then
@@ -147,7 +147,7 @@ export function selectTamsInputs(
       reason: 'not-in-flow',
       sourceIds: notInFlow.sourceIds,
       mixerInputs: notInFlow.mixerInputs,
-      message: `Replay capture skipped ${list(notInFlow.mixerInputs)}: the input is not wired to the mixer in this broadcast.`,
+      message: `TAMS capture skipped ${list(notInFlow.mixerInputs)}: the input is not wired to the mixer in this broadcast.`,
     });
   }
   if (capped.length > 0) {
@@ -157,7 +157,7 @@ export function selectTamsInputs(
       reason: 'capped',
       sourceIds: capped.map((a) => a.sourceId),
       mixerInputs,
-      message: `Replay capture skipped ${list(mixerInputs)}: at most ${maxInputs} input(s) are captured per production (TAMS_MAX_INPUTS).`,
+      message: `TAMS capture skipped ${list(mixerInputs)}: at most ${maxInputs} input(s) are captured per production (TAMS_MAX_INPUTS).`,
     });
   }
   return { selected, warnings };

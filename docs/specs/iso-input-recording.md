@@ -210,7 +210,7 @@ All `{ type, message, … }`, persisted on `ProductionDoc.activationWarnings`, l
 
 | `type` | Extra fields | Raised when | Effect |
 |---|---|---|---|
-| `input-recording-unavailable` | `mixerInputs: string[]` | ≥1 assignment has `record: "transcode"` but this Strom has no `builtin.liverecorder` (or `RECORDING_BLOCK=recorder`) | inputs not recorded; program records with `builtin.recorder` exactly as today (AC 8) |
+| `input-recording-unavailable` | `mixerInputs: string[]` | ≥1 assignment has `record: "transcode"` but this Strom has no `builtin.liverecorder` (or `RECORDING_BLOCK=recorder`) | inputs not recorded; program records with `builtin.recorder` exactly as today (AC 8), unless the recording output has `feeds.program: false` (OL-86, Q1), when nothing records |
 | `input-recording-no-output` | `mixerInputs: string[]` | ≥1 assignment records but no `recording` output is assigned | nothing recorded for those inputs (AC 5) |
 | `input-recording-capped` | `mixerInputs: string[]` (the ones skipped) | more recorded assignments than `RECORDING_MAX_INPUTS` (cap lowered after they were set) | the first N by numeric pad index record, the rest are skipped |
 | `input-recording-unsupported-source` | `mixerInput`, `sourceId` | an assignment records a source whose type is no longer recordable (source edited after the setting) | that input not recorded |
@@ -743,8 +743,20 @@ is unavailable" is satisfied in the scenario it describes (inputs requested on a
 connection, and the activation's `recording` snapshot is shared by program and inputs. The
 setting itself is accepted without one (operators assign outputs and sources in any order); the
 PUT response returns `recordingOutputAssigned: false` and the activation raises
-`input-recording-no-output` and builds no input recorders (AC 5). Recording inputs without a
-program recording is not offered in v1.
+`input-recording-no-output` and builds no input recorders (AC 5).
+
+*Updated by OL-86 ([#671](https://github.com/Eyevinn/open-live/issues/671), 2026-12-11):* inputs
+can record without program. v1 said "Recording inputs without a program recording is not offered
+in v1"; that is reversed. A `recording` output assignment takes `feeds: { program: boolean }`
+(default `true`; stored only as `{ program: false }`, so assignments made before OL-86 record
+program and no migration runs). With `program: false` the activation builds no program recorder,
+and the inputs set to `record` still get their recorders (on Live Recorder) and still upload to
+that output's storage connection. The input recorders, the `recording` upload snapshot (#534), the
+live part upload and the deactivate upload no longer depend on the program recorder
+(`recorderBlockId`): they run when the activation records anything, program or inputs.
+`RECORDING_STATE.program` is `false` then. `feeds.sources` is refused on a `recording` output (400):
+the inputs it records are chosen with each source's `record` only. A `recording` output is
+still required for input recording (the first paragraph stands).
 
 **Q2. Can `record` change while live?** → **No, not in v1.** It is read at activation, like the
 high-pass-filter on/off flag. The PUT response always carries `appliesFrom: "next-activation"` and

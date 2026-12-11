@@ -921,3 +921,18 @@ one place outside the OL-81 clean-up that names those keys, so `lib/config-impor
 `ol81-removed-grep.test.ts`'s `ALLOWED` list. AC7's round trip
 (`__tests__/config-tams.test.ts`) builds the restored instance from the apply's writes and compares
 the two exports with refs renamed through `refMap` and the secret markers cleared.
+
+## `feeds` on an output assignment does not mean "the TAMS output", and `recorderBlockId` does not mean "something records"
+
+Since OL-86 (#671) a `recording` assignment may carry `feeds: { program: false }`
+(`ProgramFeeds`, `PROGRAM_FLAG_OUTPUT_TYPES`), so `ProductionOutputAssignment.feeds` is
+`OutputFeeds | ProgramFeeds`. Code that looks for the TAMS assignment must check the output type
+(`assignedTypes`, `selectTamsOutput`) or, where no output doc is at hand, the shape with
+`isOutputFeeds()` (only `OutputFeeds` has `sources`), never `a.feeds !== undefined`. Read the
+recording flag with `recordsProgram(assignment)` (absent = on).
+
+With program off there is no program recorder, so `ProductionDoc.recorderBlockId` is unset while
+input recorders run. Gate the `recording` snapshot, the live part upload, its resume after a
+restart and the deactivate upload on `activationRecords(doc)` (program or inputs), not on
+`recorderBlockId`; `recorderBlockId` is only for program-specific work (split-now, the program
+live session).

@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import type { OutputDoc, ProductionDoc, SourceDoc } from '../db/types.js';
+import type { OutputDoc, OutputFeeds, ProductionDoc, SourceDoc } from '../db/types.js';
 
 const TEST_BEARER = 'test-secret-key';
 process.env['API_KEY'] = TEST_BEARER;
@@ -154,6 +154,7 @@ beforeEach(() => {
   outputs.set('output-tams-1', output('output-tams-1', 'tams', { connectionId: 'stconn-T', tams: { segmentMs: 500 } }));
   outputs.set('output-tams-2', output('output-tams-2', 'tams', { connectionId: 'stconn-T' }));
   outputs.set('output-srt', output('output-srt', 'mpegtssrt', { url: 'srt://10.0.0.9:9000?mode=caller' }));
+  outputs.set('output-rec', output('output-rec', 'recording'));
   productions.set('prod-1', production('prod-1'));
 });
 
@@ -198,7 +199,7 @@ describe('POST /api/v1/productions/:id/outputs (spec §3.3)', () => {
     productions.set('prod-2', production('prod-2'));
     const feedsOnSrt2 = await assign({ outputId: 'output-srt', feeds: { program: true } }, 'prod-2');
     expect(feedsOnSrt2.statusCode).toBe(400);
-    expect(feedsOnSrt2.json().error).toBe('feeds is only valid on a tams output');
+    expect(feedsOnSrt2.json().error).toBe('feeds is only valid on a tams or recording output');
 
     const unknownSource = await assign({ outputId: 'output-tams-1', feeds: { sources: ['src-a', 'src-x'] } });
     expect(unknownSource.statusCode).toBe(400);
@@ -282,7 +283,7 @@ describe('PATCH /api/v1/productions/:id/outputs/:outputId (spec §3.3)', () => {
     expect((await assign({ outputId: 'output-srt' })).statusCode).toBe(201);
     const srt = await patchFeeds('output-srt', { feeds: { program: true } });
     expect(srt.statusCode).toBe(400);
-    expect(srt.json().error).toBe('feeds is only valid on a tams output');
+    expect(srt.json().error).toBe('feeds is only valid on a tams or recording output');
 
     expect((await patchFeeds('output-tams-1', {})).statusCode).toBe(400);
     const notAssigned = await patchFeeds('output-tams-2', { feeds: { program: true } });
@@ -306,7 +307,7 @@ describe('pruning feeds.sources in the same write (spec §3.3)', () => {
     const res = await assign({ outputId: 'output-tams-1', feeds: { sources: ['src-a', 'src-b', '__test1__'] } });
     expect(res.statusCode).toBe(201);
   });
-  const chosen = () => stored()!.find((a) => a.outputId === 'output-tams-1')!.feeds!.sources;
+  const chosen = () => (stored()!.find((a) => a.outputId === 'output-tams-1')!.feeds as OutputFeeds).sources;
 
   it('replacing a pad: the old source leaves feeds when it is on no other pad; the new one starts unticked', async () => {
     const inserts = prodDb.insert.mock.calls.length;
@@ -337,6 +338,82 @@ describe('pruning feeds.sources in the same write (spec §3.3)', () => {
     expect(productions.get('prod-1')!.sources.map((s) => s.sourceId)).not.toContain('src-b');
     expect(chosen()).toEqual(['src-a', '__test1__']);
     expect(productions.get('prod-1')!.deletionWarnings).toEqual([{ type: 'source', name: 'Cam B' }]);
+  });
+});
+
+describe('program-only flag on a recording assignment (OL-86, issue #671)', () => {
+  it('without feeds: stored with no feeds (program on), the response says program: true', async () => {
+    const res = await assign({ outputId: 'output-rec' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toEqual({ outputId: 'output-rec', feeds: { program: true }, _rev: '2-x' });
+    expect(stored()).toEqual([{ outputId: 'output-rec' }]);
+  });
+
+  it('feeds.program: true is not stored (absent = on); false is stored as { program: false }', async () => {
+    expect((await assign({ outputId: 'output-rec', feeds: { program: true } })).statusCode).toBe(201);
+    expect(stored()).toEqual([{ outputId: 'output-rec' }]);
+
+    productions.set('prod-2', production('prod-2'));
+    const off = await assign({ outputId: 'output-rec', feeds: { program: false } }, 'prod-2');
+    expect(off.statusCode).toBe(201);
+    expect(off.json().feeds).toEqual({ program: false });
+    expect(stored('prod-2')).toEqual([{ outputId: 'output-rec', feeds: { program: false } }]);
+  });
+
+  it("refuses feeds.sources with 400 (use the source's record), on POST and PATCH", async () => {
+    const post = await assign({ outputId: 'output-rec', feeds: { program: false, sources: ['src-a'] } });
+    expect(post.statusCode).toBe(400);
+    expect(post.json().error).toBe("feeds.sources is not valid on a recording output: use the source's record setting to record an input");
+    expect((await assign({ outputId: 'output-rec', feeds: { sources: [] } })).statusCode).toBe(400);
+    expect(stored()).toEqual([]);
+
+    expect((await assign({ outputId: 'output-rec' })).statusCode).toBe(201);
+    const patch = await patchFeeds('output-rec', { feeds: { sources: ['src-a'] } });
+    expect(patch.statusCode).toBe(400);
+    expect(patch.json().error).toContain("use the source's record");
+    expect(stored()).toEqual([{ outputId: 'output-rec' }]);
+  });
+
+  it('PATCH switches program off and back on; on removes the stored flag', async () => {
+    expect((await assign({ outputId: 'output-rec' })).statusCode).toBe(201);
+    const off = await patchFeeds('output-rec', { feeds: { program: false } });
+    expect(off.statusCode).toBe(200);
+    expect(off.json()).toEqual({ outputId: 'output-rec', feeds: { program: false }, appliesFrom: 'now' });
+    expect(stored()).toEqual([{ outputId: 'output-rec', feeds: { program: false } }]);
+
+    const keep = await patchFeeds('output-rec', { feeds: {} });
+    expect(keep.json().feeds).toEqual({ program: false });
+
+    const on = await patchFeeds('output-rec', { feeds: { program: true } });
+    expect(on.json()).toEqual({ outputId: 'output-rec', feeds: { program: true }, appliesFrom: 'now' });
+    expect(stored()).toEqual([{ outputId: 'output-rec' }]);
+  });
+
+  it('PATCH on a live production applies from the next activation', async () => {
+    productions.set('prod-1', production('prod-1', { status: 'active', outputAssignments: [{ outputId: 'output-rec' }] }));
+    const res = await patchFeeds('output-rec', { feeds: { program: false } });
+    expect(res.json()).toEqual({ outputId: 'output-rec', feeds: { program: false }, appliesFrom: 'next-activation' });
+  });
+
+  it("a recording's flag is not taken for a tams assignment (one-TAMS check, tams-status, pruning)", async () => {
+    // Recording with program off first: a tams output may still be assigned.
+    expect((await assign({ outputId: 'output-rec', feeds: { program: false } })).statusCode).toBe(201);
+    expect((await assign({ outputId: 'output-tams-1', feeds: { sources: ['src-b'] } })).statusCode).toBe(201);
+    expect(stored()).toEqual([
+      { outputId: 'output-rec', feeds: { program: false } },
+      { outputId: 'output-tams-1', feeds: { program: true, sources: ['src-b'] } },
+    ]);
+
+    const status = (await inject('GET', '/api/v1/productions/prod-1/tams-status')).json();
+    expect(status.outputId).toBe('output-tams-1');
+    expect(status.feeds).toEqual({ program: true, sources: ['src-b'] });
+
+    // Removing src-b from its pad prunes the tams feeds and leaves the recording's flag alone.
+    expect((await inject('DELETE', '/api/v1/productions/prod-1/sources/video_in_1')).statusCode).toBe(204);
+    expect(stored()).toEqual([
+      { outputId: 'output-rec', feeds: { program: false } },
+      { outputId: 'output-tams-1', feeds: { program: true, sources: [] } },
+    ]);
   });
 });
 

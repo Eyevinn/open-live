@@ -260,6 +260,96 @@ describe('input recordings on the production (OL-32, spec §3.2, §2.8)', () => 
   });
 });
 
+describe('recording output with program off (OL-86, issue #671 AC 2)', () => {
+  const inputRecorder = {
+    mixerInput: 'video_in_2', sourceId: 'Whip', sourceName: 'Guest 1', streamType: 'whip' as const,
+    recorderBlockId: 'b-inrec-2-x', outputDir: 'recordings/prod-1/video_in_2',
+  };
+
+  it("records the input without a program recorder and uploads its parts to the output's bucket", async () => {
+    broadcasts.length = 0;
+    productions.set('prod-1', production({
+      sources: [{ sourceId: 'Whip', mixerInput: 'video_in_2', record: 'transcode' }],
+      outputAssignments: [{ outputId: 'output-rec', feeds: { program: false } }],
+    } as Partial<ProductionDoc>));
+    // What the flow generator returns with `feeds.program: false`: the output
+    // and recorder type, no program recorder block.
+    mockActivateStromFlow.mockResolvedValue({
+      ...activationResult(),
+      recorderBlockId: undefined,
+      recorderType: 'liverecorder',
+      inputRecorders: [inputRecorder],
+    });
+    const app = await buildServer();
+    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/activate' });
+    await vi.waitFor(() => expect(productions.get('prod-1')?.status).toBe('active'));
+
+    const live = productions.get('prod-1')!;
+    expect(live.recorderBlockId).toBeUndefined();
+    expect(live.recorderType).toBe('liverecorder');
+    expect(live.inputRecordings).toEqual([inputRecorder]);
+    // The #534 snapshot no longer needs the program recorder.
+    expect(live.recording).toMatchObject({ outputId: 'output-rec', connectionId: 'stconn-C' });
+    expect(broadcasts.find((b) => b['type'] === 'RECORDING_STATE')).toMatchObject({
+      program: false,
+      inputs: [{ mixerInput: 'video_in_2', sourceId: 'Whip' }],
+    });
+
+    mockUploadRecordings.mockImplementation(async (args: { outputDir: string }) => (
+      args.outputDir === 'recordings/prod-1/video_in_2'
+        ? {
+            uploaded: [{
+              key: 'prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
+              sizeBytes: 1024,
+              stromPath: 'recordings/prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
+              startedAt: '2026-10-19T10:00:00.000Z',
+              durationMs: 30_000,
+            }],
+            failed: [],
+          }
+        : { uploaded: [], failed: [] }
+    ));
+    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    expect(res.statusCode).toBe(200);
+
+    const dirs = mockUploadRecordings.mock.calls.map((c) => (c[0] as { outputDir: string }).outputDir);
+    expect(dirs).toContain('recordings/prod-1/video_in_2');
+    for (const c of mockUploadRecordings.mock.calls) {
+      expect((c[0] as { target: { bucket: string } }).target.bucket).toBe('tenant-vod');
+    }
+    expect(recordingInserts).toHaveLength(1);
+    expect(recordingInserts[0]).toMatchObject({
+      productionId: 'prod-1',
+      outputId: 'output-rec',
+      connectionId: 'stconn-C',
+      bucket: 'tenant-vod',
+      key: 'prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
+      kind: 'input',
+      mixerInput: 'video_in_2',
+    });
+    const stopped = productions.get('prod-1')!;
+    expect(stopped.lastRecordingUpload).toMatchObject({ outputId: 'output-rec', bucket: 'tenant-vod', uploaded: 1 });
+    expect(stopped.recording).toBeUndefined();
+    expect(stopped.inputRecordings).toBeUndefined();
+    await app.close();
+  });
+
+  it('writes no snapshot and uploads nothing when program is off and no input records', async () => {
+    productions.set('prod-1', production({ outputAssignments: [{ outputId: 'output-rec', feeds: { program: false } }] }));
+    mockActivateStromFlow.mockResolvedValue({ ...activationResult(), recorderBlockId: undefined, recorderType: 'liverecorder' });
+    const app = await buildServer();
+    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/activate' });
+    await vi.waitFor(() => expect(productions.get('prod-1')?.status).toBe('active'));
+    expect(productions.get('prod-1')?.recording).toBeUndefined();
+    expect(productions.get('prod-1')?.recorderType).toBeUndefined();
+    expect(await stopLiveRecordingUpload('prod-1')).toBeUndefined();
+    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    expect(res.statusCode).toBe(200);
+    expect(mockUploadRecordings).not.toHaveBeenCalled();
+    await app.close();
+  });
+});
+
 describe('recording upload target snapshot (issue #534)', () => {
   it('uploads to the activation-time connection after the output is removed from the live production', async () => {
     productions.set('prod-1', production());

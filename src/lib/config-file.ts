@@ -31,6 +31,7 @@ import { readFileSync } from 'fs';
 import { z } from 'zod';
 import {
   MULTI_FEED_OUTPUT_TYPES,
+  PROGRAM_FLAG_OUTPUT_TYPES,
   isTamsStorageConnection,
   type GatewayDoc,
   type GraphicDoc,
@@ -39,6 +40,7 @@ import {
   type OutputDoc,
   type OutputFeeds,
   type ProductionDoc,
+  type ProgramFeeds,
   type SourceDoc,
   type StorageConnectionDoc,
   type TamsOutputSettings,
@@ -54,7 +56,7 @@ import {
   TAMS_VIDEO_BITRATE_KBPS_MAX,
   TAMS_VIDEO_BITRATE_KBPS_MIN,
 } from './tams-capture.js';
-import { DEFAULT_TAMS_FEEDS, FEEDS_SOURCES_MAX } from './output-feeds.js';
+import { FEEDS_SOURCES_MAX, mergeFeeds, recordsProgram } from './output-feeds.js';
 
 export const CONFIG_FILE_FORMAT = 'open-live-config';
 /** The highest file `schemaVersion` this server reads and the one it writes. */
@@ -252,15 +254,18 @@ export const ProductionSourceAssignmentItemSchema = z.object({
 /**
  * What a multi-feed (`tams`) output assignment receives (OL-82 §3.3, §6): the
  * program and/or sources, each referenced like everywhere else in the file.
+ * On a `recording` assignment only `program` (OL-86): `sources` is refused
+ * there, and the item is written only when program is off.
  */
 export const OutputFeedsItemSchema = z.object({
   program: z.boolean(),
-  sources: z.array(z.object(sourceTarget)).max(FEEDS_SOURCES_MAX),
+  /** `tams` only; absent there = no sources. */
+  sources: z.array(z.object(sourceTarget)).max(FEEDS_SOURCES_MAX).optional(),
 });
 
 export const OutputAssignmentItemSchema = z.object({
   outputRef: ref,
-  /** Only on an assignment of a `tams` output. */
+  /** Only on an assignment of a `tams` output, or `{ program: false }` on a `recording` one. */
   feeds: OutputFeedsItemSchema.optional(),
 });
 
@@ -738,8 +743,8 @@ export function buildProductionConfigFile(
   // `feeds` name sources by id; only those on a pad written above are kept
   // (activation ignores the others too), so every entry resolves in the file.
   const assignedTargets = new Set(sources.map((s) => s.sourceRef ?? s.builtinSource));
-  const feedsItem = (feeds: OutputFeeds | undefined): OutputFeedsItem => {
-    const f = feeds ?? DEFAULT_TAMS_FEEDS;
+  const feedsItem = (feeds: OutputFeeds | ProgramFeeds | undefined): OutputFeedsItem => {
+    const f = mergeFeeds(feeds, undefined);
     const seen = new Set<string>();
     const feedSources: OutputFeedsItem['sources'] = [];
     for (const id of f.sources) {
@@ -757,7 +762,13 @@ export function buildProductionConfigFile(
     usedOutputs.add(o.outputId);
     // A multi-feed (`tams`) assignment always carries its feeds; one stored
     // without them reads as the defaults, as at activation.
-    return [MULTI_FEED_OUTPUT_TYPES.has(output.outputType) ? { outputRef: o.outputId, feeds: feedsItem(o.feeds) } : { outputRef: o.outputId }];
+    if (MULTI_FEED_OUTPUT_TYPES.has(output.outputType)) return [{ outputRef: o.outputId, feeds: feedsItem(o.feeds) }];
+    // A recording carries `{ program: false }` only when program is off
+    // (OL-86); a file without it restores with program on.
+    if (PROGRAM_FLAG_OUTPUT_TYPES.has(output.outputType) && !recordsProgram(o)) {
+      return [{ outputRef: o.outputId, feeds: { program: false } }];
+    }
+    return [{ outputRef: o.outputId }];
   });
 
   const production: ProductionItem = {

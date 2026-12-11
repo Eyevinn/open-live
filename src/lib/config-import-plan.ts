@@ -33,7 +33,7 @@
  */
 
 import { z, type ZodTypeAny } from 'zod';
-import { MULTI_FEED_OUTPUT_TYPES, type OutputType, type ProductionDoc } from '../db/types.js';
+import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES, type OutputType, type ProductionDoc } from '../db/types.js';
 import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
 import {
   BUILTIN_SOURCE_IDS,
@@ -500,7 +500,7 @@ function danglingProductionRefs(prod: ProductionItem, refsByKind: Map<PlanItemKi
     if (!has('output', o.outputRef) && !has('recording', o.outputRef)) {
       out.push(`production.outputAssignments[${i}].outputRef "${o.outputRef}"`);
     }
-    o.feeds?.sources.forEach((t, j) => checkTarget(t, `production.outputAssignments[${i}].feeds.sources[${j}]`));
+    o.feeds?.sources?.forEach((t, j) => checkTarget(t, `production.outputAssignments[${i}].feeds.sources[${j}]`));
   });
   prod.macros.forEach((m, mi) =>
     m.actions.forEach((a, ai) => {
@@ -514,9 +514,10 @@ function danglingProductionRefs(prod: ProductionItem, refsByKind: Map<PlanItemKi
 
 /**
  * The production's `feeds` against the file's own items (OL-82 §3.3, §6), as
- * the assign route checks them: `feeds` only on a `tams` output, one `tams`
- * output per production, and every `feeds.sources` entry assigned to a pad of
- * this production. `outputTypes` holds the output type of each valid output
+ * the assign route checks them: `feeds` only on a `tams` or `recording`
+ * output, no `feeds.sources` on a `recording` one (OL-86), one `tams` output
+ * per production, and every `feeds.sources` entry assigned to a pad of this
+ * production. `outputTypes` holds the output type of each valid output
  * item by ref (an invalid one is reported on its own plan line).
  */
 function productionFeedsErrors(prod: ProductionItem, outputTypes: ReadonlyMap<string, OutputType>): string[] {
@@ -530,11 +531,17 @@ function productionFeedsErrors(prod: ProductionItem, outputTypes: ReadonlyMap<st
     const path = `production.outputAssignments[${i}]`;
     if (type === 'tams' && ++multiFeed === 2) out.push(`${path}: only one TAMS output can be assigned to a production`);
     if (!o.feeds) return;
-    if (!MULTI_FEED_OUTPUT_TYPES.has(type)) {
-      out.push(`${path}.feeds: feeds is only valid on a tams output`);
+    if (PROGRAM_FLAG_OUTPUT_TYPES.has(type)) {
+      if (o.feeds.sources !== undefined) {
+        out.push(`${path}.feeds.sources: not valid on a recording output: use the source's record setting to record an input`);
+      }
       return;
     }
-    o.feeds.sources.forEach((t, j) => {
+    if (!MULTI_FEED_OUTPUT_TYPES.has(type)) {
+      out.push(`${path}.feeds: feeds is only valid on a tams or recording output`);
+      return;
+    }
+    (o.feeds.sources ?? []).forEach((t, j) => {
       if (t.sourceRef === undefined && t.builtinSource === undefined) {
         out.push(`${path}.feeds.sources[${j}]: needs a sourceRef or builtinSource`);
       } else if (!assigned.has(target(t))) {

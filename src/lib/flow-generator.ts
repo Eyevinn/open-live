@@ -23,7 +23,7 @@ import { listenerPortRequest } from '../services/listener-ports.js';
 import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
 import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
-import { mergeFeeds } from './output-feeds.js';
+import { mergeFeeds, recordsProgram } from './output-feeds.js';
 import { scrubbedErrorMessage, truncateText } from './secret-scrub.js';
 
 /**
@@ -42,15 +42,24 @@ export interface ActivationResult {
   whepOutputEntries?: Array<{ outputId: string; endpointId: string }>;
   pgmWhepEndpointId?: string;
   /**
-   * ID of the recorder block wired into the flow — set only when a
-   * 'recording' output is assigned. The block records local segments in Strom;
+   * ID of the program recorder block wired into the flow — set only when a
+   * 'recording' output is assigned and records program (OL-86: not with
+   * `feeds.program: false`). The block records local segments in Strom;
    * open-live uploads them to MinIO while live and after deactivate (see
    * recording-uploader.ts, services/live-recording-upload.ts).
    */
   recorderBlockId?: string;
-  /** Which block {@link recorderBlockId} is (OL-32a, ADR-011); set with it. */
+  /**
+   * Which recorder this activation uses (OL-32a, ADR-011): the program
+   * recorder's block, and Live Recorder is what input recording needs. Set
+   * whenever a 'recording' output is assigned, with program off too (OL-86).
+   */
   recorderType?: RecorderType;
-  /** ID of the 'recording' OutputDoc the recorder block was built for (issue #534). */
+  /**
+   * ID of the 'recording' OutputDoc this activation records to (issue #534):
+   * program's and the inputs' upload target. Set whenever a 'recording'
+   * output is assigned, with program off too (OL-86).
+   */
   recorderOutputId?: string;
   /**
    * Relative media directory the recorder writes into (output_dir property). Used
@@ -59,8 +68,9 @@ export interface ActivationResult {
   recorderOutputDir?: string;
   /**
    * One entry per input recorded to its own files (OL-32, spec
-   * iso-input-recording.md §4.3). Empty unless this activation records program
-   * with Live Recorder and some assignment has `record: 'transcode'`.
+   * iso-input-recording.md §4.3). Empty unless a 'recording' output is
+   * assigned (program recorded or not, OL-86), Strom has Live Recorder and
+   * some assignment has `record: 'transcode'`.
    */
   inputRecorders: ActiveInputRecording[];
   /**
@@ -108,7 +118,7 @@ export interface ActivationResult {
    */
   mixerInputMap: Record<string, number>;
   /**
-   * What replay capture (TAMS, OL-81) this activation built (spec §4.6 step 3,
+   * What TAMS capture (OL-81) this activation built (spec §4.6 step 3,
    * §5.1), persisted as `ProductionDoc.tamsCaptureRun`. Undefined when no TAMS
    * block is in the running flow (capture off, unavailable, or the §4.6
    * fallback ran). Holds no secret.
@@ -1307,9 +1317,10 @@ export async function activateStromFlow(
         // VOD recording: emit a single recorder block that writes local
         // segments in Strom. open-live uploads them to object storage while
         // live and after deactivate (live-recording-upload.ts,
-        // recording-uploader.ts). Only one recorder is wired per production —
-        // extra 'recording' assignments are ignored so we never fan-out writes.
-        if (recorderBlockId) continue;
+        // recording-uploader.ts). Only one recording output is used per
+        // production — extra 'recording' assignments are ignored so we never
+        // fan-out writes.
+        if (recorderOutputId) continue;
         // Per-production output directory: recorder writes
         // {media_path}/{output_dir}/{filename_prefix}_{timestamp}_%05d.{ext} (Strom recorder.rs). We key
         // it by production id so segments are trivially locatable + uploadable.
@@ -1323,6 +1334,14 @@ export async function activateStromFlow(
         const catalog = await getStromBlocks();
         const blockIds = catalog ? new Set(catalog.map((b) => b.id)) : null;
         const useType = chooseRecorderType(blockIds);
+        if (!recordsProgram(production.outputAssignments?.find((a) => a.outputId === outputDoc._id))) {
+          // Program off (OL-86, `feeds.program: false`): no program recorder.
+          // The output still picks the storage the input recordings upload
+          // to, and the recorder type decides whether inputs can record.
+          recorderType = useType;
+          recorderOutputId = outputDoc._id;
+          continue;
+        }
         if (useType === 'liverecorder') {
           // Live Recorder (spec §4.2): fragmented MP4 through a live muxer, so a
           // quiet track never stalls the recording. It encodes raw audio to AAC
@@ -1497,7 +1516,7 @@ export async function activateStromFlow(
     const plan = planInputRecordings(
       liveAssignments,
       (id) => sourceMap.get(id) ?? (VIRTUAL_SOURCES[id] as SourceDoc | undefined),
-      { recorderType, maxInputs: config.recordingMaxInputs },
+      { recorderType, maxInputs: config.recordingMaxInputs, programRecorded: recorderBlockId !== undefined },
     );
     warnings.push(...plan.warnings);
     const segmentProps = config.recordingSegmentSecs > 0
@@ -1679,7 +1698,7 @@ export async function activateStromFlow(
     }
   }
 
-  // Replay capture to TAMS (OL-81, spec §4.1-§4.5). Built as a separate set of
+  // Capture to TAMS (OL-81, spec §4.1-§4.5). Built as a separate set of
   // blocks/elements/links appended to the flow, so the §4.6 fallback can create
   // the very same flow without them. Since OL-82 (tams-storage-output.md §5.1)
   // the settings come from the production's `tams` output and what is captured
@@ -1699,7 +1718,7 @@ export async function activateStromFlow(
         type: 'tams-capture-unavailable',
         reason: 'strom-capability-missing',
         message:
-          'Replay capture is off for this broadcast: this Strom has no TAMS Output with segment_duration_ms ' +
+          'TAMS capture is off for this broadcast: this Strom has no TAMS Output with segment_duration_ms ' +
           'and tams_key (needs a Strom release after v0.8.4).',
       });
     } else {
@@ -1848,9 +1867,9 @@ export async function activateStromFlow(
     // Spec §4.6 step 2 (ADR-015 D8 / A4): the flow holds TAMS blocks, which
     // can make Strom refuse it (a tams_key claim conflict, a TAMS-only build
     // error). Delete it with its PAT key, and start the same flow once more
-    // without them: the program is never held back for replay capture.
+    // without them: the program is never held back for TAMS capture.
     const firstErr = truncateText(scrubbedErrorMessage(err, tamsSecrets), 200);
-    console.error('[flow-generator] Flow start failed with replay capture (TAMS) blocks; retrying without them', {
+    console.error('[flow-generator] Flow start failed with TAMS capture blocks; retrying without them', {
       productionId: production._id,
       stromFlowId: flowId,
       firstErr,
@@ -1875,7 +1894,7 @@ export async function activateStromFlow(
       retryFlowId = (await createFlow(false)).id;
       await strom.flows.start(retryFlowId);
     } catch (retryErr) {
-      console.error('[flow-generator] Flow start without replay capture failed too', {
+      console.error('[flow-generator] Flow start without TAMS capture failed too', {
         productionId: production._id,
         firstErr,
         retryErr: truncateText(scrubbedErrorMessage(retryErr, tamsSecrets), 200),
@@ -1894,7 +1913,7 @@ export async function activateStromFlow(
     warnings.push({
       type: 'tams-capture-unavailable',
       reason: 'strom-refused',
-      message: `Replay capture is off for this broadcast: Strom refused the flow with TAMS capture (${firstErr}).`,
+      message: `TAMS capture is off for this broadcast: Strom refused the flow with TAMS capture (${firstErr}).`,
     });
   }
 

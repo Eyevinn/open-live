@@ -62,7 +62,7 @@ import type {
   S3StorageConnectionDoc,
   TamsStorageConnectionDoc,
 } from '../db/types.js';
-import { MULTI_FEED_OUTPUT_TYPES, storageKind } from '../db/types.js';
+import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES, storageKind } from '../db/types.js';
 import type { PipConfig } from './strom.js';
 import { validateTarget } from '../routes/intercom-connection.js';
 import { validateEndpoint } from '../routes/storage-connections.js';
@@ -92,7 +92,7 @@ import {
   type PlanData,
   type PlanItemKind,
 } from './config-import-plan.js';
-import { DEFAULT_TAMS_FEEDS } from './output-feeds.js';
+import { DEFAULT_TAMS_FEEDS, storedProgramFeeds } from './output-feeds.js';
 import { validateTamsTarget } from './tams-connection.js';
 import { generateGatewayToken } from './gateway-token.js';
 import { INTERCOM_CONNECTION_DOC_ID } from './intercom-connection.js';
@@ -890,9 +890,14 @@ class ImportBuilder {
       if (type === 'tams' && ++tamsOutputs > 1) {
         throw new ImportInputError(`production "${prod.ref}": only one TAMS output can be assigned to a production`);
       }
+      if (type && PROGRAM_FLAG_OUTPUT_TYPES.has(type)) {
+        // Program flag only (OL-86): stored when off; a file without it restores with program on.
+        const feeds = storedProgramFeeds(o.feeds?.program ?? true);
+        return feeds ? { outputId, feeds } : { outputId };
+      }
       if (!type || !MULTI_FEED_OUTPUT_TYPES.has(type)) return { outputId };
       const feeds = o.feeds ?? { program: DEFAULT_TAMS_FEEDS.program, sources: [] };
-      const ids = feeds.sources.flatMap((t) => {
+      const ids = (feeds.sources ?? []).flatMap((t) => {
         const id = sourceId(t);
         return id && onPads.has(id) ? [id] : [];
       });

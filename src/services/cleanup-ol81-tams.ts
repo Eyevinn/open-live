@@ -3,7 +3,7 @@
  * `docs/specs/tams-storage-output.md` §4.2 "drop, don't migrate").
  *
  * OL-81 stored a TAMS gateway as its own `tams-connection` document, the
- * production's replay-capture settings as `ProductionDoc.tamsCapture` and the
+ * production's TAMS capture settings as `ProductionDoc.tamsCapture` and the
  * captured inputs as `capture: true` on source assignments. OL-82 replaced all
  * three (a `kind: 'tams'` storage connection, a `tams` output and the
  * assignment's `feeds`), and OL-81 was never released, so nothing is converted:

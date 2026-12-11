@@ -1,10 +1,10 @@
 /**
- * Per-production replay capture to TAMS (OL-81 ticket 2, issue #646,
+ * Per-production capture to TAMS (OL-81 ticket 2, issue #646,
  * `docs/specs/tams-capture.md` §3.2-§3.4, §5.1, §9.1, ADR-015).
  *
  * Pure helpers shared by the `tams` output routes, `GET …/tams-status`, the
  * production view and the flow generator (OL-82): instance defaults, effective
- * `tams` output settings, the expected replay delay, the Strom capability
+ * `tams` output settings, the expected delay behind live, the Strom capability
  * predicate and the capture state.
  *
  * Nothing here holds or returns a secret: settings reference a storage
@@ -23,6 +23,7 @@ import type {
   TamsOutputSettings,
 } from '../db/types.js';
 import type { BlockDefinition } from './strom.js';
+import { isOutputFeeds } from './output-feeds.js';
 
 /** Setting ranges (spec §3.2 PUT table, §9.1). */
 export const TAMS_SEGMENT_MS_MIN = 200;
@@ -74,7 +75,8 @@ export function effectiveTamsOutputSettings(
 }
 
 /**
- * Expected replay delay behind live for segment length `segmentMs` (ADR-015
+ * Expected delay behind live, for a reader that follows the live edge, for
+ * segment length `segmentMs` (ADR-015
  * latency budget, spec §3.2): `low = S + 100 + M`, `high = 2·S + 300 + M`,
  * `M = clamp(S + 400, 800, 3000)`.
  */
@@ -191,7 +193,7 @@ export interface TamsCaptureStatus {
  * The production's `tams` assignment as far as the status needs it (OL-82
  * spec §3.4, §5.1): the output and its connection. Callers that have read the
  * `OutputDoc` pass it; without it the status falls back to the assignment that
- * carries `feeds` (only `tams` assignments do, `MULTI_FEED_OUTPUT_TYPES`).
+ * carries multi-feed `feeds` (only `tams` assignments do, `MULTI_FEED_OUTPUT_TYPES`).
  */
 export interface TamsStatusOutput {
   outputId: string;
@@ -201,14 +203,18 @@ export interface TamsStatusOutput {
 }
 
 /**
- * The first output assignment with `feeds` (a `tams` one: `feeds` is only
- * stored on `MULTI_FEED_OUTPUT_TYPES`, and `tams` is the only one).
+ * The first output assignment that carries multi-feed `feeds` (a `tams` one).
+ * Not "the first with `feeds`": a `recording` assignment may carry the
+ * program-only flag (OL-86, `PROGRAM_FLAG_OUTPUT_TYPES`). This path has no
+ * output docs (the synchronous production view), so the stored shape tells
+ * them apart: only `MULTI_FEED_OUTPUT_TYPES` store `feeds.sources`. Callers
+ * that know the `tams` output pass it to {@link tamsCaptureStatus} instead.
  */
 export function feedsAssignment(
   doc: Pick<ProductionDoc, 'outputAssignments'>,
 ): (ProductionOutputAssignment & { feeds: OutputFeeds }) | undefined {
   return (doc.outputAssignments ?? []).find(
-    (a): a is ProductionOutputAssignment & { feeds: OutputFeeds } => a.feeds !== undefined,
+    (a): a is ProductionOutputAssignment & { feeds: OutputFeeds } => isOutputFeeds(a.feeds),
   );
 }
 

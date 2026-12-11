@@ -112,7 +112,7 @@ export async function reconcileProductionStatuses(
           recorderType: undefined,
           recording: undefined,
           inputRecordings: undefined,
-          // The flow is gone: its replay capture is over and its PAT key is
+          // The flow is gone: its TAMS capture is over and its PAT key is
           // retired, as on deactivate (OL-81 #648, spec tams-capture.md §4.6).
           tamsCaptureRun: undefined,
           tamsCredentialKeys: retireActiveTamsKeys(doc.tamsCredentialKeys),
