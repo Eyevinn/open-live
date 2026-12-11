@@ -1,5 +1,5 @@
 /**
- * Replay capture on the stop paths (OL-81 ticket 4, issue #648,
+ * TAMS capture on the stop paths (OL-81 ticket 4, issue #648,
  * `docs/specs/tams-capture.md` §4.6 "Deactivate", §6 step 3; repo-patterns
  * "two stop paths"):
  *  - explicit deactivate and the idle watchdog both stop listening for the

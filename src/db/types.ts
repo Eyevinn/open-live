@@ -374,16 +374,33 @@ export interface OutputDoc {
 /**
  * Output types that take more than one feed, so their production assignment
  * carries {@link OutputFeeds} (OL-82, `docs/specs/tams-storage-output.md`
- * §3.3). `recording` may join later (spec OQ8).
+ * §3.3). `recording` does not: it takes the program-only flag
+ * ({@link PROGRAM_FLAG_OUTPUT_TYPES}, OL-86), and the inputs it records are
+ * chosen with each source's `record`.
  */
 export const MULTI_FEED_OUTPUT_TYPES: ReadonlySet<OutputType> = new Set<OutputType>(['tams']);
+
+/**
+ * Output types whose production assignment may carry {@link ProgramFeeds}
+ * (OL-86, open-live#671): whether the output records program. Stored only when
+ * program is off; absent = program on, so no migration is needed.
+ */
+export const PROGRAM_FLAG_OUTPUT_TYPES: ReadonlySet<OutputType> = new Set<OutputType>(['recording']);
+
+/**
+ * `feeds` of a {@link PROGRAM_FLAG_OUTPUT_TYPES} assignment (OL-86): only the
+ * program switch. Never has `sources` (refused with 400: the inputs a
+ * recording output records are chosen with each source's `record`).
+ */
+export interface ProgramFeeds {
+  program: boolean;
+}
 
 /**
  * What a multi-feed output receives from the production (OL-82 spec §3.3):
  * the program and/or any of the production's sources.
  */
-export interface OutputFeeds {
-  program: boolean;
+export interface OutputFeeds extends ProgramFeeds {
   /**
    * Source ids (`SourceDoc._id` or a built-in id: 'Whip', '__test1__',
    * '__test2__'), not mixer inputs, so swapping the source on a pad never
@@ -397,11 +414,14 @@ export interface OutputFeeds {
 export interface ProductionOutputAssignment {
   outputId: string;      // references OutputDoc._id
   /**
-   * Only on outputs in {@link MULTI_FEED_OUTPUT_TYPES}; always present
-   * (defaults filled in: program on, no sources) on a `tams` assignment.
-   * Read at activation (OL-82 spec §3.3, §5).
+   * On outputs in {@link MULTI_FEED_OUTPUT_TYPES}: {@link OutputFeeds}, always
+   * present (defaults filled in: program on, no sources) on a `tams`
+   * assignment. On outputs in {@link PROGRAM_FLAG_OUTPUT_TYPES}:
+   * {@link ProgramFeeds}, stored only as `{ program: false }`; absent =
+   * program on. Absent on every other output. Read at activation (OL-82 spec
+   * §3.3, §5; OL-86).
    */
-  feeds?: OutputFeeds;
+  feeds?: OutputFeeds | ProgramFeeds;
 }
 
 // --------------- Recording (VOD) types ---------------
@@ -496,7 +516,7 @@ export type InputRecordMode = 'off' | 'transcode';
 
 /**
  * One input the running activation records (OL-32, spec §3.2). Written on
- * activate with `recorderBlockId`, cleared on deactivate. `recorderBlockId` and
+ * activate (with or without a program recorder, OL-86), cleared on deactivate. `recorderBlockId` and
  * `outputDir` are internal and stripped from production responses.
  */
 export interface ActiveInputRecording {
@@ -1099,7 +1119,7 @@ export type ActivationWarning =
       message: string;
     }
   /**
-   * Replay capture (TAMS) was asked for but is not built for this broadcast
+   * TAMS capture was asked for but is not built for this broadcast
    * (OL-81, `docs/specs/tams-capture.md` §4.4). The program is on air without it.
    */
   | { type: 'tams-capture-unavailable'; reason: TamsCaptureUnavailableReason; message: string }
@@ -1109,7 +1129,7 @@ export type ActivationWarning =
    */
   | { type: 'tams-capture-skipped'; reason: 'capped' | 'not-in-flow'; sourceIds: string[]; mixerInputs: string[]; message: string };
 
-/** Why replay capture is not built for a broadcast (`tams-capture-unavailable`, spec §4.4). */
+/** Why TAMS capture is not built for a broadcast (`tams-capture-unavailable`, spec §4.4). */
 export type TamsCaptureUnavailableReason =
   | 'strom-capability-missing'
   | 'connection-missing'
@@ -1178,17 +1198,22 @@ export interface ProductionDoc {
   pipConfigs?: PipConfig[];
   /** ID of the running Strom flow (set on activate, cleared on deactivate) */
   stromFlowId?: string;
-  /** ID of the recorder block (builtin.liverecorder or builtin.recorder) — set on activate when a 'recording' output is assigned, cleared on deactivate */
+  /**
+   * ID of the program recorder block (builtin.liverecorder or builtin.recorder)
+   * — set on activate when a 'recording' output is assigned and records
+   * program (absent with `feeds.program: false`, OL-86), cleared on deactivate.
+   */
   recorderBlockId?: string;
   /**
-   * Which block {@link recorderBlockId} is (OL-32a, ADR-011): `liverecorder`
-   * or `recorder`. Set with it on activate, cleared on deactivate. Absent on a
-   * production activated before OL-32a = `recorder`.
+   * Which recorder the activation uses (OL-32a, ADR-011): `liverecorder` or
+   * `recorder`. Set on activate when anything records (program and/or inputs,
+   * OL-86), cleared on deactivate. Absent on a production activated before
+   * OL-32a = `recorder`.
    */
   recorderType?: RecorderType;
   /**
-   * Upload target of the running recording, snapshotted at activation next to
-   * {@link recorderBlockId} (issue #534). Deactivate uploads to this target
+   * Upload target of the running recording (program and/or inputs),
+   * snapshotted at activation when anything records (issue #534, OL-86). Deactivate uploads to this target
    * instead of re-reading the production's current output assignments, so
    * removing or re-pointing the recording output on a live production cannot
    * change where the running recording goes or drop its upload. Cleared on
@@ -1360,7 +1385,7 @@ export interface ProductionDoc {
    * Pruned to `GPU_USAGE_RETENTION_HOURS` on settle. See {@link activatedAt}.
    */
   gpuHours?: Record<string, number>;
-  /** What this activation built for replay capture (spec §5.1). INTERNAL parts stripped from responses. */
+  /** What this activation built for TAMS capture (spec §5.1). INTERNAL parts stripped from responses. */
   tamsCaptureRun?: TamsCaptureRun;
   /** Strom PAT keys this production owns (spec §5.1, §6). INTERNAL: never returned. */
   tamsCredentialKeys?: TamsCredentialKey[];

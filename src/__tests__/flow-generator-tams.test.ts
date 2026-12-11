@@ -1,5 +1,5 @@
 /**
- * Replay capture to TAMS in the flow generator (OL-81 ticket 3, issue #647,
+ * Capture to TAMS in the flow generator (OL-81 ticket 3, issue #647,
  * `docs/specs/tams-capture.md` §4.1-§4.6, ADR-015 A12, A14, A17), driven since
  * OL-82 ticket 3 (#661, `tams-storage-output.md` §5) by the production's
  * `tams` output (settings, `kind: 'tams'` storage connection) and the

@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { ProductionDoc, TamsCaptureRun } from '../db/types.js';
 import {
   expectedDelayMs,
+  feedsAssignment,
   publicTamsCaptureRun,
   stromHasTamsCapture,
   tamsCaptureStatus,
@@ -74,6 +75,16 @@ describe('tamsCaptureStatus (OL-82 spec §3.4: asked for through the tams assign
     expect(tamsCaptureStatus(d).state).toBe('off');
     expect(tamsCaptureStatus(d, undefined, undefined, { outputId: 'out-tams', connectionId: 'c', feeds: { program: true, sources: [] } }).state)
       .toBe('unavailable');
+  });
+
+  it("never takes a recording's program-only flag for the tams assignment (OL-86)", () => {
+    const rec = { outputId: 'out-rec', feeds: { program: false } };
+    // Only a recording with program off: nothing asked for, no TAMS output id.
+    expect(tamsCaptureStatus(doc({ status: 'active', outputAssignments: [rec] }))).toMatchObject({ state: 'off', outputId: null });
+    // Recording first, then tams: the tams assignment is the one read.
+    const both = doc({ status: 'active', outputAssignments: [rec, { outputId: 'out-tams', feeds: { program: true, sources: [] } }] });
+    expect(feedsAssignment(both)?.outputId).toBe('out-tams');
+    expect(tamsCaptureStatus(both)).toMatchObject({ state: 'unavailable', outputId: 'out-tams' });
   });
 });
 

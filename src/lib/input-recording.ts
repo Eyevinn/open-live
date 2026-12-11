@@ -56,8 +56,9 @@ export interface PlannedInputRecording {
  *  1. an assignment whose source is no longer recordable is skipped with
  *     `input-recording-unsupported-source` (a missing source is skipped
  *     silently — the input is not in the flow at all);
- *  2. without a program recorder (no `recording` output): nothing is recorded,
- *     `input-recording-no-output`;
+ *  2. without a `recording` output (`recorderType` unset): nothing is
+ *     recorded, `input-recording-no-output`. A `recording` output with
+ *     program off (OL-86) still records inputs;
  *  3. on the `builtin.recorder` path: nothing is recorded,
  *     `input-recording-unavailable`;
  *  4. over `maxInputs`: the first N by numeric stored pad index record, the rest
@@ -67,7 +68,7 @@ export interface PlannedInputRecording {
 export function planInputRecordings(
   sources: readonly ProductionSourceAssignment[],
   resolveSource: (sourceId: string) => Pick<SourceDoc, 'streamType' | 'name'> | undefined,
-  opts: { recorderType: RecorderType | undefined; maxInputs: number },
+  opts: { recorderType: RecorderType | undefined; maxInputs: number; programRecorded?: boolean },
 ): { record: PlannedInputRecording[]; warnings: ActivationWarning[] } {
   const warnings: ActivationWarning[] = [];
   const candidates: PlannedInputRecording[] = [];
@@ -107,7 +108,7 @@ export function planInputRecordings(
       mixerInputs: asked,
       message:
         `Inputs ${asked.join(', ')} are not recorded: input recording needs Strom's Live Recorder ` +
-        '(builtin.liverecorder, Strom 0.7.0 or later). Program is still recorded.',
+        '(builtin.liverecorder, Strom 0.7.0 or later).' + (opts.programRecorded === false ? '' : ' Program is still recorded.'),
     });
     return { record: [], warnings };
   }
@@ -131,6 +132,14 @@ export function publicInputRecordings(
 ): Array<Omit<ActiveInputRecording, 'recorderBlockId' | 'outputDir'>> | undefined {
   if (!inputs) return undefined;
   return inputs.map(({ recorderBlockId: _b, outputDir: _d, ...rest }) => rest);
+}
+
+/**
+ * Whether the activation `doc` describes runs any recorder: the program one
+ * and/or input ones (OL-86: inputs record without program too).
+ */
+export function activationRecords(doc: { recorderBlockId?: string; inputRecordings?: readonly ActiveInputRecording[] }): boolean {
+  return !!doc.recorderBlockId || (doc.inputRecordings?.length ?? 0) > 0;
 }
 
 /** The controller WS `RECORDING_STATE` frame (spec §2.8). */

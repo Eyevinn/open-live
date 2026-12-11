@@ -119,7 +119,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 /** Recent events, oldest first, for replay to a new subscriber of the same flow. */
 let recent: RecorderFileEvent[] = [];
 /**
- * Newest TAMS segment and newest TAMS error per `flowId\nblockId`, for replay
+ * Newest TAMS segment and newest TAMS error per `flowId\nblockId`, for re-delivery
  * (Map order = first sighting; pruned by the same TTL and cap as `recent`).
  */
 let recentTams = new Map<string, { segment?: TamsOutputEvent; error?: TamsOutputEvent }>();
@@ -323,7 +323,7 @@ export function subscribeRecorderEvents(sub: RecorderEventSubscriber, opts: Subs
         try {
           sub.onTamsEvent(event);
         } catch (err) {
-          console.error('[strom-recorder-events] subscriber failed on a replayed TAMS event', err);
+          console.error('[strom-recorder-events] subscriber failed on a re-delivered buffered TAMS event', err);
         }
       }
     }

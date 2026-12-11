@@ -51,6 +51,7 @@
 import { config } from '../config.js';
 import { getDb, getRecordingsDb } from '../db/index.js';
 import type { ActiveInputRecording, ActiveRecording, ProductionDoc, RecorderType } from '../db/types.js';
+import { activationRecords } from '../lib/input-recording.js';
 import { inputRecordingFields } from '../lib/input-recording-metadata.js';
 import {
   comparePartNames, parsePartName, resolvePartTimings,
@@ -118,9 +119,13 @@ interface LiveRecording {
   unsubscribe: () => void;
 }
 
-/** Every recorder session of one production: program, then its inputs. */
+/**
+ * Every recorder session of one production: program, then its inputs.
+ * `program` is absent when the activation records inputs only (OL-86,
+ * `feeds.program: false` on the recording assignment).
+ */
 interface ProductionSessions {
-  program: LiveRecording;
+  program?: LiveRecording;
   inputs: LiveRecording[];
 }
 
@@ -160,13 +165,14 @@ async function stromClient(): Promise<{ strom: StromClient; token: string | unde
  * a recorder (or was found live after a restart). With
  * `RECORDING_SEGMENT_SECS=0` (one file per activation, uploaded at deactivate)
  * the session only records file open times (spec §6). A no-op without a
- * recorder. Replaces any session already running for it.
+ * recorder (program or input: inputs record without program too, OL-86).
+ * Replaces any session already running for it.
  */
 export function startLiveRecordingUpload(
   doc: Pick<ProductionDoc, '_id' | 'stromFlowId' | 'recorderBlockId' | 'recorderType' | 'recording' | 'inputRecordings'>,
   log: Log,
 ): void {
-  if (!doc.stromFlowId || !doc.recorderBlockId) return;
+  if (!doc.stromFlowId || !activationRecords(doc)) return;
   const previous = live.get(doc._id);
   if (previous) void stopProduction(doc._id, previous);
 
@@ -190,11 +196,11 @@ export function startLiveRecordingUpload(
     unsubscribe: () => {},
   });
   const sessions: ProductionSessions = {
-    program: newSession(doc.recorderBlockId, recordingOutputDir(doc._id)),
+    ...(doc.recorderBlockId ? { program: newSession(doc.recorderBlockId, recordingOutputDir(doc._id)) } : {}),
     inputs: (doc.inputRecordings ?? []).map((input) => newSession(input.recorderBlockId, input.outputDir, input)),
   };
   live.set(doc._id, sessions);
-  for (const rec of [sessions.program, ...sessions.inputs]) {
+  for (const rec of allSessions(sessions)) {
     rec.unsubscribe = subscribeRecorderEvents({
       onFileChanged: (event) => onFileChanged(rec, event),
       // Events sent while the socket was down are lost: sweep everything but the newest file.
@@ -203,10 +209,11 @@ export function startLiveRecordingUpload(
     // production is active): take this flow's buffered events first (spec §6).
     }, { replayFlowId: rec.flowId });
   }
-  const rec = sessions.program;
+  const rec = sessions.program ?? sessions.inputs[0]!;
   log.info(
     {
       productionId: rec.productionId, flowId: rec.flowId, recorderType: rec.recorderType, uploadsLive: rec.uploadsLive,
+      program: sessions.program !== undefined,
       inputs: sessions.inputs.map((r) => r.input!.mixerInput),
     },
     rec.uploadsLive ? 'live recording part upload started' : 'live recording session started (open times only, RECORDING_SEGMENT_SECS=0)',
@@ -224,13 +231,31 @@ export async function stopLiveRecordingUpload(productionId: string): Promise<Liv
   return stopProduction(productionId, sessions);
 }
 
-/** Stops every session of a production; returns the program session with its inputs'. */
+/** The program session (when there is one), then the inputs'. */
+function allSessions(sessions: ProductionSessions): LiveRecording[] {
+  return sessions.program ? [sessions.program, ...sessions.inputs] : sessions.inputs;
+}
+
+/**
+ * Stops every session of a production; returns the program session with its
+ * inputs'. Without a program recorder (OL-86) the program part knows no file:
+ * the deactivate sweep of the program directory then finds only leftovers of
+ * earlier activations, which get no `activationId`, as before.
+ */
 async function stopProduction(productionId: string, sessions: ProductionSessions): Promise<LiveRecordingSession> {
   if (live.get(productionId) === sessions) live.delete(productionId);
-  const [program, ...inputs] = await Promise.all([sessions.program, ...sessions.inputs].map(stopSession));
-  if (inputs.length === 0) return program!;
+  const [program, inputs] = await Promise.all([
+    sessions.program ? stopSession(sessions.program) : undefined,
+    Promise.all(sessions.inputs.map(stopSession)),
+  ]);
+  const base: LiveRecordingSession = program ?? {
+    activationId: (sessions.program ?? sessions.inputs[0])!.flowId,
+    openedAt: new Map(),
+    known: new Map(),
+  };
+  if (inputs.length === 0) return base;
   return {
-    ...program!,
+    ...base,
     inputs: new Map(inputs.map((session, i) => [sessions.inputs[i]!.input!.mixerInput, session])),
   };
 }
@@ -262,7 +287,7 @@ export async function resumeLiveRecordingUploads(log: Log): Promise<void> {
   try {
     const result = await getDb().find({ selector: { type: 'production', status: 'active' } });
     for (const doc of result.docs as ProductionDoc[]) {
-      if (doc.stromFlowId && doc.recorderBlockId) startLiveRecordingUpload(doc, log);
+      if (doc.stromFlowId && activationRecords(doc)) startLiveRecordingUpload(doc, log);
     }
   } catch (err) {
     log.warn({ err }, 'could not resume live recording part upload after restart');
@@ -484,7 +509,7 @@ export function resetLiveRecordingUploads(): void {
 export async function waitForLiveRecordingPass(productionId: string): Promise<void> {
   for (;;) {
     const sessions = live.get(productionId);
-    const running = sessions ? [sessions.program, ...sessions.inputs].filter((r) => r.running) : [];
+    const running = sessions ? allSessions(sessions).filter((r) => r.running) : [];
     if (running.length === 0) return;
     await Promise.all(running.map((r) => r.running!.catch(() => undefined)));
   }

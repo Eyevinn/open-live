@@ -266,7 +266,7 @@ export async function deactivateProduction(productionId: string, log: FastifyBas
   // Stop the live recording part upload with the flow (issue #556), and wait
   // for a running pass so the sweep below never races it.
   const liveSession = await stopLiveRecordingUpload(doc._id);
-  // Stop listening for replay-capture events, same as the explicit deactivate
+  // Stop listening for TAMS capture events, same as the explicit deactivate
   // (OL-81 #648); `writeDeactivatedDoc` retires the PAT key and clears the run.
   stopTamsCaptureTracking(doc._id);
   let lastRecordingUpload: RecordingUploadSummary | undefined;

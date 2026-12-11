@@ -1,5 +1,5 @@
 /**
- * Replay capture status from Strom events (OL-81 ticket 4, issue #648,
+ * TAMS capture status from Strom events (OL-81 ticket 4, issue #648,
  * `docs/specs/tams-capture.md` §3.2, §4.6 step 4, §5.1).
  *
  * The per-flow state machine (`starting` / `writing` / `stalled` / `error`) and

@@ -1,5 +1,5 @@
 /**
- * Strom PAT key sweep for replay capture on OSC (OL-81 ticket 4, issue #648,
+ * Strom PAT key sweep for TAMS capture on OSC (OL-81 ticket 4, issue #648,
  * `docs/specs/tams-capture.md` §6, ADR-015 D7a [A15]).
  *
  * Every `TAMS_PAT_SWEEP_S` (default 300 s), only while `config.oscPat` is set,

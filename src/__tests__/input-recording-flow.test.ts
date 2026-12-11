@@ -47,8 +47,9 @@ function makeStromClient(blockIds: string[] = ALL_BLOCKS) {
 
 type Assignment = { sourceId: string; mixerInput: string; record?: 'transcode'; returnFeed?: { synced: 'program-minus' } };
 
-function production(sources: Assignment[]) {
+function production(sources: Assignment[], outputAssignments?: unknown[]) {
   return {
+    ...(outputAssignments ? { outputAssignments } : {}),
     _id: 'prod-iso-1',
     _rev: '1-abc',
     type: 'production',
@@ -83,12 +84,12 @@ type Flow = {
 
 async function activate(
   sources: Assignment[],
-  opts: { blocks?: string[]; outputs?: unknown[] } = {},
+  opts: { blocks?: string[]; outputs?: unknown[]; outputAssignments?: unknown[] } = {},
 ) {
   const { activateStromFlow } = await import('../lib/flow-generator.js');
   const strom = makeStromClient(opts.blocks);
   const result = await activateStromFlow(
-    production(sources) as never,
+    production(sources, opts.outputAssignments) as never,
     strom as never,
     'http://localhost:7000',
     (opts.outputs ?? [recordingOutput]) as never,
@@ -354,5 +355,66 @@ describe('RECORDING_STATE (spec §2.8)', () => {
       inputs: [{ mixerInput: 'video_in_15', sourceId: 'Whip', sourceName: 'Guest 1 · In 16' }],
     });
     expect(recordingStateMessage(undefined)).toEqual({ type: 'RECORDING_STATE', program: false, inputs: [] });
+  });
+});
+
+describe('program-only flag on the recording assignment (OL-86, issue #671)', () => {
+  const programRecorders = (flow: Flow) => flow.blocks.filter((b) => String(b['id']).startsWith('b-out-'));
+  const whip: Assignment[] = [
+    { sourceId: 'src-srt', mixerInput: 'video_in_0' },
+    { sourceId: 'Whip', mixerInput: 'video_in_1', record: 'transcode' },
+  ];
+
+  it('records program when the assignment has no feeds (AC 1, regression)', async () => {
+    const { result, flow } = await activate(whip, { outputAssignments: [{ outputId: recordingOutput._id }] });
+    expect(programRecorders(flow)).toHaveLength(1);
+    expect(result.recorderBlockId).toBe(programRecorders(flow)[0]!['id']);
+    expect(result.recorderOutputId).toBe(recordingOutput._id);
+    expect(inputRecorders(flow)).toHaveLength(1);
+  });
+
+  it('records program with feeds.program: true', async () => {
+    const { result, flow } = await activate(whip, {
+      outputAssignments: [{ outputId: recordingOutput._id, feeds: { program: true } }],
+    });
+    expect(programRecorders(flow)).toHaveLength(1);
+    expect(result.recorderBlockId).toBeDefined();
+  });
+
+  it("with feeds.program: false builds the input's recorder and no program recorder (AC 2)", async () => {
+    const { result, flow } = await activate(whip, {
+      outputAssignments: [{ outputId: recordingOutput._id, feeds: { program: false } }],
+    });
+    expect(programRecorders(flow)).toEqual([]);
+    expect(flow.blocks.filter((b) => String(b['id']).startsWith('b-rec-aenc-'))).toEqual([]);
+    expect(result.recorderBlockId).toBeUndefined();
+    expect(result.recorderOutputDir).toBeUndefined();
+    // The output still names the upload target, and Live Recorder is in use.
+    expect(result.recorderOutputId).toBe(recordingOutput._id);
+    expect(result.recorderType).toBe('liverecorder');
+    expect(inputRecorders(flow).map((b) => b['id'])).toEqual([expect.stringMatching(/^b-inrec-1-/)]);
+    expect(result.inputRecorders).toEqual([expect.objectContaining({ mixerInput: 'video_in_1', sourceId: 'Whip' })]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('with feeds.program: false and no input set to record, records nothing', async () => {
+    const { result, flow } = await activate([{ sourceId: 'src-srt', mixerInput: 'video_in_0' }], {
+      outputAssignments: [{ outputId: recordingOutput._id, feeds: { program: false } }],
+    });
+    expect(liveRecorders(flow)).toEqual([]);
+    expect(result.recorderBlockId).toBeUndefined();
+    expect(result.inputRecorders).toEqual([]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('with feeds.program: false on a Strom without Live Recorder, records nothing and does not claim program records', async () => {
+    const { result, flow } = await activate(whip, {
+      blocks: ['builtin.recorder', 'builtin.audioenc'],
+      outputAssignments: [{ outputId: recordingOutput._id, feeds: { program: false } }],
+    });
+    expect(flow.blocks.filter((b) => b['block_definition_id'] === 'builtin.recorder')).toEqual([]);
+    expect(result.recorderBlockId).toBeUndefined();
+    expect(result.warnings).toEqual([expect.objectContaining({ type: 'input-recording-unavailable', mixerInputs: ['video_in_1'] })]);
+    expect(result.warnings[0]!.message).not.toContain('Program is still recorded');
   });
 });

@@ -245,6 +245,28 @@ describe('live upload of input parts (spec §5.3)', () => {
     expect(await stopLiveRecordingUpload(PROD)).toBeUndefined();
   });
 
+  it('records inputs without a program recorder (OL-86): input parts upload, stop returns the inputs', async () => {
+    put(IN_DIR, IN_STEM, 0);
+    put(IN_DIR, IN_STEM, 1);
+    startLiveRecordingUpload({ ...doc, recorderBlockId: undefined }, log);
+    await vi.waitFor(() => expect(socket).toBeDefined());
+    fileChanged('b-inrec-15', IN_DIR, IN_STEM, 1);
+    await waitForLiveRecordingPass(PROD);
+    expect(mockUploadFile).toHaveBeenCalledTimes(1);
+    const key = `${PROD}/${IN}/${fileName(IN_STEM, 0)}`;
+    expect(recordingDocs.get(recordingDocId('vod', key))).toMatchObject({ outputId: 'out-rec', connectionId: 'conn-1', kind: 'input' });
+
+    const session = await stopLiveRecordingUpload(PROD);
+    expect(session).toMatchObject({ activationId: 'flow-iso' });
+    expect(session!.stem).toBeUndefined();
+    expect(session!.inputs?.get(IN)).toMatchObject({ activationId: 'flow-iso', stem: IN_STEM });
+  });
+
+  it('starts nothing with neither a program nor an input recorder', async () => {
+    startLiveRecordingUpload({ ...doc, recorderBlockId: undefined, inputRecordings: [] }, log);
+    expect(await stopLiveRecordingUpload(PROD)).toBeUndefined();
+  });
+
   it('a production without input recording has no inputs on its session', async () => {
     startLiveRecordingUpload({ ...doc, inputRecordings: undefined }, log);
     await vi.waitFor(() => expect(socket).toBeDefined());

@@ -61,7 +61,7 @@ describe('activation after the key move', () => {
     expect(r).toEqual({
       ok: false,
       reason: 'connection-invalid',
-      message: 'Replay capture is off for this broadcast: the TAMS connection token could not be decrypted; set it again.',
+      message: 'TAMS capture is off for this broadcast: the TAMS connection token could not be decrypted; set it again.',
     });
     expect(JSON.stringify(r)).not.toContain(TOKEN);
     expect(JSON.stringify(r)).not.toContain('encv1:');

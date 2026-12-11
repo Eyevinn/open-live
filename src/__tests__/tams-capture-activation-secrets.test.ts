@@ -256,7 +256,7 @@ async function activateAndSettle(): Promise<Record<string, unknown>> {
 const patPuts = () => calls.filter((c) => c.method === 'PUT' && c.url.includes('/api/osc/pat/'));
 const patDeletes = () => calls.filter((c) => c.method === 'DELETE' && c.url.includes('/api/osc/pat/'));
 
-describe('activation with replay capture never leaks the PAT or a static token', () => {
+describe('activation with TAMS capture never leaks the PAT or a static token', () => {
   it('push ok: PUT body is exactly { pat } and the URL holds only the flow id', async () => {
     seed('tamsconn-osc', encrypt);
     const doc = await activateAndSettle();
