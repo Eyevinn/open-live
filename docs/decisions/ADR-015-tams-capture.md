@@ -442,8 +442,11 @@ write now. Not the minimum: 200 ms stays an opt-in.
   download). Not handled, as before: an interlaced source among progressive ones, and a source that
   changes size mid-stream. **Dependency:** until that Strom change is released, a Strom or an Open Replay
   without it replays cameras of one size only, so a production whose sources differ in size records iso
-  flows that such a replay cannot play together. Open Live records them either way; merge this when the
-  Strom change is on `main`, or accept that mixed-size productions replay only on the dev Strom until then.
+  flows that such a replay cannot play together. Open Live records them either way. Accepted by the owner
+  (2026-12-11): this does not wait for the Strom change to reach `main`. The feature is specific to Open
+  Replay and changes nothing for other users of the TAMS capture, whose sources are replayed by tools that
+  do not depend on a common size; mixed-size productions replay only on a Strom that has the change (the
+  dev Strom, from `feat/replay-strip-block`) until it is released.
 - **[A18]** The default segment length is 500 ms (was 1000, A17's companion change). Why the gateway load
   argument in the latency section no longer holds the default at 1000: tams-gateway now registers a
   segment with one bulk write instead of one write per document, sends the segment webhooks after the
