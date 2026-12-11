@@ -234,7 +234,7 @@ function outputProperties(
 
 /**
  * The TAMS branches for program and each captured input (spec §4.5 tables, as
- * as amended by A17: an input is captured at its own size, with no scaling step
+ * amended by A17: an input is captured at its own size, with no scaling step
  * between its leaky queue and its encoder). Nothing here is shared with another
  * output: every branch has its own queue(s) and encoder(s) (ADR-015 A2).
  */

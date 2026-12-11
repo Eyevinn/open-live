@@ -53,6 +53,7 @@ Today the only capture is file recording (ADR-011), cut every 10 minutes and not
 | Strom per-flow PAT API `PUT/DELETE /api/osc/pat/{key}`, `GET /api/osc/pat` | Released (TAMS OSC auth since strom#647). | None. |
 | Strom events `TamsSegmentRegistered`, `TamsError` | Released. | None. |
 | strom#937, #938, #965, #966 | Open on GitHub; addressed or not reachable in code at `1654bec` (ADR-015 table). | None blocking; covered by acceptance tests §11. |
+| Strom `feat/replay-strip-block` (strip switcher, `follow`, clip players that follow the size of the source shown; no PR yet) | Not on Strom `main` or in v0.8.4. | A17 captures each input at its own size: until this lands, a replay of cameras of different sizes works only on the dev Strom. Capture itself is unaffected. |
 | Open Replay: leave `margin_ms` unset | To be filed after acceptance. | Affects measured delay at S < 1100 ms only. |
 
 ### Dependencies (libraries) — standing rule
@@ -662,8 +663,8 @@ production list), "Test" (shows stage and error).
 ### 8.2 Production settings → "Replay capture (TAMS)"
 
 Enable switch, connection picker (link to create one), "Capture program" switch, segment length
-(number, ms, 200 to 10 000, with "default 1000"), rolling buffer (off / seconds), container
-(MPEG-TS / MP4), capture bitrate. Next to the segment length: "Expected replay delay ≈ 2.5 to 3.7 s"
+(number, ms, 200 to 10 000, with "default 500"), rolling buffer (off / seconds), container
+(MPEG-TS / MP4), capture bitrate. Next to the segment length: "Expected replay delay ≈ 1.5 to 2.2 s"
 from `expectedDelayMs`. A banner when `capability.state` is `missing`: "This Strom cannot capture
 to TAMS yet (needs a release after v0.8.4)". "Applies from the next activation" when the
 production is active.

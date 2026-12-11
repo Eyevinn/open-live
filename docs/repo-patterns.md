@@ -901,7 +901,7 @@ write, or a removed source stays ticked. The assign/PATCH routes write through
 mutate callback for checks that must hold on the fresh doc. The activation guard "output already
 active in another production" skips `tams` like `whep`. The OL-81 parity snapshot
 (`__tests__/tams-ol81-parity.test.ts`) compares against a flow JSON recorded from the OL-81 code
-(`__tests__/fixtures/tams-ol81-parity.json`); never regenerate that fixture from the new code.
+(`__tests__/fixtures/tams-ol81-parity.json`); never regenerate that fixture from the new code. The one amendment so far (ADR-015 A17, 2026-12-11) removed the `b-tams-vfmt-*` blocks and their links by hand; the test header says so.
 
 ## Config files carry TAMS in `storage` and `outputs`, and refuse the OL-81 layout
 
