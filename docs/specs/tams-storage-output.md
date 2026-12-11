@@ -92,7 +92,7 @@ whole doc"):
 ```json
 { "id": "stconn-…", "kind": "tams", "name": "OSC replay store",
   "gatewayUrl": "https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io",
-  "authMode": "osc", "modeOverridden": false, "oscServiceId": "eyevinn-tams-gateway",
+  "authMode": "osc", "oscServiceId": "eyevinn-tams-gateway",
   "tokenSet": false, "createdAt": "…", "updatedAt": "…" }
 ```
 
@@ -119,7 +119,7 @@ The body is a union on `kind`; absent `kind` = `s3` (existing clients unchanged)
 | --- | --- |
 | `name` | 1 to 256 chars, required (the storage-connection rule; names are not unique, as for `s3`). |
 | `gatewayUrl` | As `tams-capture.md` §3.1: absolute `https://` (or `http://` only for a `TRUSTED_TAMS_HOSTS` host), no user info, query or fragment, trailing `/` removed, host checked by `tamsGatewayHost(url, config.trustedTamsHosts)`. |
-| `authMode` | `osc` \| `static`, optional: inferred `osc` for an OSC host (`isOscHost()`), else `static`. `modeOverridden` = given explicitly. |
+| `authMode` | `osc` \| `static`. **Always follows the gateway host** (OL-84, #670): `osc` for an OSC host (`isOscHost()`), else `static`; on create and on every `PATCH` it is inferred again from the (new) host. Optional in the body, accepted for compatibility only when it equals the inferred mode; any other value is `400` with the existing texts (`osc auth needs an https OSC host of service …` / `the OSC gateway only accepts OSC service tokens; use authMode osc`). An OSC host saves as `osc` only when it is an instance of `oscServiceId` (`isOscServiceHost()`); any other `*.osaas.io` host is refused. `modeOverridden` is no longer written or returned; a stored document that still carries it loads as before and the field is ignored. |
 | `oscServiceId` | `osc` only, `^[a-z0-9-]{1,64}$`, default `eyevinn-tams-gateway`. |
 | `token` | `static` only, optional, 1 to 4096 chars, stored `encv1:` with the **storage-connection key source** (`STORAGE_CONNECTION_KEY`, else the shared stored credential key; §9.1). Refused in `osc` mode. |
 
@@ -147,8 +147,9 @@ Unchanged; returns the view of the document's kind. `404 { error: "Storage conne
 ignored). Fields are validated against the stored kind:
 
 - `s3`: today's `PatchInput`; a TAMS field is `400`.
-- `tams`: any subset of the create fields. `token: null` clears the token. Changing `authMode` to
-  `osc` clears `tokenEnc`. A stored token is kept only while the gateway **origin** is unchanged
+- `tams`: any subset of the create fields. `token: null` clears the token. `authMode` is re-inferred
+  from the (possibly new) host (§3.1, OL-84), so a host change to the other kind switches the mode;
+  switching to `osc` clears `tokenEnc`. A stored token is kept only while the gateway **origin** is unchanged
   (repo-patterns "a stored token never follows a new origin"). An S3 field is `400`.
 
 Applies from the next activation. `200` view; `400`; `403` for `default` (unchanged); `404`;
@@ -409,8 +410,8 @@ export interface S3StorageConnectionDoc extends StorageConnectionBase {
 export interface TamsStorageConnectionDoc extends StorageConnectionBase {
   kind: 'tams';
   gatewayUrl: string;        // normalised, no trailing slash
-  authMode: 'osc' | 'static';
-  modeOverridden: boolean;
+  authMode: 'osc' | 'static'; // always follows the host (OL-84)
+  modeOverridden?: boolean;  // legacy (before OL-84): no longer written, ignored when read
   oscServiceId?: string;     // osc only; default 'eyevinn-tams-gateway'
   tokenEnc?: string;         // static only; "encv1:…", NEVER plaintext, NEVER returned
 }
@@ -549,8 +550,9 @@ removed rather than versioned.
 - `StorageItemSchema` becomes a union on `kind`, written always (`'s3'` | `'tams'`), read with
   absent = `s3`:
   - `s3`: today's fields.
-  - `tams`: `ref`, `name`, `gatewayUrl`, `authMode`, `modeOverridden`, `oscServiceId?`, `secretSet`
-    (whether a static token is stored; the token is never written).
+  - `tams`: `ref`, `name`, `gatewayUrl`, `authMode`, `oscServiceId?`, `secretSet`
+    (whether a static token is stored; the token is never written). `modeOverridden?` (files
+    saved before OL-84, e.g. v0.10.0) is optional and ignored on import, and no longer written.
 - `OutputItemSchema`: `outputType` gains `tams`; a `tams` item has `storageRef` (**required**, a
   `tams` storage item of the file or matched on the instance) and `tams` (`segmentMs?`,
   `retentionS?`, `container?`, `videoBitrateKbps?`, same ranges). `tams` outputs go in `outputs`,

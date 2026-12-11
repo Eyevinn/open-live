@@ -159,10 +159,10 @@ describe('POST (kind tams)', () => {
     expect(res.statusCode).toBe(201);
     const body = res.json();
     expect(Object.keys(body).sort()).toEqual(
-      ['authMode', 'createdAt', 'gatewayUrl', 'id', 'kind', 'modeOverridden', 'name', 'oscServiceId', 'tokenSet', 'updatedAt'].sort(),
+      ['authMode', 'createdAt', 'gatewayUrl', 'id', 'kind', 'name', 'oscServiceId', 'tokenSet', 'updatedAt'].sort(),
     );
     expect(body).toMatchObject({
-      kind: 'tams', gatewayUrl: OSC_URL, authMode: 'osc', modeOverridden: false,
+      kind: 'tams', gatewayUrl: OSC_URL, authMode: 'osc',
       oscServiceId: 'eyevinn-tams-gateway', tokenSet: false,
     });
     expect(body.id).toMatch(/^stconn-/);
@@ -273,6 +273,25 @@ describe('POST (kind tams)', () => {
     expect(stat.json().error).toMatch(/use authMode osc/);
   });
 
+  it('OL-84 AC1: the mode follows the host; a *.osaas.io host of another service is refused', async () => {
+    const osc = await call('POST', URL_BASE, { kind: 'tams', name: 'o', gatewayUrl: OSC_URL });
+    expect(osc.json()).toMatchObject({ authMode: 'osc' });
+    const stat = await call('POST', URL_BASE, { kind: 'tams', name: 's', gatewayUrl: STATIC_URL });
+    expect(stat.json()).toMatchObject({ authMode: 'static' });
+    for (const id of [osc.json().id, stat.json().id]) expect(stored(id)).not.toHaveProperty('modeOverridden');
+    const other = await call('POST', URL_BASE, { kind: 'tams', name: 'x', gatewayUrl: 'https://acme-x.other-svc.auto.prod.osaas.io' }, false);
+    expect(other.statusCode).toBe(400);
+    expect(other.json().error).toMatch(/osc auth needs an https OSC host of service eyevinn-tams-gateway/);
+  });
+
+  it('OL-84: an authMode equal to the inferred one is accepted and stores the same document', async () => {
+    const res = await call('POST', URL_BASE, { kind: 'tams', name: 'o', gatewayUrl: OSC_URL, authMode: 'osc' });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ authMode: 'osc' });
+    expect(res.json()).not.toHaveProperty('modeOverridden');
+    expect(stored(res.json().id)).not.toHaveProperty('modeOverridden');
+  });
+
   it('an s3 create still works without kind and returns kind s3', async () => {
     const res = await call('POST', URL_BASE, {
       name: 'S3', endpoint: 'https://s3.eu-west-1.amazonaws.com', accessKey: 'AK', secretKey: 'SK', defaultBucket: 'vod',
@@ -378,6 +397,53 @@ describe('PATCH (kind tams)', () => {
     expect(back.json()).toMatchObject({ authMode: 'static', tokenSet: false });
   });
 
+  it('OL-84 AC3: a mode given on create does not pin it — a host-only PATCH re-infers osc and drops the token', async () => {
+    const t = await createStatic({ gatewayUrl: 'https://tams.example.com', authMode: 'static' });
+    expect(stored(t.id)).not.toHaveProperty('modeOverridden');
+    const osc = await call('PATCH', `${URL_BASE}/${t.id}`, { gatewayUrl: 'https://x-y.eyevinn-tams-gateway.auto.prod.osaas.io' });
+    expect(osc.statusCode, osc.body).toBe(200);
+    expect(osc.json()).toMatchObject({ authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', tokenSet: false });
+    expect(osc.json()).not.toHaveProperty('modeOverridden');
+    expect(stored(t.id)).not.toHaveProperty('tokenEnc');
+    expect(stored(t.id)).not.toHaveProperty('modeOverridden');
+    // And the reverse: Liivo → non-Liivo host becomes static with no token.
+    const back = await call('PATCH', `${URL_BASE}/${t.id}`, { gatewayUrl: STATIC_URL });
+    expect(back.statusCode, back.body).toBe(200);
+    expect(back.json()).toMatchObject({ authMode: 'static', tokenSet: false });
+    expect(back.json()).not.toHaveProperty('oscServiceId');
+    expect(stored(t.id)).not.toHaveProperty('oscServiceId');
+  });
+
+  it('OL-84 AC4: a stored document with modeOverridden: true is patched by host, and the flag is dropped', async () => {
+    const now = new Date().toISOString();
+    store.set('stconn-legacy', {
+      _id: 'stconn-legacy', type: 'storage-connection', kind: 'tams', name: 'legacy', gatewayUrl: STATIC_URL,
+      authMode: 'static', modeOverridden: true, createdAt: now, updatedAt: now,
+    });
+    const view = await call('GET', `${URL_BASE}/stconn-legacy`);
+    expect(view.statusCode).toBe(200);
+    expect(view.json()).toMatchObject({ authMode: 'static' });
+    expect(view.json()).not.toHaveProperty('modeOverridden');
+    const res = await call('PATCH', `${URL_BASE}/stconn-legacy`, { gatewayUrl: OSC_URL });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ authMode: 'osc', tokenSet: false });
+    expect(stored('stconn-legacy')).not.toHaveProperty('modeOverridden');
+  });
+
+  it('OL-84: a PATCH authMode that does not match the (new) host is refused with the existing texts', async () => {
+    const t = await createStatic();
+    const osc = await call('PATCH', `${URL_BASE}/${t.id}`, { authMode: 'osc' }, false);
+    expect(osc.statusCode).toBe(400);
+    expect(osc.json().error).toMatch(/osc auth needs an https OSC host of service eyevinn-tams-gateway/);
+    const stat = await call('PATCH', `${URL_BASE}/${t.id}`, { gatewayUrl: OSC_URL, authMode: 'static' }, false);
+    expect(stat.statusCode).toBe(400);
+    expect(stat.json().error).toMatch(/use authMode osc/);
+    const other = await call('PATCH', `${URL_BASE}/${t.id}`, { gatewayUrl: 'https://acme-x.other-svc.auto.prod.osaas.io' }, false);
+    expect(other.statusCode).toBe(400);
+    expect(other.json().error).toMatch(/osc auth needs an https OSC host of service eyevinn-tams-gateway/);
+    expect(stored(t.id)).toMatchObject({ authMode: 'static', gatewayUrl: STATIC_URL });
+  });
+
   it('token: null clears the token; a token in osc mode is 400', async () => {
     const t = await createStatic();
     const cleared = await call('PATCH', `${URL_BASE}/${t.id}`, { token: null });
@@ -406,7 +472,7 @@ describe('PATCH (kind tams)', () => {
     expect(res.statusCode).toBe(200);
     const doc = stored(t.id) as unknown as Record<string, unknown>;
     expect(Object.keys(doc).sort()).toEqual(
-      ['_id', '_rev', 'authMode', 'createdAt', 'gatewayUrl', 'kind', 'modeOverridden', 'name', 'tokenEnc', 'type', 'updatedAt'].sort(),
+      ['_id', '_rev', 'authMode', 'createdAt', 'gatewayUrl', 'kind', 'name', 'tokenEnc', 'type', 'updatedAt'].sort(),
     );
   });
 });
@@ -544,7 +610,7 @@ describe('config export / import carry tams connections in storage (OL-82 ticket
     const res = await call('GET', '/api/v1/config/export?sections=storage');
     expect(res.statusCode).toBe(200);
     expect(res.json().storage).toEqual([
-      { ref: t.id, kind: 'tams', name: 'Static gw', gatewayUrl: 'https://tams.example.com/api', authMode: 'static', modeOverridden: false, secretSet: true },
+      { ref: t.id, kind: 'tams', name: 'Static gw', gatewayUrl: 'https://tams.example.com/api', authMode: 'static', secretSet: true },
     ]);
     expect(res.body).not.toContain(TOKEN);
     expect(res.body).not.toContain('encv1:');

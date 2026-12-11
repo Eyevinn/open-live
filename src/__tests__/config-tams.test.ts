@@ -11,6 +11,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  ConfigFileSchema,
   IO_SECTIONS,
   buildIoConfigFile,
   buildProductionConfigFile,
@@ -88,13 +89,15 @@ describe('config export: TAMS in storage and outputs', () => {
       {
         ref: 'stconn-tams-osc', kind: 'tams', name: 'OSC replay store',
         gatewayUrl: 'https://acme-replay.eyevinn-tams-gateway.auto.prod.osaas.io',
-        authMode: 'osc', modeOverridden: false, oscServiceId: 'eyevinn-tams-gateway', secretSet: false,
+        authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', secretSet: false,
       },
       {
         ref: 'stconn-tams-static', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com',
-        authMode: 'static', modeOverridden: true, secretSet: true,
+        authMode: 'static', secretSet: true,
       },
     ]);
+    // OL-84 AC5: a stored legacy `modeOverridden` (the static seed has `true`) is never written.
+    for (const s of file.storage!) expect(s).not.toHaveProperty('modeOverridden');
     expect(file.storage!.filter((s) => s.kind === 's3').map((s) => s.ref)).toEqual(['stconn-clips', 'stconn-rec']);
     expect(file.outputs!.find((o) => o.ref === 'output-tams')).toEqual({
       ref: 'output-tams', name: 'Replay', outputType: 'tams', storageRef: 'stconn-tams-static',
@@ -266,12 +269,35 @@ describe('config import apply: TAMS', () => {
     const tams = built.writes.filter((w) => (w.doc as StorageConnectionDoc).kind === 'tams').map((w) => w.doc as TamsStorageConnectionDoc);
     expect(tams).toHaveLength(2);
     expect(tams[0]).toMatchObject({
-      _id: built.result.refMap['stconn-tams-osc'], type: 'storage-connection', kind: 'tams', authMode: 'osc', modeOverridden: false,
+      _id: built.result.refMap['stconn-tams-osc'], type: 'storage-connection', kind: 'tams', authMode: 'osc',
       oscServiceId: 'eyevinn-tams-gateway',
     });
-    expect(tams[1]).toMatchObject({ kind: 'tams', authMode: 'static', modeOverridden: true });
+    expect(tams[1]).toMatchObject({ kind: 'tams', authMode: 'static' });
     expect(tams[1]).not.toHaveProperty('tokenEnc');
+    for (const t of tams) expect(t).not.toHaveProperty('modeOverridden');
     expect(built.result.needsSecret).toContainEqual({ kind: 'storage', id: built.result.refMap['stconn-tams-static'], fields: ['token'] });
+  });
+
+  it('OL-84 AC5: a v0.10.0 file with modeOverridden restores, and so does one without it; the flag is ignored', () => {
+    for (const legacy of [true, false, undefined]) {
+      const file = buildIoConfigFile(seeded(), ['storage']);
+      for (const s of file.storage!) {
+        if (s.kind !== 'tams') continue;
+        if (legacy === undefined) delete (s as { modeOverridden?: boolean }).modeOverridden;
+        else (s as { modeOverridden?: boolean }).modeOverridden = legacy;
+      }
+      expect(ConfigFileSchema.safeParse(clone(file)).success).toBe(true);
+      const built = build({ file: clone(file) }, empty());
+      const tams = built.writes.filter((w) => (w.doc as StorageConnectionDoc).kind === 'tams').map((w) => w.doc as TamsStorageConnectionDoc);
+      expect(tams.map((t) => t.authMode)).toEqual(['osc', 'static']);
+      for (const t of tams) expect(t).not.toHaveProperty('modeOverridden');
+    }
+  });
+
+  it('OL-84: a file whose authMode does not match the gateway host is refused', () => {
+    const file = buildIoConfigFile(seeded(), ['storage']);
+    (file.storage!.find((s) => s.ref === 'stconn-tams-static') as { authMode: string }).authMode = 'osc';
+    expect(buildConfigImport({ file }, empty(), opts)).toMatchObject({ ok: false, statusCode: 400 });
   });
 
   it('refuses a gateway URL the create route would refuse (SSRF)', () => {

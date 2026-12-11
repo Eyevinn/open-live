@@ -157,7 +157,6 @@ describe('validateTamsTarget', () => {
     expect(validateTamsTarget({ gatewayUrl: `https://${OSC_HOST}///` }, [])).toEqual({
       gatewayUrl: `https://${OSC_HOST}`,
       authMode: 'osc',
-      modeOverridden: false,
       oscServiceId: DEFAULT_TAMS_OSC_SERVICE_ID,
     });
   });
@@ -166,21 +165,27 @@ describe('validateTamsTarget', () => {
     expect(validateTamsTarget({ gatewayUrl: `https://${OSC_HOST_SE}`, authMode: 'osc' }, [])).toEqual({
       gatewayUrl: `https://${OSC_HOST_SE}`,
       authMode: 'osc',
-      modeOverridden: true,
       oscServiceId: DEFAULT_TAMS_OSC_SERVICE_ID,
     });
-    expect(validateTamsTarget({ gatewayUrl: `https://${OSC_HOST_SE}` }, [])).toMatchObject({
+    expect(validateTamsTarget({ gatewayUrl: `https://${OSC_HOST_SE}` }, [])).toEqual({
+      gatewayUrl: `https://${OSC_HOST_SE}`,
       authMode: 'osc',
-      modeOverridden: false,
+      oscServiceId: DEFAULT_TAMS_OSC_SERVICE_ID,
     });
   });
 
-  it('static: no service id; explicit mode is overridden', () => {
-    expect(validateTamsTarget({ gatewayUrl: 'https://tams.example.com/x/', authMode: 'static' }, [])).toEqual({
-      gatewayUrl: 'https://tams.example.com/x',
-      authMode: 'static',
-      modeOverridden: true,
-    });
+  it('static: no service id; an explicit mode equal to the inferred one gives the same target (OL-84)', () => {
+    const inferred = validateTamsTarget({ gatewayUrl: 'https://tams.example.com/x/' }, []);
+    expect(inferred).toEqual({ gatewayUrl: 'https://tams.example.com/x', authMode: 'static' });
+    expect(validateTamsTarget({ gatewayUrl: 'https://tams.example.com/x/', authMode: 'static' }, [])).toEqual(inferred);
+  });
+
+  it('a *.osaas.io host that is not an instance of the service is refused, with or without a mode (OL-84 AC1)', () => {
+    for (const authMode of [undefined, 'osc', 'static'] as const) {
+      expect(() =>
+        validateTamsTarget({ gatewayUrl: 'https://acme-x.some-other-service.auto.prod.osaas.io', ...(authMode ? { authMode } : {}) }, []),
+      ).toThrow(authMode === 'static' ? /only accepts OSC service tokens/ : /osc auth needs an https OSC host of service eyevinn-tams-gateway/);
+    }
   });
 
   it('cross-field refusals', () => {

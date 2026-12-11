@@ -848,8 +848,12 @@ export interface TamsStorageConnectionDoc extends StorageConnectionBase {
   kind: 'tams';
   gatewayUrl: string;        // normalised, no trailing slash
   authMode: 'osc' | 'static';
-  /** True when `authMode` was given explicitly rather than inferred from the host. */
-  modeOverridden: boolean;
+  /**
+   * Legacy (before OL-84): true when `authMode` was given explicitly. No longer
+   * written; documents that still carry it load as before and it is ignored —
+   * `authMode` always follows the gateway host.
+   */
+  modeOverridden?: boolean;
   oscServiceId?: string;     // osc only; default 'eyevinn-tams-gateway'
   tokenEnc?: string;         // static only; "encv1:…", NEVER plaintext, NEVER returned
 }

@@ -237,8 +237,8 @@ describe('POST /api/v1/config/import/apply', () => {
     // and the tams output points at the restored connection.
     expect(byId('storage-connection', ref('stconn-tams-static'))).toMatchObject({
       type: 'storage-connection', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
-      modeOverridden: true,
     });
+    expect(byId('storage-connection', ref('stconn-tams-static'))).not.toHaveProperty('modeOverridden');
     expect(byId('storage-connection', ref('stconn-tams-static'))).not.toHaveProperty('tokenEnc');
     expect(byId('storage-connection', ref('stconn-tams-osc'))).toMatchObject({ kind: 'tams', authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway' });
     expect(byId('storage-connection', ref('stconn-clips'))).toMatchObject({ kind: 's3' });
