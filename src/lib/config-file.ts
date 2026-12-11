@@ -155,7 +155,11 @@ export const TamsStorageItemSchema = z.object({
   name,
   gatewayUrl: z.string().min(1).max(2048),
   authMode: z.enum(['osc', 'static']),
-  modeOverridden: z.boolean(),
+  /**
+   * Legacy (files saved before OL-84, e.g. v0.10.0): read and ignored on
+   * import — the mode always follows the gateway host. Never written.
+   */
+  modeOverridden: z.boolean().optional(),
   /** `osc` only. */
   oscServiceId: z.string().regex(/^[a-z0-9-]{1,64}$/).optional(),
   /** Whether a static token is stored. */
@@ -484,7 +488,6 @@ export function toStorageItem(doc: StorageConnectionDoc): StorageItem {
       name: doc.name,
       gatewayUrl: doc.gatewayUrl,
       authMode: doc.authMode,
-      modeOverridden: doc.modeOverridden === true,
       ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
       secretSet: !!doc.tokenEnc,
     };

@@ -157,16 +157,17 @@ export function inferTamsAuthMode(hostname: string): TamsAuthMode {
 export interface TamsTarget {
   gatewayUrl: string;
   authMode: TamsAuthMode;
-  modeOverridden: boolean;
   /** `osc` only. */
   oscServiceId?: string;
 }
 
 /**
  * Validate the gateway URL + auth mode + service id together (spec §3.1
- * cross-field rules), shared by create and patch.
+ * cross-field rules), shared by create, patch and config import.
  *
- * - `authMode` omitted: inferred from the host (`modeOverridden: false`).
+ * The auth mode always follows the host (OL-84): `osc` for an OSC host,
+ * `static` otherwise. A given `authMode` is accepted only when it equals that
+ * inferred mode; any other value is refused with the texts below.
  * - `osc`: the host must be an https OSC host of `oscServiceId` (default
  *   `eyevinn-tams-gateway`), else Strom would refuse the build.
  * - `static`: refused for any OSC host — the OSC gateway only takes SATs.
@@ -179,13 +180,12 @@ export function validateTamsTarget(
 ): TamsTarget {
   const n = normalizeTamsGatewayUrl(input.gatewayUrl, trusted);
   const authMode = input.authMode ?? inferTamsAuthMode(n.hostname);
-  const modeOverridden = input.authMode !== undefined;
   if (authMode === 'osc') {
     const oscServiceId = input.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID;
     if (!n.https || !isOscServiceHost(n.hostname, oscServiceId)) {
       throw new TamsConnectionInputError(`osc auth needs an https OSC host of service ${oscServiceId}`);
     }
-    return { gatewayUrl: n.gatewayUrl, authMode, modeOverridden, oscServiceId };
+    return { gatewayUrl: n.gatewayUrl, authMode, oscServiceId };
   }
   if (input.oscServiceId !== undefined) {
     throw new TamsConnectionInputError('oscServiceId is only used with authMode osc');
@@ -193,7 +193,7 @@ export function validateTamsTarget(
   if (isOscHost(n.hostname)) {
     throw new TamsConnectionInputError('the OSC gateway only accepts OSC service tokens; use authMode osc');
   }
-  return { gatewayUrl: n.gatewayUrl, authMode, modeOverridden };
+  return { gatewayUrl: n.gatewayUrl, authMode };
 }
 
 // ---------------------------------------------------------------------------

@@ -702,7 +702,9 @@ class ImportBuilder {
     check(`storage "${item.ref}"`, () => {
       target = validateTamsTarget({
         gatewayUrl: item.gatewayUrl,
-        ...(item.modeOverridden ? { authMode: item.authMode } : {}),
+        // The mode follows the host (OL-84); the file's `modeOverridden` is
+        // ignored, and its `authMode` must equal the inferred mode.
+        authMode: item.authMode,
         ...(item.authMode === 'osc' && item.oscServiceId !== undefined ? { oscServiceId: item.oscServiceId } : {}),
       });
     });
@@ -711,7 +713,7 @@ class ImportBuilder {
       originOf(previous.gatewayUrl) === originOf(target.gatewayUrl);
     return {
       _id: id, ...this.rev(previous), type: 'storage-connection', kind: 'tams', name, gatewayUrl: target.gatewayUrl,
-      authMode: target.authMode, modeOverridden: target.modeOverridden,
+      authMode: target.authMode,
       ...(target.oscServiceId ? { oscServiceId: target.oscServiceId } : {}),
       ...(keep ? { tokenEnc: previous.tokenEnc } : {}),
       ...this.stamp(previous),
