@@ -106,7 +106,7 @@ components:
       description: |
         A TAMS gateway storage connection (OL-82, `docs/specs/tams-storage-output.md` §3.1). Built
         field by field: no S3 field, and the static token is never returned (only `tokenSet`).
-      required: [id, kind, name, gatewayUrl, authMode, modeOverridden, tokenSet, createdAt, updatedAt]
+      required: [id, kind, name, gatewayUrl, authMode, tokenSet, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -122,9 +122,7 @@ components:
         authMode:
           type: string
           enum: [osc, static]
-        modeOverridden:
-          type: boolean
-          description: True when `authMode` was set explicitly rather than inferred from the host.
+          description: Always follows the gateway host (OL-84) — `osc` for an OSC service host, else `static`.
         oscServiceId:
           type: string
           description: '`osc` only.'
@@ -188,7 +186,7 @@ components:
         `secretKey`, `defaultBucket`, `role`), `tokenEnc`, `secretKeyEnc` or any unknown field is a
         400. On PATCH every field is optional, `kind` may only repeat the stored kind
         (`kind cannot be changed; create a new connection`), `token: null` clears the token,
-        switching to `osc` clears it, and a stored token is kept only while the mode stays `static`
+        a host change to the other kind switches `authMode` (OL-84), switching to `osc` clears the token, and a stored token is kept only while the mode stays `static`
         and the gateway origin is unchanged.
       required: [kind, name, gatewayUrl]
       properties:
@@ -211,8 +209,10 @@ components:
           type: string
           enum: [osc, static]
           description: |
-            Inferred when omitted: `osc` for an OSC host (`*.osaas.io`), else `static`. `osc` needs an
-            https OSC host of `oscServiceId`; `static` is refused for an OSC host.
+            Always follows the gateway host (OL-84): `osc` for an OSC host (`*.osaas.io`), else
+            `static`, inferred on create and again on every PATCH from the (new) host. Optional; when
+            given it must equal the inferred mode, else 400. `osc` needs an https OSC host of
+            `oscServiceId`; `static` is refused for an OSC host.
         oscServiceId:
           type: string
           pattern: '^[a-z0-9-]{1,64}$'
@@ -1247,7 +1247,7 @@ components:
         written (see `secretSet`); an imported connection is created without it
         and listed in `needsSecret` (`token`). Checked on import like
         `POST /api/v1/storage-connections` with `kind: tams`.
-      required: [ref, kind, name, gatewayUrl, authMode, modeOverridden, secretSet]
+      required: [ref, kind, name, gatewayUrl, authMode, secretSet]
       properties:
         ref:
           type: string
@@ -1261,8 +1261,11 @@ components:
         authMode:
           type: string
           enum: [osc, static]
+          description: Must equal the mode inferred from the gateway host (OL-84).
         modeOverridden:
           type: boolean
+          deprecated: true
+          description: Legacy (files saved before OL-84, e.g. v0.10.0). Accepted and ignored on import; never written.
         oscServiceId:
           type: string
           description: '`osc` only.'

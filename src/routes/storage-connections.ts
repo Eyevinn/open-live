@@ -182,7 +182,6 @@ function toTamsApi(doc: TamsStorageConnectionDoc): Record<string, unknown> {
     name: doc.name,
     gatewayUrl: doc.gatewayUrl,
     authMode: doc.authMode,
-    modeOverridden: doc.modeOverridden === true,
     ...(doc.authMode === 'osc' ? { oscServiceId: doc.oscServiceId ?? DEFAULT_TAMS_OSC_SERVICE_ID } : {}),
     tokenSet: !!doc.tokenEnc,
     createdAt: doc.createdAt,
@@ -306,7 +305,6 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
       name: body.name,
       gatewayUrl: target.gatewayUrl,
       authMode: target.authMode,
-      modeOverridden: target.modeOverridden,
       ...(target.oscServiceId ? { oscServiceId: target.oscServiceId } : {}),
       ...(tokenEnc ? { tokenEnc } : {}),
       createdAt: now,
@@ -340,10 +338,11 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
     const gatewayUrl = body.gatewayUrl ?? doc.gatewayUrl;
     let target: ReturnType<typeof validateTamsTarget>;
     try {
-      // An explicit mode wins; a stored explicit mode is kept; otherwise the
-      // mode is (re-)inferred from the (possibly new) host.
-      const mode: TamsAuthMode =
-        body.authMode ?? (doc.modeOverridden ? doc.authMode : inferTamsAuthMode(normalizeTamsGatewayUrl(gatewayUrl).hostname));
+      // The mode always follows the (possibly new) host (OL-84): it is
+      // re-inferred on every patch, and a stored `modeOverridden` from an older
+      // document is ignored. A given `authMode` must equal the inferred one
+      // (validateTamsTarget refuses any other).
+      const mode: TamsAuthMode = body.authMode ?? inferTamsAuthMode(normalizeTamsGatewayUrl(gatewayUrl).hostname);
       const oscServiceId = mode === 'osc' ? (body.oscServiceId ?? doc.oscServiceId) : body.oscServiceId;
       target = validateTamsTarget({ gatewayUrl, authMode: mode, oscServiceId });
     } catch (err) {
@@ -368,7 +367,6 @@ const storageConnectionsRoutes: FastifyPluginAsync = async (fastify) => {
       name: body.name ?? doc.name,
       gatewayUrl: target.gatewayUrl,
       authMode: target.authMode,
-      modeOverridden: body.authMode !== undefined || doc.modeOverridden === true,
       ...(target.oscServiceId ? { oscServiceId: target.oscServiceId } : {}),
       ...(tokenEnc ? { tokenEnc } : {}),
       createdAt: doc.createdAt,

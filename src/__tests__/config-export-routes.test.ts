@@ -167,7 +167,7 @@ describe('GET /api/v1/config/export', () => {
     // TAMS (OL-82 §6): gateways are `tams` storage items, the static token becomes secretSet.
     expect(byRef(file.storage, 'stconn-tams-static')).toEqual({
       ref: 'stconn-tams-static', kind: 'tams', name: 'Venue TAMS', gatewayUrl: 'https://tams.example.com', authMode: 'static',
-      modeOverridden: true, secretSet: true,
+      secretSet: true,
     });
     expect(byRef(file.storage, 'stconn-tams-osc')).toMatchObject({ kind: 'tams', authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', secretSet: false });
     expect(byRef(file.storage, 'stconn-clips')['kind']).toBe('s3');
