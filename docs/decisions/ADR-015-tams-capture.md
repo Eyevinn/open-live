@@ -433,6 +433,9 @@ is why the default is 1000 ms, not the minimum.
   input goes from its leaky queue to its own encoder. Open Replay no longer needs one size: each camera
   is a player of its own, and Strom's clip player follows the size of the source it shows (Strom
   `feat/replay-strip-block-on-main`, the output caps follow the lane shown). Program is still the mixer's
-  output at `pgm_resolution`. Removes one scaling step and its GPU to CPU copy per captured input. Not
-  handled, as before: an interlaced source among progressive ones, and pixel formats other than the
-  encoder's.
+  output at `pgm_resolution`. Removes one scaling step and its GPU to CPU copy per captured input. Pixel
+  formats need no block of their own: `builtin.videoenc` has its own `videoconvert` and takes GPU memory
+  as it is or downloads it (`strom:backend/src/blocks/builtin/videoenc.rs`, header; a format-only
+  `videoformat` was tried on 2026-12-11 and removed: it duplicated that conversion and could force a GPU
+  download). Not handled, as before: an interlaced source among progressive ones, and a source that
+  changes size mid-stream.
