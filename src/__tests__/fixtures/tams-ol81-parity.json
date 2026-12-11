@@ -421,18 +421,6 @@
           }
         },
         {
-          "id": "b-tams-vfmt-0-1a2b3c4d",
-          "block_definition_id": "builtin.videoformat",
-          "name": "TAMS video_in_0 format",
-          "properties": {
-            "resolution": "1280x720"
-          },
-          "position": {
-            "x": 1250,
-            "y": 200
-          }
-        },
-        {
           "id": "b-tams-venc-0-1a2b3c4d",
           "block_definition_id": "builtin.videoenc",
           "name": "TAMS video_in_0 video",
@@ -479,18 +467,6 @@
           "position": {
             "x": 1650,
             "y": 200
-          }
-        },
-        {
-          "id": "b-tams-vfmt-2-1a2b3c4d",
-          "block_definition_id": "builtin.videoformat",
-          "name": "TAMS video_in_2 format",
-          "properties": {
-            "resolution": "1280x720"
-          },
-          "position": {
-            "x": 1250,
-            "y": 350
           }
         },
         {
@@ -698,10 +674,6 @@
         },
         {
           "from": "e-tams-vq-0-1a2b3c4d:src",
-          "to": "b-tams-vfmt-0-1a2b3c4d:video_in"
-        },
-        {
-          "from": "b-tams-vfmt-0-1a2b3c4d:video_out",
           "to": "b-tams-venc-0-1a2b3c4d:video_in"
         },
         {
@@ -726,10 +698,6 @@
         },
         {
           "from": "e-tams-vq-2-1a2b3c4d:src",
-          "to": "b-tams-vfmt-2-1a2b3c4d:video_in"
-        },
-        {
-          "from": "b-tams-vfmt-2-1a2b3c4d:video_out",
           "to": "b-tams-venc-2-1a2b3c4d:video_in"
         },
         {
@@ -1089,18 +1057,6 @@
           }
         },
         {
-          "id": "b-tams-vfmt-1-1a2b3c4d",
-          "block_definition_id": "builtin.videoformat",
-          "name": "TAMS video_in_1 format",
-          "properties": {
-            "resolution": "1280x720"
-          },
-          "position": {
-            "x": 1250,
-            "y": 50
-          }
-        },
-        {
           "id": "b-tams-venc-1-1a2b3c4d",
           "block_definition_id": "builtin.videoenc",
           "name": "TAMS video_in_1 video",
@@ -1146,18 +1102,6 @@
           "position": {
             "x": 1650,
             "y": 50
-          }
-        },
-        {
-          "id": "b-tams-vfmt-2-1a2b3c4d",
-          "block_definition_id": "builtin.videoformat",
-          "name": "TAMS video_in_2 format",
-          "properties": {
-            "resolution": "1280x720"
-          },
-          "position": {
-            "x": 1250,
-            "y": 200
           }
         },
         {
@@ -1320,10 +1264,6 @@
         },
         {
           "from": "e-tams-vq-1-1a2b3c4d:src",
-          "to": "b-tams-vfmt-1-1a2b3c4d:video_in"
-        },
-        {
-          "from": "b-tams-vfmt-1-1a2b3c4d:video_out",
           "to": "b-tams-venc-1-1a2b3c4d:video_in"
         },
         {
@@ -1348,10 +1288,6 @@
         },
         {
           "from": "e-tams-vq-2-1a2b3c4d:src",
-          "to": "b-tams-vfmt-2-1a2b3c4d:video_in"
-        },
-        {
-          "from": "b-tams-vfmt-2-1a2b3c4d:video_out",
           "to": "b-tams-venc-2-1a2b3c4d:video_in"
         },
         {

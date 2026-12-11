@@ -13,6 +13,10 @@
  * allowed are the ones OL-82 adds on purpose: `tamsCaptureRun.outputId`,
  * and the connection id (a `stconn-` storage connection id).
  *
+ * Amended for ADR-015 A17 (2026-12-11): the four `b-tams-vfmt-*` blocks and their links were removed
+ * from the fixture BY HAND, because an input is captured at its own size. Nothing else was changed, so
+ * the rest is still the OL-81 recording.
+ *
  * Template block ids are random per activation (32 hex chars); they are
  * numbered in order of first appearance, as when the fixture was recorded.
  */

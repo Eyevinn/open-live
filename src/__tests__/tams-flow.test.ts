@@ -112,7 +112,6 @@ describe('buildTamsBlocks', () => {
     container: 'mpegts',
     videoBitrateKbps: 4000,
     connection: { authMode: 'osc', gatewayUrl: 'https://t-g.eyevinn-tams-gateway.auto.prod.osaas.io', oscServiceId: 'eyevinn-tams-gateway' },
-    pgmResolution: '1920x1080',
     program: null,
     inputs: [{ mixerInput: 'video_in_1', sourceId: 'src-1', padIndex: 1, name: 'Cam', videoPad: 'off-1:out', audioPad: null }],
     position: { x: 0, y: 0, rowHeight: 100 },

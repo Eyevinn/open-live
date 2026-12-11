@@ -182,7 +182,7 @@ Constraints:
 
    | Setting | Strom property | Range | Default |
    | --- | --- | --- | --- |
-   | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 1000 |
+   | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 500 |
    | Rolling buffer | `retention_s` | 0 (keep all) or 30 to 2 592 000 | `TAMS_RETENTION_S`, 0 [A9]; dev and staging set a bound [A13] |
    | Container | `container` | `mpegts`, `mp4` | `mpegts` |
    | Capture video bitrate | encoder `bitrate` (kbps) | 500 to 50 000 | `TAMS_VIDEO_BITRATE_KBPS`, 4000 |
@@ -273,13 +273,14 @@ Expected delay behind live: **low = S + 100 + M, high = 2·S + 300 + M** (ms).
 | S | M | Rough replay delay |
 | --- | --- | --- |
 | 2000 ms (Strom default) | 2400 | 4.5 to 6.7 s |
-| 1000 ms (Open Live default) | 1400 | 2.5 to 3.7 s |
-| 500 ms | 900 | 1.5 to 2.2 s |
+| 1000 ms (the earlier default) | 1400 | 2.5 to 3.7 s |
+| 500 ms (Open Live default) | 900 | 1.5 to 2.2 s |
 | 200 ms (Strom minimum) | 800 | 1.1 to 1.5 s, margin floor dominates |
 
 Each segment is one object PUT and one index write per flow. Program + 4 inputs at 500 ms is
-10 segments/s, 36 000 objects and index rows per hour; that load on the gateway's CouchDB and S3
-is why the default is 1000 ms, not the minimum.
+10 segments/s, 36 000 objects and index rows per hour. That load on the gateway's CouchDB and S3 was
+why the default was 1000 ms; A18 moves it to 500 ms because the gateway registers segments in one bulk
+write now. Not the minimum: 200 ms stays an opt-in.
 
 ## Consequences
 
@@ -319,7 +320,7 @@ is why the default is 1000 ms, not the minimum.
   drifts tens of ppm on a non-TAI/PTP pipeline clock. Mitigation: the production `clock` value.
 - **Tag injection**: only generated ids and integers go into `tags`; ids are validated to contain
   no `,` or `=` before use.
-- **Gateway load at short segments**: documented sizing; default 1000 ms.
+- **Gateway load at short segments**: documented sizing; default 500 ms.
 
 ## Alternatives considered
 
@@ -376,7 +377,7 @@ is why the default is 1000 ms, not the minimum.
 - **[A10]** Open Replay: leave `margin_ms` unset rather than derive it from the tag.
 - **[A11]** One picture size for every captured video flow: a `builtin.videoformat` with
   `resolution: <pgm_resolution>` in each input's branch (Decision 4, spec §4.5, §11 item 9). From Open
-  Replay, which cannot replay cameras of different sizes.
+  Replay, which cannot replay cameras of different sizes. **Replaced by A17.**
 - **[A12]** Tags: `openlive-input=<n>` on iso flows, and the rule that a consumer selects the
   sources of a production on `openlive-production` **and** `openlive-role=iso` (Decision 3, spec
   §4.5). From Open Replay, which selects cameras by tag and orders them by input.
@@ -429,3 +430,28 @@ is why the default is 1000 ms, not the minimum.
   6. Config file (format unreleased, `schemaVersion` stays 1): TAMS connections under `storage`,
      `tams` outputs under `outputs`, `feeds` on output assignments; the `tams` section, `tamsCapture`
      and `capture` are gone, and a file that has them is refused with a clear `400`.
+- **[A17]** An input is captured at its own size: the `builtin.videoformat` of A11 is gone, and each
+  input goes from its leaky queue to its own encoder. Open Replay no longer needs one size: each camera
+  is a player of its own, and Strom's clip player follows the size of the source it shows (Strom branch
+  `feat/replay-strip-block`, no PR yet, not in v0.8.4 or on Strom `main`: the output caps follow the lane
+  shown). Program is still the mixer's
+  output at `pgm_resolution`. Removes one scaling step and its GPU to CPU copy per captured input. Pixel
+  formats need no block of their own: `builtin.videoenc` has its own `videoconvert` and takes GPU memory
+  as it is or downloads it (`strom:backend/src/blocks/builtin/videoenc.rs`, header; a format-only
+  `videoformat` was tried on 2026-12-11 and removed: it duplicated that conversion and could force a GPU
+  download). Not handled, as before: an interlaced source among progressive ones, and a source that
+  changes size mid-stream. **Dependency:** until that Strom change is released, a Strom or an Open Replay
+  without it replays cameras of one size only, so a production whose sources differ in size records iso
+  flows that such a replay cannot play together. Open Live records them either way. Accepted by the owner
+  (2026-12-11): this does not wait for the Strom change to reach `main`. The feature is specific to Open
+  Replay and changes nothing for other users of the TAMS capture, whose sources are replayed by tools that
+  do not depend on a common size; mixed-size productions replay only on a Strom that has the change (the
+  dev Strom, from `feat/replay-strip-block`) until it is released.
+- **[A18]** The default segment length is 500 ms (was 1000, A17's companion change). Why the gateway load
+  argument in the latency section no longer holds the default at 1000: tams-gateway now registers a
+  segment with one bulk write instead of one write per document, sends the segment webhooks after the
+  reply, and serves a long-poll for new segments (tams-gateway PR 144), which together remove most of the
+  per-segment work that made short segments expensive. UNVERIFIED at production scale: it was run locally
+  with three inputs at 500 ms, not measured on the shared gateway. The 1000 ms and longer settings remain
+  available per output (`tams.segmentMs`) and through `TAMS_SEGMENT_MS`; an operator whose gateway is
+  not on that change should set 1000 or more.

@@ -106,7 +106,7 @@ describe('TAMS_* env vars (spec §9.1)', () => {
   it('defaults', async () => {
     const c = await loadConfig();
     expect([c.tamsSegmentMs, c.tamsRetentionS, c.tamsVideoBitrateKbps, c.tamsMaxInputs, c.tamsPatRetainS, c.tamsPatSweepS])
-      .toEqual([1000, 0, 4000, 4, 86_400, 300]);
+      .toEqual([500, 0, 4000, 4, 86_400, 300]);
   });
 
   it('reads values in range', async () => {

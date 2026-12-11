@@ -586,8 +586,8 @@ export const config = {
   // --- TAMS capture defaults (OL-81, docs/specs/tams-capture.md §9.1) ---
   // An out-of-range value is a FatalStartupError. A `tams` output's settings
   // (`OutputDoc.tams`, OL-82) override the first three.
-  /** Default TAMS segment length in ms (the replay latency lever). 200-10 000, default 1000. */
-  tamsSegmentMs: parseIntRangeEnv('TAMS_SEGMENT_MS', 1000, 200, 10_000),
+  /** Default TAMS segment length in ms (the replay latency lever). 200-10 000, default 500. */
+  tamsSegmentMs: parseIntRangeEnv('TAMS_SEGMENT_MS', 500, 200, 10_000),
   /** Default rolling buffer in s. 0 = keep everything (default), else 30-2 592 000. */
   tamsRetentionS: parseTamsRetentionEnv('TAMS_RETENTION_S'),
   /** Default H.264 bitrate (kbit/s) of each capture encode. 500-50 000, default 4000. */

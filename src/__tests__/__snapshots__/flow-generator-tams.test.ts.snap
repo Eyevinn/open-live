@@ -53,18 +53,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > osc: snapshot of the TAMS 
       },
     },
     {
-      "block_definition_id": "builtin.videoformat",
-      "id": "b-tams-vfmt-0-1a2b3c4d",
-      "name": "TAMS video_in_0 format",
-      "position": {
-        "x": 1250,
-        "y": 200,
-      },
-      "properties": {
-        "resolution": "1280x720",
-      },
-    },
-    {
       "block_definition_id": "builtin.videoenc",
       "id": "b-tams-venc-0-1a2b3c4d",
       "name": "TAMS video_in_0 video",
@@ -111,18 +99,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > osc: snapshot of the TAMS 
         "segment_duration_ms": 1000,
         "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=iso, openlive-source=src-cam1, openlive-input=0, openlive-segment_ms=1000",
         "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/src/src-cam1",
-      },
-    },
-    {
-      "block_definition_id": "builtin.videoformat",
-      "id": "b-tams-vfmt-2-1a2b3c4d",
-      "name": "TAMS video_in_2 format",
-      "position": {
-        "x": 1250,
-        "y": 350,
-      },
-      "properties": {
-        "resolution": "1280x720",
       },
     },
     {
@@ -292,10 +268,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > osc: snapshot of the TAMS 
     },
     {
       "from": "e-tams-vq-0-1a2b3c4d:src",
-      "to": "b-tams-vfmt-0-1a2b3c4d:video_in",
-    },
-    {
-      "from": "b-tams-vfmt-0-1a2b3c4d:video_out",
       "to": "b-tams-venc-0-1a2b3c4d:video_in",
     },
     {
@@ -320,10 +292,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > osc: snapshot of the TAMS 
     },
     {
       "from": "e-tams-vq-2-1a2b3c4d:src",
-      "to": "b-tams-vfmt-2-1a2b3c4d:video_in",
-    },
-    {
-      "from": "b-tams-vfmt-2-1a2b3c4d:video_out",
       "to": "b-tams-venc-2-1a2b3c4d:video_in",
     },
     {
@@ -399,18 +367,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > static: snapshot with api_
       },
     },
     {
-      "block_definition_id": "builtin.videoformat",
-      "id": "b-tams-vfmt-0-1a2b3c4d",
-      "name": "TAMS video_in_0 format",
-      "position": {
-        "x": 1250,
-        "y": 200,
-      },
-      "properties": {
-        "resolution": "1280x720",
-      },
-    },
-    {
       "block_definition_id": "builtin.videoenc",
       "id": "b-tams-venc-0-1a2b3c4d",
       "name": "TAMS video_in_0 video",
@@ -457,18 +413,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > static: snapshot with api_
         "segment_duration_ms": 1000,
         "tags": "openlive-production=prod-1a2b3c4d-0000-4000-8000-000000000001, openlive-role=iso, openlive-source=src-cam1, openlive-input=0, openlive-segment_ms=1000",
         "tams_key": "prod-1a2b3c4d-0000-4000-8000-000000000001/src/src-cam1",
-      },
-    },
-    {
-      "block_definition_id": "builtin.videoformat",
-      "id": "b-tams-vfmt-2-1a2b3c4d",
-      "name": "TAMS video_in_2 format",
-      "position": {
-        "x": 1250,
-        "y": 350,
-      },
-      "properties": {
-        "resolution": "1280x720",
       },
     },
     {
@@ -638,10 +582,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > static: snapshot with api_
     },
     {
       "from": "e-tams-vq-0-1a2b3c4d:src",
-      "to": "b-tams-vfmt-0-1a2b3c4d:video_in",
-    },
-    {
-      "from": "b-tams-vfmt-0-1a2b3c4d:video_out",
       "to": "b-tams-venc-0-1a2b3c4d:video_in",
     },
     {
@@ -666,10 +606,6 @@ exports[`blocks (spec §4.5, ADR-015 A11, A12, A14) > static: snapshot with api_
     },
     {
       "from": "e-tams-vq-2-1a2b3c4d:src",
-      "to": "b-tams-vfmt-2-1a2b3c4d:video_in",
-    },
-    {
-      "from": "b-tams-vfmt-2-1a2b3c4d:video_out",
       "to": "b-tams-venc-2-1a2b3c4d:video_in",
     },
     {

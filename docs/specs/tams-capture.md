@@ -53,6 +53,7 @@ Today the only capture is file recording (ADR-011), cut every 10 minutes and not
 | Strom per-flow PAT API `PUT/DELETE /api/osc/pat/{key}`, `GET /api/osc/pat` | Released (TAMS OSC auth since strom#647). | None. |
 | Strom events `TamsSegmentRegistered`, `TamsError` | Released. | None. |
 | strom#937, #938, #965, #966 | Open on GitHub; addressed or not reachable in code at `1654bec` (ADR-015 table). | None blocking; covered by acceptance tests §11. |
+| Strom `feat/replay-strip-block` (strip switcher, `follow`, clip players that follow the size of the source shown; no PR yet) | Not on Strom `main` or in v0.8.4. | A17 captures each input at its own size: until this lands, a replay of cameras of different sizes works only on the dev Strom. Capture itself is unaffected. |
 | Open Replay: leave `margin_ms` unset | To be filed after acceptance. | Affects measured delay at S < 1100 ms only. |
 
 ### Dependencies (libraries) — standing rule
@@ -193,7 +194,7 @@ Settings with effective defaults filled in, plus runtime status:
     "container": "mpegts",
     "videoBitrateKbps": 4000
   },
-  "defaults": { "segmentMs": 1000, "retentionS": 0, "videoBitrateKbps": 4000, "maxInputs": 4 },
+  "defaults": { "segmentMs": 500, "retentionS": 0, "videoBitrateKbps": 4000, "maxInputs": 4 },
   "expectedDelayMs": { "low": 2500, "high": 3700 },
   "capability": { "state": "ok" | "missing" | "unknown", "reason": "…" },
   "status": {
@@ -387,15 +388,13 @@ Input `n` (stored pad index), for each captured source:
 | id | type | links |
 | --- | --- | --- |
 | `e-tams-vq-<n>-<sfx>` | `queue` (leaky, as above) | `<b-offset-n>:out → sink` |
-| `b-tams-vfmt-<n>-<sfx>` | `builtin.videoformat` `TAMS <mixerInput> format` (`resolution: <pgm_resolution>`, ADR-015 A11) | `vq:src → video_in` |
-| `b-tams-venc-<n>-<sfx>` | `builtin.videoenc` `TAMS <mixerInput> video` (`codec: h264`, `bitrate`, `keyframe_interval: G`) | `vfmt:video_out → video_in` |
+| `b-tams-venc-<n>-<sfx>` | `builtin.videoenc` `TAMS <mixerInput> video` (`codec: h264`, `bitrate`, `keyframe_interval: G`) | `vq:src → video_in` |
 | `e-tams-aq-<n>-<sfx>` | `queue` (leaky) — only when `<b-audio-offset-n>` exists | `<b-audio-offset-n>:out → sink` |
 | `b-tams-aenc-<n>-<sfx>` | `builtin.audioenc` (`codec: aac`) — only with audio | `aq:src → audio_in` |
 | `b-tams-<n>-<sfx>` | `builtin.tams_output` `TAMS <mixerInput>` | `venc:encoded_out → video_in_0` (+ `aenc:encoded_out → audio_in_0`) |
 
-Every captured video flow has one picture size (ADR-015 A11): program is the mixer's output at
-`pgm_resolution`, and each input is scaled to `pgm_resolution` by its `b-tams-vfmt-<n>-<sfx>` block.
-The replay reader needs every camera of a group to match in width and height.
+Program is the mixer's output at `pgm_resolution`; each input is captured at its own size, with no
+scaling block (ADR-015 A17, which replaces A11). Open Replay accepts cameras of different sizes.
 
 No audio-mixer pad or encoder is shared with any other output. A captured input that is also ISO
 recorded gets its own encoder (ADR-015 A2). On a Strom without `builtin.audioenc` (< 0.6.9) the
@@ -664,8 +663,8 @@ production list), "Test" (shows stage and error).
 ### 8.2 Production settings → "Replay capture (TAMS)"
 
 Enable switch, connection picker (link to create one), "Capture program" switch, segment length
-(number, ms, 200 to 10 000, with "default 1000"), rolling buffer (off / seconds), container
-(MPEG-TS / MP4), capture bitrate. Next to the segment length: "Expected replay delay ≈ 2.5 to 3.7 s"
+(number, ms, 200 to 10 000, with "default 500"), rolling buffer (off / seconds), container
+(MPEG-TS / MP4), capture bitrate. Next to the segment length: "Expected replay delay ≈ 1.5 to 2.2 s"
 from `expectedDelayMs`. A banner when `capability.state` is `missing`: "This Strom cannot capture
 to TAMS yet (needs a release after v0.8.4)". "Applies from the next activation" when the
 production is active.
@@ -684,7 +683,7 @@ toasts.
 
 | Var | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `TAMS_SEGMENT_MS` | 1000 | 200 to 10 000 | Default segment length. |
+| `TAMS_SEGMENT_MS` | 500 | 200 to 10 000 | Default segment length. |
 | `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). A shared dev or staging store must set a bound: with 0, Open Replay's dev store filled up after about three hours with three 720p streams (ADR-015 A13). |
 | `TAMS_VIDEO_BITRATE_KBPS` | 4000 | 500 to 50 000 | Default capture encode bitrate. |
 | `TAMS_MAX_INPUTS` | 4 | 0 to 16 | Max captured inputs per production (0 = program only). |
@@ -744,8 +743,8 @@ Only OQ1 waits on a human, and only as a confirmation; the spec is buildable as 
    is registered again and parked segments drain.
 8. An input with no audio, and a WHIP guest slot nobody has joined, do not stall program or other
    captures (strom#937, #938).
-9. All video flows of one production have the same width and height, with sources of different
-   sizes (ADR-015 A11).
+9. Each input is captured at its own width and height; program is at `pgm_resolution`
+   (ADR-015 A17, which replaces A11).
 10. The sources of a production can be selected with `openlive-production` and `openlive-role=iso`
     together, without the program, and ordered by `openlive-input` (ADR-015 A12, A14).
 
@@ -788,4 +787,4 @@ and a TAMS connection.
 - **Unknown-property silence** on old Strom: capability check requires both properties.
 - **PAT on the shared Strom**: memory only, per-flow key, deleted after `TAMS_PAT_RETAIN_S`;
   `security-engineer` review in ticket 3.
-- **Gateway index load** at short segments: default 1000 ms; documented in Studio hint.
+- **Gateway index load** at short segments: default 500 ms; documented in Studio hint.

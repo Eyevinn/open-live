@@ -365,8 +365,8 @@ describe('GET /api/v1/productions/:id/tams-status (spec §3.4)', () => {
       outputId: null,
       feeds: null,
       settings: null,
-      defaults: { segmentMs: 1000, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 4 },
-      expectedDelayMs: { low: 2500, high: 3700 },
+      defaults: { segmentMs: 500, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 4 },
+      expectedDelayMs: { low: 1500, high: 2200 },
       capability: { state: 'ok', reason: null },
       status: { state: 'off', reason: null, segmentMs: null, connectionId: null, outputId: null, flows: [] },
     });

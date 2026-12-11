@@ -1746,7 +1746,6 @@ export async function activateStromFlow(
             container: tamsSettings.container,
             videoBitrateKbps: tamsSettings.videoBitrateKbps,
             connection: resolved.connection,
-            pgmResolution,
             ...(pgmFramerate !== undefined ? { pgmFramerate } : {}),
             program,
             inputs,
