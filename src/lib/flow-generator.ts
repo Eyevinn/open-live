@@ -694,8 +694,9 @@ export async function activateStromFlow(
 
   // Set num_inputs on the vision mixer so that EVERY (compacted) assigned pad
   // exists. All static template video inputs are stripped above, so no static pad
-  // count needed. Allowed values: 2, 4, 6, 8, … (non-live property — must be set
-  // at creation). Also set input_{N}_label for each assigned source so Strom
+  // count needed. Allowed values: any integer 2–16 (Strom MIN_NUM_INPUTS=2,
+  // MAX_NUM_INPUTS=16 — strom#488; non-live property — must be set at
+  // creation). Also set input_{N}_label for each assigned source so Strom
   // renders the name in the multiview overlay (verified: property format from
   // strom/backend/src/blocks/builtin/vision_mixer/properties.rs).
   //
@@ -735,13 +736,13 @@ export async function activateStromFlow(
   // input recording's `sourceName` snapshot (OL-32, spec §3.1).
   const multiviewLabels = new Map<string, string>();
   if (mixerBlock && mixerBlockId) {
-    // Round up to Strom's allowed even range (2,4,6,8,10,…) and clamp to the
-    // MAX_NUM_INPUTS=16 ceiling. Rounding up only ever adds an unused (black,
-    // never-selectable) pad, so it can never remove a pad a source needs.
+    // Strom accepts any integer 2–16 (strom#488), so use the exact compacted count
+    // clamped to [MIN_NUM_INPUTS=2, MAX_NUM_INPUTS=16]. Do NOT round up to an even
+    // number: the extra pad renders as an unconfigured "In N" multiview tile
+    // (issue #676). A single source still gets 2 pads (Strom's minimum).
     // PiPs are a separate first-class concept in Strom 0.5+ — set via num_pips, NOT
     // by expanding num_inputs.
-    const roundedUp = numSourceInputs % 2 === 0 ? numSourceInputs : numSourceInputs + 1;
-    const numTotalInputs = Math.max(2, Math.min(16, roundedUp));
+    const numTotalInputs = Math.max(2, Math.min(16, numSourceInputs));
     const props = (mixerBlock['properties'] ?? {}) as Record<string, unknown>;
     props['num_inputs'] = String(numTotalInputs);
 

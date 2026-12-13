@@ -17,6 +17,10 @@
  * from the fixture BY HAND, because an input is captured at its own size. Nothing else was changed, so
  * the rest is still the OL-81 recording.
  *
+ * Amended for issue #676 (2026-12-13): the vision mixer's `num_inputs` in `static-sources-only-mp4`
+ * changed BY HAND from "4" to "3" — the mixer is now sized to the exact source count (3) instead of
+ * being rounded up to an even number. Nothing else was changed.
+ *
  * Template block ids are random per activation (32 hex chars); they are
  * numbered in order of first appearance, as when the fixture was recorded.
  */
