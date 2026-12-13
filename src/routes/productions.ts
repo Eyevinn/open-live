@@ -15,7 +15,7 @@ import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js
 import { deleteAllTamsKeys, discardTamsKey, retireActiveTamsKeys } from '../lib/tams-credentials.js';
 import { startTamsCaptureTracking, stopTamsCaptureTracking, tamsRuntimeLookup } from '../services/tams-capture-state.js';
 import { expandToStoredPadIndex } from '../lib/mixer-input-map.js';
-import { FEEDS_SOURCE_ID_MAX, FEEDS_SOURCES_MAX, firstUnassignedFeedSource, mergeFeeds, recordsProgram, storedProgramFeeds, withSourcesPruned } from '../lib/output-feeds.js';
+import { FEEDS_SOURCE_ID_MAX, FEEDS_SOURCES_MAX, firstUnassignedFeedSource, isOutputFeeds, mergeFeeds, recordsProgram, storedProgramFeeds, withSourcesPruned } from '../lib/output-feeds.js';
 import { PREVIEW_STREAM_TYPES } from '../lib/commentator-preview.js';
 import { setTally, broadcast, getSubscriberCount, getWatcherCount } from '../services/tally.service.js';
 import { clearProductionPflState } from '../services/pfl-state.js';
@@ -1409,8 +1409,8 @@ async function checkInputRecordable(
       status: 409,
       reason: 'record-cap-reached',
       error: config.recordingMaxInputs === 0
-        ? 'Input recording is turned off on this instance (RECORDING_MAX_INPUTS=0)'
-        : `At most ${config.recordingMaxInputs} inputs can be recorded per production (RECORDING_MAX_INPUTS)`,
+        ? 'Input recording is turned off on this instance'
+        : `At most ${config.recordingMaxInputs} inputs can be recorded per production`,
     };
   }
   return undefined;
@@ -1455,10 +1455,36 @@ const RECORDING_FEEDS_SOURCES = "feeds.sources is not valid on a recording outpu
 
 /** A refusal decided on the freshly read doc inside `mutateProductionDoc`. */
 class AssignmentRefusal extends Error {
-  constructor(readonly statusCode: number, message: string) {
+  constructor(readonly statusCode: number, message: string, readonly reason?: string) {
     super(message);
     this.name = 'AssignmentRefusal';
   }
+}
+
+/**
+ * Refuses a `tams` assignment whose `feeds.sources` would hold more sources
+ * than `TAMS_MAX_INPUTS` (OL-89), the save-time twin of `record-cap-reached`.
+ * Thrown inside `mutateProductionDoc`, so a refused write changes nothing.
+ *
+ * `stored` is the assignment's current list (empty on POST). A list over the
+ * limit is refused only when it adds a source not already stored, so an
+ * assignment stored above the limit (e.g. before OL-89, or the limit lowered
+ * since) can still be re-sent unchanged or shrunk one source at a time. Such
+ * assignments are still capped at activation (`tams-capture-skipped`
+ * `capped`, src/lib/tams-flow.ts).
+ */
+function assertWithinTamsCap(sources: readonly string[], stored: readonly string[] = []): void {
+  const max = config.tamsMaxInputs;
+  if (sources.length <= max) return;
+  const before = new Set(stored);
+  if (sources.every((id) => before.has(id))) return;
+  throw new AssignmentRefusal(
+    409,
+    max === 0
+      ? 'Capturing inputs to TAMS is turned off on this instance'
+      : `At most ${max} inputs can be captured to TAMS per production`,
+    'tams-cap-reached',
+  );
 }
 
 const VIRTUAL_WHEP_OUTPUT_ID = '__whep__';
@@ -1485,7 +1511,11 @@ async function loadOutputType(outputId: string): Promise<Pick<OutputDoc, '_id' |
 /** The response for a failed output-assignment write (refusal, gone, conflict, DB down). */
 function sendAssignmentWriteError(reply: FastifyReply, log: FastifyBaseLogger, err: unknown, route: string) {
   if (err instanceof AssignmentRefusal) {
-    return reply.status(err.statusCode).send({ error: err.message, statusCode: err.statusCode });
+    return reply.status(err.statusCode).send({
+      error: err.message,
+      statusCode: err.statusCode,
+      ...(err.reason ? { reason: err.reason } : {}),
+    });
   }
   if (isDocNotFoundError(err)) return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
   if (isConflict(err)) {
@@ -2088,6 +2118,7 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
           const feeds = mergeFeeds(undefined, body.feeds);
           const unknown = firstUnassignedFeedSource(feeds, fresh.sources);
           if (unknown !== null) throw new AssignmentRefusal(400, `feeds.sources: ${unknown} is not assigned to this production`);
+          if (output.outputType === 'tams') assertWithinTamsCap(feeds.sources);
           assignment.feeds = feeds;
         } else if (programFlag) {
           const feeds = storedProgramFeeds(body.feeds?.program ?? true);
@@ -2158,6 +2189,13 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
           const feeds = mergeFeeds(existing.feeds, body.feeds);
           const unknown = firstUnassignedFeedSource(feeds, fresh.sources);
           if (unknown !== null) throw new AssignmentRefusal(400, `feeds.sources: ${unknown} is not assigned to this production`);
+          // Only when the body sets sources, and only a list that adds a source
+          // not already stored: an assignment stored above the limit (e.g.
+          // before OL-89, or the limit lowered since) can still change
+          // `program`, be re-sent or shrink; activation caps it as before.
+          if (output.outputType === 'tams' && body.feeds.sources !== undefined) {
+            assertWithinTamsCap(feeds.sources, isOutputFeeds(existing.feeds) ? existing.feeds.sources : []);
+          }
           return {
             ...fresh,
             outputAssignments: current.map((o) => (o.outputId === req.params.outputId ? { ...o, feeds } : o)),

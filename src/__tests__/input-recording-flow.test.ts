@@ -316,9 +316,9 @@ describe('planInputRecordings', () => {
 });
 
 describe('RECORDING_MAX_INPUTS / RECORDING_INPUT_VIDEO_BITRATE_KBPS parsing (spec §10.1)', () => {
-  it('defaults to 4 and 4000', async () => {
+  it('defaults to 8 and 4000', async () => {
     const { config } = await import('../config.js');
-    expect(config.recordingMaxInputs).toBe(4);
+    expect(config.recordingMaxInputs).toBe(8);
     expect(config.recordingInputVideoBitrateKbps).toBe(4000);
   });
 

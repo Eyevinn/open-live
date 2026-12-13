@@ -686,7 +686,7 @@ toasts.
 | `TAMS_SEGMENT_MS` | 500 | 200 to 10 000 | Default segment length. |
 | `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). A shared dev or staging store must set a bound: with 0, Open Replay's dev store filled up after about three hours with three 720p streams (ADR-015 A13). |
 | `TAMS_VIDEO_BITRATE_KBPS` | 4000 | 500 to 50 000 | Default capture encode bitrate. |
-| `TAMS_MAX_INPUTS` | 4 | 0 to 16 | Max captured inputs per production (0 = program only). |
+| `TAMS_MAX_INPUTS` | 8 (4 before OL-89) | 0 to 16 | Max captured inputs per production (0 = program only). |
 | ~~`TAMS_CONNECTION_KEY`~~ | — | — | **Removed by OL-82**: static tokens use the storage-connection key source (`STORAGE_CONNECTION_KEY`, else the shared stored key); a set value only logs a warning (new spec §9.1). |
 | `TRUSTED_TAMS_HOSTS` | empty | comma-separated IPs/CIDRs | Private gateway hosts allowed (ADR-009 D2 matcher). |
 | `TAMS_PAT_RETAIN_S` | 86 400 | 0 to 604 800 | How long a deactivated flow's PAT stays on Strom for draining. |
@@ -781,7 +781,7 @@ and a TAMS connection.
   and the sweep.
 - **Writing a doc twice in one request** (repo-patterns): activation writes `tamsCaptureRun` in the
   same write as the other activation maps.
-- **GPU load**: each capture adds an H.264 encode. Default `TAMS_MAX_INPUTS = 4`. Verification
+- **GPU load**: each capture adds an H.264 encode. Default `TAMS_MAX_INPUTS = 8` (4 before OL-89). Verification
   ticket records encoder load at program + 4 inputs.
 - **`tams_key` claim conflict** refusing the whole flow: §4.6 fallback.
 - **Unknown-property silence** on old Strom: capability check requires both properties.

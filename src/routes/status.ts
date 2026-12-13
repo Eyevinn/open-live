@@ -41,7 +41,12 @@ const statusRoutes: FastifyPluginAsync = async (fastify) => {
       inboundReachable: caps.inboundReachable,
       ports: caps.ports,
     };
-    return reply.send({ stromHost, srtPorts, srtPortState: reservation.status, srt });
+    // Per-production limits a client shows before the user hits them (OL-89):
+    // `recording.maxInputs` is RECORDING_MAX_INPUTS, the most inputs one
+    // production may record to their own files (0 = input recording off). The
+    // TAMS limit is on GET /api/v1/outputs/tams-defaults (`maxInputs`).
+    const recording = { maxInputs: config.recordingMaxInputs };
+    return reply.send({ stromHost, srtPorts, srtPortState: reservation.status, srt, recording });
   });
 
   fastify.post(

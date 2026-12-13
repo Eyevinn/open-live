@@ -187,7 +187,7 @@ Constraints:
    | Container | `container` | `mpegts`, `mp4` | `mpegts` |
    | Capture video bitrate | encoder `bitrate` (kbps) | 500 to 50 000 | `TAMS_VIDEO_BITRATE_KBPS`, 4000 |
 
-   `TAMS_MAX_INPUTS` (0 to 16, default 4) caps captured inputs like `RECORDING_MAX_INPUTS`.
+   `TAMS_MAX_INPUTS` (0 to 16, default 4; 8 since OL-89) caps captured inputs like `RECORDING_MAX_INPUTS`.
    Settings are read at activation; a change applies from the next activation. Studio shows the
    expected replay delay next to the segment length (spec §8.3).
 

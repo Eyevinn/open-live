@@ -120,7 +120,7 @@ export function planInputRecordings(
       mixerInputs: skipped,
       message:
         `Inputs ${skipped.join(', ')} are not recorded: at most ${cap} input${cap === 1 ? '' : 's'} can be ` +
-        'recorded per production (RECORDING_MAX_INPUTS).',
+        'recorded per production.',
     });
   }
   return { record: candidates.slice(0, cap), warnings };
