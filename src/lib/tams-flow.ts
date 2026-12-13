@@ -157,7 +157,7 @@ export function selectTamsInputs(
       reason: 'capped',
       sourceIds: capped.map((a) => a.sourceId),
       mixerInputs,
-      message: `TAMS capture skipped ${list(mixerInputs)}: at most ${maxInputs} input(s) are captured per production (TAMS_MAX_INPUTS).`,
+      message: `TAMS capture skipped ${list(mixerInputs)}: at most ${maxInputs} input(s) are captured per production.`,
     });
   }
   return { selected, warnings };

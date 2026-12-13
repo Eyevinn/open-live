@@ -411,10 +411,10 @@ export const config = {
   recordingBlock: parseRecordingBlockEnv('RECORDING_BLOCK'),
   /**
    * Most inputs one production may record to their own files (OL-32, spec
-   * iso-input-recording.md §10.1, Q3). Integer 0-16, default 4; `0` turns input
+   * iso-input-recording.md §10.1, Q3). Integer 0-16, default 8; `0` turns input
    * recording off. Each recorded input adds one H.264 encode on Strom.
    */
-  recordingMaxInputs: parseIntRangeEnv('RECORDING_MAX_INPUTS', 4, 0, 16),
+  recordingMaxInputs: parseIntRangeEnv('RECORDING_MAX_INPUTS', 8, 0, 16),
   /** `bitrate` (kbit/s) of each input recorder's H.264 encode (OL-32). Integer 500-50000, default 4000. */
   recordingInputVideoBitrateKbps: parseIntRangeEnv('RECORDING_INPUT_VIDEO_BITRATE_KBPS', 4000, 500, 50_000),
   // --- Storage connections (issue #520, OL-21, docs/specs/storage-connections.md, ADR-009) ---
@@ -592,8 +592,8 @@ export const config = {
   tamsRetentionS: parseTamsRetentionEnv('TAMS_RETENTION_S'),
   /** Default H.264 bitrate (kbit/s) of each capture encode. 500-50 000, default 4000. */
   tamsVideoBitrateKbps: parseIntRangeEnv('TAMS_VIDEO_BITRATE_KBPS', 4000, 500, 50_000),
-  /** Most inputs captured per production. 0-16, default 4; 0 = program only. */
-  tamsMaxInputs: parseIntRangeEnv('TAMS_MAX_INPUTS', 4, 0, 16),
+  /** Most inputs captured per production, refused on save above it (OL-89). 0-16, default 8; 0 = program only. */
+  tamsMaxInputs: parseIntRangeEnv('TAMS_MAX_INPUTS', 8, 0, 16),
   /** How long (s) a deactivated flow's PAT stays on Strom for draining. 0-604 800, default 86 400. */
   tamsPatRetainS: parseIntRangeEnv('TAMS_PAT_RETAIN_S', 86_400, 0, 604_800),
   /** PAT key sweep interval in s. 30-3600, default 300. */

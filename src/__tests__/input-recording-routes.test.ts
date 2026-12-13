@@ -188,6 +188,28 @@ describe('POST /api/v1/productions/:id/sources — record (spec §2.2)', () => {
     });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ reason: 'record-cap-reached' });
+    // The message Studio parses (/turned off/), without the env-var name (OL-89 AC6).
+    expect(res.json().error).toBe('Input recording is turned off on this instance');
+  });
+
+  it('with the default of 8, the 9th recorded input is refused and the message names the number (OL-89 AC1, AC6)', async () => {
+    config.recordingMaxInputs = maxInputs;
+    expect(config.recordingMaxInputs).toBe(8);
+    const eight = Array.from({ length: 8 }, (_, i) => ({ sourceId: 'src-efp', mixerInput: `video_in_${i}`, record: 'transcode' as const }));
+    mockGet.mockResolvedValue(makeProductionDoc({ sources: eight.slice(0, 7) }));
+    const eighth = await inject('POST', '/api/v1/productions/prod-1/sources', {
+      sourceId: 'src-srt', mixerInput: 'video_in_7', record: 'transcode',
+    });
+    expect(eighth.statusCode).toBe(201);
+    mockGet.mockResolvedValue(makeProductionDoc({ sources: eight }));
+    const ninth = await inject('POST', '/api/v1/productions/prod-1/sources', {
+      sourceId: 'src-srt', mixerInput: 'video_in_8', record: 'transcode',
+    });
+    expect(ninth.statusCode).toBe(409);
+    expect(ninth.json()).toMatchObject({
+      reason: 'record-cap-reached',
+      error: 'At most 8 inputs can be recorded per production',
+    });
   });
 });
 

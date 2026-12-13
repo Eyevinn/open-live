@@ -298,8 +298,11 @@ The route now loads the `OutputDoc` (it did not before):
 | `tams` without `feeds` (or with a partial `feeds`) | stored with the defaults filled in: `program: true`, `sources: []` |
 
 `feeds.sources`: at most 64 entries, each 1 to 256 chars; stored de-duplicated in the given order.
-It is **not** capped at `TAMS_MAX_INPUTS` at write time; the activation cap and its `capped`
-warning stay (§5.2), and Studio disables extra ticks (§8.4).
+Since OL-89 it **is** capped at `TAMS_MAX_INPUTS` at write time: a POST, or a PATCH that sets
+`feeds.sources`, with more sources than the limit returns 409 `reason: 'tams-cap-reached'` and leaves
+the stored doc unchanged. A PATCH without `feeds.sources` on an assignment already stored above
+the limit still saves. The activation cap and its `capped` warning stay (§5.2) for such stored
+assignments, and Studio disables extra ticks (§8.4).
 
 `201 { outputId, feeds?, _rev }`; `400`; `404` production; `409`; `503`. The write uses
 `mutateProductionDoc` (the read-modify-write of an array field, repo-patterns).

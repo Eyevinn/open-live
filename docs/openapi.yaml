@@ -742,7 +742,10 @@ components:
               type: integer
             maxInputs:
               type: integer
-              description: '`TAMS_MAX_INPUTS`: the most sources one production captures.'
+              description: >-
+                `TAMS_MAX_INPUTS` (default 8): the most sources one production
+                captures. A `tams` assignment with more `feeds.sources` is refused
+                on save (409 `tams-cap-reached`).
         ranges:
           type: object
           description: >-
@@ -2679,6 +2682,28 @@ components:
         statusCode:
           type: integer
 
+    OutputAssignmentError:
+      type: object
+      description: >-
+        Error body of the output-assignment writes (POST /productions/{id}/outputs,
+        PATCH /productions/{id}/outputs/{outputId}). `reason` is present only on a
+        refusal that has one.
+      required: [error, statusCode]
+      properties:
+        error:
+          type: string
+        statusCode:
+          type: integer
+        reason:
+          type: string
+          enum: [tams-cap-reached]
+          description: >-
+            `tams-cap-reached` (409, OL-89): the `tams` assignment's `feeds.sources`
+            would hold more sources than TAMS_MAX_INPUTS (default 8). The message
+            names the number (`At most N inputs can be captured to TAMS per
+            production`), or says `Capturing inputs to TAMS is turned off on this
+            instance` when TAMS_MAX_INPUTS is 0. The stored assignment is unchanged.
+
     SrtRelayError:
       type: object
       description: >-
@@ -3098,8 +3123,25 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [stromHost, srtPorts, srtPortState, srt]
+                required: [stromHost, srtPorts, srtPortState, srt, recording]
                 properties:
+                  recording:
+                    type: object
+                    required: [maxInputs]
+                    description: >-
+                      Per-production input-recording limit (OL-89), so a client can
+                      show it without trying to exceed it.
+                    properties:
+                      maxInputs:
+                        type: integer
+                        minimum: 0
+                        maximum: 16
+                        description: >-
+                          RECORDING_MAX_INPUTS (default 8): the most inputs one
+                          production may record to their own files (`record:
+                          "transcode"`). `0` means input recording is turned off;
+                          every enable returns 409 `record-cap-reached`. The TAMS
+                          limit is `maxInputs` on GET /api/v1/outputs/tams-defaults.
                   stromHost:
                     type: string
                     description: Hostname of the Strom media server
@@ -4905,11 +4947,13 @@ paths:
         '409':
           description: >-
             `Output already assigned`; `Only one TAMS output can be assigned to a
-            production`; or a CouchDB conflict after the retry budget.
+            production`; `reason: tams-cap-reached` when a `tams` assignment's
+            `feeds.sources` holds more sources than TAMS_MAX_INPUTS (OL-89; the
+            assignment is not stored); or a CouchDB conflict after the retry budget.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
+                $ref: '#/components/schemas/OutputAssignmentError'
         '503':
           description: Database unavailable
 
@@ -4980,7 +5024,18 @@ paths:
         '404':
           description: '`Output assignment not found`, or production not found.'
         '409':
-          description: CouchDB conflict after the retry budget.
+          description: >-
+            `reason: tams-cap-reached` when the body sets `feeds.sources` on a
+            `tams` assignment and they hold more sources than TAMS_MAX_INPUTS
+            (OL-89; the stored assignment is unchanged). Checked only when
+            `feeds.sources` is in the body: an assignment already stored above
+            the limit can still change `program`, and activation caps it
+            (`tams-capture-skipped` `capped`). Also a CouchDB conflict after the
+            retry budget.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OutputAssignmentError'
         '503':
           description: Database unavailable
     delete:

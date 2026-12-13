@@ -682,7 +682,7 @@ sequenceDiagram
 
 | Env var | Default | Range | Purpose |
 |---|---|---|---|
-| `RECORDING_MAX_INPUTS` | `4` | integer 0-16 | Max inputs with `record` on per production. `0` disables input recording (every enable returns 409 `record-cap-reached`). Provisional — revisited by the load-measurement ticket (Q3). |
+| `RECORDING_MAX_INPUTS` | `8` (`4` before OL-89) | integer 0-16 | Max inputs with `record` on per production. `0` disables input recording (every enable returns 409 `record-cap-reached`). Provisional — revisited by the load-measurement ticket (Q3). |
 | `RECORDING_INPUT_VIDEO_BITRATE_KBPS` | `4000` | integer 500-50000 | `bitrate` of each input recorder's `builtin.videoenc` |
 | `RECORDING_BLOCK` | `auto` | `auto` \| `recorder` | `auto`: Live Recorder when Strom has it, else `builtin.recorder`. `recorder`: always `builtin.recorder` for program and no input recording — an operator escape hatch if Live Recorder misbehaves in production, without a rollback. |
 | `RECORDING_SEGMENT_SECS` | `600` (unchanged) | 0-86400 | Now applies to input recorders too |
@@ -763,7 +763,7 @@ high-pass-filter on/off flag. The PUT response always carries `appliesFrom: "nex
 `currentlyRecording`; Studio says so next to the toggle. A live change would add/remove branches on
 a running tee and is a separate feature if asked for.
 
-**Q3. Cap on recorded inputs per production?** → **`RECORDING_MAX_INPUTS`, default 4, range 0-16,
+**Q3. Cap on recorded inputs per production?** → **`RECORDING_MAX_INPUTS`, default 4 (raised to 8 by OL-89), range 0-16,
 env-configurable.** Enforced at set time (409 `record-cap-reached`) and at activation (first N by
 numeric stored pad index, `input-recording-capped` for the rest). Why 4: each recorded input adds
 one H.264 encode on the shared GPU on top of the production's three (`Enc PGM`, `Enc MV`,

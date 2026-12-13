@@ -8,7 +8,7 @@
  * `GET /productions/:id/tams-status`. CouchDB (in memory), the flow generator
  * and the Strom capability cache are mocked.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import type { OutputDoc, OutputFeeds, ProductionDoc, SourceDoc } from '../db/types.js';
 
@@ -105,6 +105,8 @@ vi.mock('../services/strom-tams-capability.js', () => ({
   resetTamsCapabilityCache: vi.fn(),
   TAMS_CAPABILITY_MISSING_REASON: 'missing',
 }));
+
+import { config } from '../config.js';
 
 const AUTH = { authorization: `Bearer ${TEST_BEARER}` };
 let app: FastifyInstance;
@@ -302,6 +304,99 @@ describe('PATCH /api/v1/productions/:id/outputs/:outputId (spec §3.3)', () => {
   });
 });
 
+describe('TAMS input limit on save (OL-89, issue #677)', () => {
+  const cfg = config as { tamsMaxInputs: number };
+  let saved: number;
+  /** A production with `n` distinct sources on `n` pads. */
+  const wide = (n: number) => production('prod-1', {
+    sources: Array.from({ length: n }, (_, i) => ({ sourceId: `cam-${i}`, mixerInput: `video_in_${i}` })),
+  });
+  const cams = (n: number) => Array.from({ length: n }, (_, i) => `cam-${i}`);
+
+  beforeEach(() => {
+    saved = cfg.tamsMaxInputs;
+    productions.set('prod-1', wide(10));
+  });
+  afterEach(() => {
+    cfg.tamsMaxInputs = saved;
+  });
+
+  it('defaults to 8: 8 sources save, a 9th is refused (AC1)', async () => {
+    expect(saved).toBe(8);
+    expect((await assign({ outputId: 'output-tams-1', feeds: { sources: cams(8) } })).statusCode).toBe(201);
+    const ninth = await patchFeeds('output-tams-1', { feeds: { sources: cams(9) } });
+    expect(ninth.statusCode).toBe(409);
+    expect(ninth.json()).toEqual({
+      error: 'At most 8 inputs can be captured to TAMS per production',
+      statusCode: 409,
+      reason: 'tams-cap-reached',
+    });
+    expect(stored()).toEqual([{ outputId: 'output-tams-1', feeds: { program: true, sources: cams(8) } }]);
+  });
+
+  it('POST over the limit is refused with 409 and nothing is stored (AC2)', async () => {
+    cfg.tamsMaxInputs = 2;
+    const writes = prodDb.insert.mock.calls.length;
+    const res = await assign({ outputId: 'output-tams-1', feeds: { sources: cams(3) } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({
+      error: 'At most 2 inputs can be captured to TAMS per production',
+      statusCode: 409,
+      reason: 'tams-cap-reached',
+    });
+    expect(stored()).toEqual([]);
+    expect(prodDb.insert.mock.calls.length).toBe(writes);
+  });
+
+  it('duplicates are counted once (the stored, de-duplicated list is what counts)', async () => {
+    cfg.tamsMaxInputs = 2;
+    const res = await assign({ outputId: 'output-tams-1', feeds: { sources: ['cam-0', 'cam-1', 'cam-0'] } });
+    expect(res.statusCode).toBe(201);
+  });
+
+  it('PATCH over the limit is refused with 409 and the stored assignment is unchanged (AC2)', async () => {
+    cfg.tamsMaxInputs = 2;
+    expect((await assign({ outputId: 'output-tams-1', feeds: { sources: cams(2) } })).statusCode).toBe(201);
+    const res = await patchFeeds('output-tams-1', { feeds: { program: false, sources: cams(3) } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().reason).toBe('tams-cap-reached');
+    expect(stored()).toEqual([{ outputId: 'output-tams-1', feeds: { program: true, sources: cams(2) } }]);
+  });
+
+  it('PATCH without sources on an assignment stored above the limit still saves', async () => {
+    productions.set('prod-1', production('prod-1', {
+      ...wide(10),
+      outputAssignments: [{ outputId: 'output-tams-1', feeds: { program: true, sources: cams(5) } }],
+    }));
+    cfg.tamsMaxInputs = 2;
+    const res = await patchFeeds('output-tams-1', { feeds: { program: false } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().feeds).toEqual({ program: false, sources: cams(5) });
+    // Setting sources is checked: still over the limit is refused, within it saves.
+    expect((await patchFeeds('output-tams-1', { feeds: { sources: cams(4) } })).statusCode).toBe(409);
+    expect((await patchFeeds('output-tams-1', { feeds: { sources: cams(2) } })).statusCode).toBe(200);
+  });
+
+  it('TAMS_MAX_INPUTS = 0: program-only assignments save, any source is refused as turned off (AC4)', async () => {
+    cfg.tamsMaxInputs = 0;
+    const one = await assign({ outputId: 'output-tams-1', feeds: { sources: ['cam-0'] } });
+    expect(one.statusCode).toBe(409);
+    expect(one.json()).toEqual({
+      error: 'Capturing inputs to TAMS is turned off on this instance',
+      statusCode: 409,
+      reason: 'tams-cap-reached',
+    });
+    expect((await assign({ outputId: 'output-tams-1' })).statusCode).toBe(201);
+    expect((await patchFeeds('output-tams-1', { feeds: { program: false } })).statusCode).toBe(200);
+    expect((await patchFeeds('output-tams-1', { feeds: { sources: [] } })).statusCode).toBe(200);
+  });
+
+  it('a recording output is not subject to the TAMS limit', async () => {
+    cfg.tamsMaxInputs = 0;
+    expect((await assign({ outputId: 'output-rec', feeds: { program: false } })).statusCode).toBe(201);
+  });
+});
+
 describe('pruning feeds.sources in the same write (spec §3.3)', () => {
   beforeEach(async () => {
     const res = await assign({ outputId: 'output-tams-1', feeds: { sources: ['src-a', 'src-b', '__test1__'] } });
@@ -442,7 +537,7 @@ describe('GET /api/v1/productions/:id/tams-status (spec §3.4)', () => {
       outputId: null,
       feeds: null,
       settings: null,
-      defaults: { segmentMs: 500, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 4 },
+      defaults: { segmentMs: 500, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 8 },
       expectedDelayMs: { low: 1500, high: 2200 },
       capability: { state: 'ok', reason: null },
       status: { state: 'off', reason: null, segmentMs: null, connectionId: null, outputId: null, flows: [] },

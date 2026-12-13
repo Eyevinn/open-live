@@ -96,7 +96,7 @@ Constraints:
 - fMP4 from `isofmp4mux` carries no header duration, so open-live must sum fragment durations to
   list `durationMs` (own code in `Mp4DurationScanner`).
 - Each recorded input costs an H.264 encode on the shared GPU (plus disk on the Strom host until
-  upload); a cap (`RECORDING_MAX_INPUTS`, default 4) and a load measurement are needed.
+  upload); a cap (`RECORDING_MAX_INPUTS`, default 4; 8 since OL-89) and a load measurement are needed.
 - Two code paths (Live Recorder and Recorder) for program until older Strom builds are gone.
 - Live-upload sessions become per recorder; the event-matching rule must change from prefix to
   exact directory, or nested input dirs corrupt program part detection.
