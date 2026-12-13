@@ -335,7 +335,7 @@ describe('activateStromFlow — every mixer video_in link targets an existing pa
     }
   });
 
-  it('still produces an even, enum-valid num_inputs within the 2..16 range for contiguous sources', async () => {
+  it('sizes num_inputs to the exact source count (no even rounding, #676) for contiguous sources', async () => {
     const { activateStromFlow } = await import('../lib/flow-generator.js');
     const strom = makeStromClient();
     const production = makeProduction([
@@ -348,8 +348,9 @@ describe('activateStromFlow — every mixer video_in link targets an existing pa
 
     const props = visionMixerProps(strom.capturedFlows[0]!);
     const numInputs = parseInt(props['num_inputs'] as string, 10);
-    // 3 sources at video_in_0..2 need pads 0..2 → rounded up to the even 4.
-    expect(numInputs).toBe(4);
+    // 3 sources at video_in_0..2 need pads 0..2 → exactly 3 (Strom accepts any
+    // integer 2–16, strom#488; an even round-up drew an empty tile — #676).
+    expect(numInputs).toBe(3);
     for (const idx of mixerVideoInLinkIndices(strom.capturedFlows[0]!)) {
       expect(idx).toBeLessThan(numInputs);
     }

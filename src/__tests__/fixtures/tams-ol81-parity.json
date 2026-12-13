@@ -846,7 +846,7 @@
           "block_definition_id": "builtin.vision_mixer",
           "name": "Mixer",
           "properties": {
-            "num_inputs": "4",
+            "num_inputs": "3",
             "pgm_resolution": "1280x720",
             "pgm_framerate": "30000/1001",
             "num_pips": "0",
