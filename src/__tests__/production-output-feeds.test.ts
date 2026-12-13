@@ -372,9 +372,48 @@ describe('TAMS input limit on save (OL-89, issue #677)', () => {
     const res = await patchFeeds('output-tams-1', { feeds: { program: false } });
     expect(res.statusCode).toBe(200);
     expect(res.json().feeds).toEqual({ program: false, sources: cams(5) });
-    // Setting sources is checked: still over the limit is refused, within it saves.
-    expect((await patchFeeds('output-tams-1', { feeds: { sources: cams(4) } })).statusCode).toBe(409);
+    // Shrinking while still over the limit saves; within it saves too.
+    expect((await patchFeeds('output-tams-1', { feeds: { sources: cams(4) } })).statusCode).toBe(200);
     expect((await patchFeeds('output-tams-1', { feeds: { sources: cams(2) } })).statusCode).toBe(200);
+  });
+
+  describe('PATCH sources on an assignment stored above the limit (5 stored, limit 2)', () => {
+    beforeEach(() => {
+      productions.set('prod-1', production('prod-1', {
+        ...wide(10),
+        outputAssignments: [{ outputId: 'output-tams-1', feeds: { program: true, sources: cams(5) } }],
+      }));
+      cfg.tamsMaxInputs = 2;
+    });
+
+    it('re-sending the stored list saves', async () => {
+      const res = await patchFeeds('output-tams-1', { feeds: { sources: cams(5) } });
+      expect(res.statusCode).toBe(200);
+      expect(stored()).toEqual([{ outputId: 'output-tams-1', feeds: { program: true, sources: cams(5) } }]);
+    });
+
+    it('removing one source saves and is stored', async () => {
+      const res = await patchFeeds('output-tams-1', { feeds: { sources: ['cam-0', 'cam-1', 'cam-3', 'cam-4'] } });
+      expect(res.statusCode).toBe(200);
+      expect(stored()).toEqual([
+        { outputId: 'output-tams-1', feeds: { program: true, sources: ['cam-0', 'cam-1', 'cam-3', 'cam-4'] } },
+      ]);
+    });
+
+    it('swapping one source for a new one while still over the limit is refused and nothing changes', async () => {
+      const res = await patchFeeds('output-tams-1', { feeds: { sources: ['cam-0', 'cam-1', 'cam-2', 'cam-3', 'cam-5'] } });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().reason).toBe('tams-cap-reached');
+      expect(stored()).toEqual([{ outputId: 'output-tams-1', feeds: { program: true, sources: cams(5) } }]);
+    });
+
+    it('with TAMS_MAX_INPUTS = 0, removing a source saves and adding one is refused as turned off', async () => {
+      cfg.tamsMaxInputs = 0;
+      expect((await patchFeeds('output-tams-1', { feeds: { sources: cams(4) } })).statusCode).toBe(200);
+      const added = await patchFeeds('output-tams-1', { feeds: { sources: [...cams(4), 'cam-9'] } });
+      expect(added.statusCode).toBe(409);
+      expect(added.json().error).toBe('Capturing inputs to TAMS is turned off on this instance');
+    });
   });
 
   it('TAMS_MAX_INPUTS = 0: program-only assignments save, any source is refused as turned off (AC4)', async () => {
