@@ -11,6 +11,7 @@
  * Strom + CouchDB are mocked.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { expectEveryLinkEndpointInFlow } from './fixtures/flow-links.js';
 
 vi.mock('../db/index.js', () => ({
   getSourcesDb: () => ({ get: vi.fn().mockRejectedValue(new Error('not found')) }),
@@ -203,9 +204,6 @@ describe('flow-generator — viewer/program encoder split (#413)', () => {
 describe('flow-generator — Enc PGM only when an output uses it (#684)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  const linksOf = (links: Link[], blockId: string) =>
-    links.filter((l) => [l['from'], l['to']].some((pad) => String(pad).split(':')[0] === blockId));
-
   it('drops Enc PGM and its pgm_out link when no output is assigned', async () => {
     const { activateStromFlow } = await import('../lib/flow-generator.js');
     const strom = makeStromClient();
@@ -217,16 +215,8 @@ describe('flow-generator — Enc PGM only when an output uses it (#684)', () => 
     const links = flow['links'] as Link[];
 
     expect(blocks.some((b) => b['name'] === 'Enc PGM')).toBe(false);
-    expect(linksOf(links, 'b370f5d3ce9774e869f262aa5714f7a74')).toEqual([]);
-    // Every link still ends at a block or element that is in the flow.
-    const ids = new Set([
-      ...blocks.map((b) => b['id'] as string),
-      ...(flow['elements'] as Block[]).map((e) => e['id'] as string),
-    ]);
-    for (const l of links) {
-      expect(ids.has(String(l['from']).split(':')[0]!)).toBe(true);
-      expect(ids.has(String(l['to']).split(':')[0]!)).toBe(true);
-    }
+    // No pgm_out link is left behind: every link still ends at a block or element that is in the flow.
+    expectEveryLinkEndpointInFlow({ blocks, elements: flow['elements'] as Block[], links });
     // The viewer encode is untouched.
     expect(byName(blocks, 'Enc View')).toBeDefined();
   });
