@@ -174,3 +174,16 @@ block today". Both rested on `docs/strom-block-config.md:50-59`, which lists onl
 - **Fail activation (or reject the PATCH) on an out-of-range index.** *Rejected*, as in
   ADR-006. The stream count is unknown at write time, and losing a whole input over its audio
   choice is the worse failure. The PM decision is to clamp and warn.
+
+## Addendum (2026-12, issue #681): several `audio_out_<k>` pads per input
+
+Multi-track audio (OL-91) reuses Decision 1 unchanged: the multi-output
+`builtin.mpegtssrt_input` with `map_audio_by_pid` already exposes every stream, so routing
+several of them is a matter of linking more than one `audio_out_<k>`. Each selected track gets
+its own `time_offset` block and its own mixer channel; `num_audio_tracks` is the highest applied
+index + 1 and unselected outputs below it are drained as before. Decisions 3 and 4 apply per
+track: EFP stays single-track, and every track that cannot be applied is clamped to
+`audio_out_0` with its own warning while the others play. The vision mixer still has one
+`audio_in_<pad>` per input and gets the first track. No new Strom primitive is needed; the
+runtime "stream not present" signal (strom#1158) remains a follow-up as for one track. Details:
+`docs/specs/audio-stream-selection.md` §9.

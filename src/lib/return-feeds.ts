@@ -1,5 +1,5 @@
 import type { ProductionSourceAssignment, SourceDoc } from '../db/types.js';
-import { assignAudioChannels } from './audio-channels.js';
+import { assignAudioChannels, type AudioTrackSource } from './audio-channels.js';
 
 /**
  * Per-guest return feed (mix-minus) topology helpers (epic #208, issue #300,
@@ -47,18 +47,19 @@ export interface ReturnBus<S> {
  * @param resolve       looks up a source by id (virtual or DB)
  * @param numCrewAuxBuses number of crew aux buses (the returns start after these)
  */
-export function assignReturnBuses<S>(
+export function assignReturnBuses<S extends AudioTrackSource>(
   assignments: readonly ProductionSourceAssignment[],
   resolve: (sourceId: string) => S | undefined,
   numCrewAuxBuses: number,
 ): ReturnBus<S>[] {
   const channels = assignAudioChannels(assignments, resolve);
   const channelByMixerInput = new Map(
-    channels.map((c) => [c.assignment.mixerInput, c]),
+    channels.filter((c) => c.trackPosition === 0).map((c) => [c.assignment.mixerInput, c]),
   );
   const returns: ReturnBus<S>[] = [];
   for (const c of channels) {
-    if (!c.assignment.returnFeed) continue;
+    // One return per input: a multi-track source (issue #681) is keyed by its first track.
+    if (!c.assignment.returnFeed || c.trackPosition !== 0) continue;
     const found = channelByMixerInput.get(c.assignment.mixerInput);
     if (!found) continue;
     returns.push({

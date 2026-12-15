@@ -1547,10 +1547,13 @@ export function clearClipStateForProduction(productionId: string): void {
   clearClipState(productionId)
 }
 
-/** Returns the 0-based audio channel index for a given mixerInput, or null if it has no channel. */
-async function resolveAudioChannelIndex(doc: ProductionDoc, mixerInput: string): Promise<number | null> {
+/**
+ * Returns the 0-based audio channel indexes of a mixerInput: one, or one per
+ * selected track of a multi-track source (issue #681); empty if it has none.
+ */
+async function resolveAudioChannelIndexes(doc: ProductionDoc, mixerInput: string): Promise<number[]> {
   const channels = await loadAudioChannels(doc.sources);
-  return channels.find((c) => c.assignment.mixerInput === mixerInput)?.channel ?? null;
+  return channels.filter((c) => c.assignment.mixerInput === mixerInput).map((c) => c.channel);
 }
 
 // ---------------------------------------------------------------------------
@@ -2826,22 +2829,27 @@ export async function handleMessage(
         if (doc.stromFlowId && ctx.audioBlockId) {
           const tally = getTally(productionId);
           const isOnPgm = tally.pgm === msg.mixerInput;
-          const chIdx = await resolveAudioChannelIndex(doc, msg.mixerInput);
-          if (chIdx !== null) {
-            // Clear this channel from the manual mute registry — AFV now owns routing.
-            // Broadcast the cleared mute so all clients (including the sender's own
-            // store for any reconnect scenario) reflect the correct state.
-            const elementId = `ch${chIdx + 1}`;
-            mutedElementsByProduction.get(productionId)?.delete(elementId);
-            broadcast(productionId, { type: 'AUDIO_STATE', elementId, property: 'mute', value: false });
+          // Every channel of the input: all tracks of a multi-track source follow its cut together (issue #681).
+          const chIdxs = await resolveAudioChannelIndexes(doc, msg.mixerInput);
+          if (chIdxs.length > 0) {
+            const properties: Record<string, unknown> = {};
+            for (const chIdx of chIdxs) {
+              // Clear this channel from the manual mute registry — AFV now owns routing.
+              // Broadcast the cleared mute so all clients (including the sender's own
+              // store for any reconnect scenario) reflect the correct state.
+              const elementId = `ch${chIdx + 1}`;
+              mutedElementsByProduction.get(productionId)?.delete(elementId);
+              broadcast(productionId, { type: 'AUDIO_STATE', elementId, property: 'mute', value: false });
+              properties[`ch${chIdx + 1}_to_main`] = isOnPgm;
+            }
             const strom = await makeStromClient();
             await strom.flows.updateBlockProperties(doc.stromFlowId, `${ctx.audioBlockId}`, {
               properties: {
-                [`ch${chIdx + 1}_to_main`]: isOnPgm,
+                ...properties,
                 // Mirror into returns in the same update (spec §"Mirror `to_main`").
                 ...mirrorToMainForPersistedReturns(
                   (doc.returnBuses ?? []) as PersistedReturnBus[],
-                  new Map([[chIdx, isOnPgm]]),
+                  new Map(chIdxs.map((chIdx) => [chIdx, isOnPgm])),
                 ),
               },
             }).catch((err) => console.warn('[controller] AFV_SET routing error:', err));
@@ -3169,7 +3177,11 @@ export async function handleMessage(
       } else if (!doc.sourceAudioOffsetBlockIds?.[mixerInput]) {
         console.warn(`[controller] SOURCE_AUDIO_OFFSET_SET: no audio offset block for ${mixerInput} — re-activate production to pick up time_offset blocks`);
       } else {
-        const offsetBlockId = doc.sourceAudioOffsetBlockIds[mixerInput];
+        // All tracks of a multi-track source share the source's offset (issue #681).
+        const offsetBlockIds = [
+          doc.sourceAudioOffsetBlockIds[mixerInput],
+          ...(doc.sourceAudioTrackOffsetBlockIds?.[mixerInput] ?? []),
+        ];
         const flowId = doc.stromFlowId;
         const debounceKey = `${productionId}:audio-offset:${mixerInput}`;
         const prev = pendingVolume.get(debounceKey);
@@ -3178,10 +3190,12 @@ export async function handleMessage(
           pendingVolume.delete(debounceKey);
           try {
             const s = await makeStromClient();
-            await s.properties.updateElement(flowId, `${offsetBlockId}:offset_identity`, {
-              property_name: 'offset_ms',
-              value: offsetMs,
-            });
+            for (const offsetBlockId of offsetBlockIds) {
+              await s.properties.updateElement(flowId, `${offsetBlockId}:offset_identity`, {
+                property_name: 'offset_ms',
+                value: offsetMs,
+              });
+            }
           } catch (err) {
             console.warn(`[controller] SOURCE_AUDIO_OFFSET_SET error (${mixerInput}):`, String(err));
           }

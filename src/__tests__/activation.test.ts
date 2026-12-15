@@ -604,3 +604,56 @@ describe('GET /api/v1/ice-servers', () => {
     expect(res.statusCode).toBe(502);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Audio channel layout remap on activation (issue #681 review W1)
+// ---------------------------------------------------------------------------
+
+describe('activation audio channel layout remap (#681)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFind.mockResolvedValue({ docs: [] });
+  });
+
+  const stored = {
+    sources: [{ sourceId: 'cam1', mixerInput: 'video_in_1' }, { sourceId: 'cam2', mixerInput: 'video_in_2' }],
+    audioChannelLayout: ['video_in_1:0', 'video_in_2:0'],
+    values: { ch1_aux1_pre: false, ch2_aux1_pre: true },
+    audioProcessing: { ch1: { gain: { gain: 3 } }, ch2: { gain: { gain: -6 } } },
+  };
+
+  async function activateWith(cam1Lookup: () => Promise<unknown>) {
+    const doc = makeProductionDoc(stored);
+    const cam2 = { _id: 'cam2', type: 'source', name: 'cam2', streamType: 'srt', address: 'srt://h:1' };
+    mockGet.mockImplementation(async (id: string) => {
+      if (id === 'cam1') return cam1Lookup();
+      if (id === 'cam2') return cam2;
+      return doc;
+    });
+    mockInsert.mockResolvedValue({ rev: '2-bcd', ok: true, id: doc._id });
+    mockActivateStromFlow.mockResolvedValue(makeActivationResult('flow-abc', 'mixer-1'));
+    mockStromFlowsGet.mockResolvedValue({ flow: { id: 'flow-abc', running: true, blocks: [] } });
+    const app = await buildServer();
+    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-test-1/activate' });
+    await vi.waitFor(() => expect(mockActivateStromFlow).toHaveBeenCalled());
+    await app.close();
+    return mockInsert.mock.calls.map((c) => c[0] as Record<string, unknown>);
+  }
+
+  it('skips the layout write and keeps every setting when a source lookup fails with a non-404 error', async () => {
+    const saved = await activateWith(async () => { throw Object.assign(new Error('timeout'), { statusCode: 503 }); });
+    for (const d of saved) {
+      expect(d['audioChannelLayout'] ?? stored.audioChannelLayout).toEqual(stored.audioChannelLayout);
+      if (d['values']) expect(d['values']).toEqual(stored.values);
+      if (d['audioProcessing']) expect(d['audioProcessing']).toEqual(stored.audioProcessing);
+    }
+  });
+
+  it('treats a 404 source as removed and moves the remaining settings with the layout', async () => {
+    const saved = await activateWith(async () => { throw Object.assign(new Error('not_found'), { statusCode: 404 }); });
+    const remapped = saved.find((d) => Array.isArray(d['audioChannelLayout']) && (d['audioChannelLayout'] as string[]).length === 1);
+    expect(remapped?.['audioChannelLayout']).toEqual(['video_in_2:0']);
+    expect(remapped?.['values']).toEqual({ ch1_aux1_pre: true });
+    expect(remapped?.['audioProcessing']).toEqual({ ch1: { gain: { gain: -6 } } });
+  });
+});

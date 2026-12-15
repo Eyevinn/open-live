@@ -113,6 +113,9 @@ export const SourceItemSchema = z.object({
   liveCamera: z.boolean().optional(),
   latency: z.number().int().optional(),
   audioStreamIndex: z.number().int().min(0).optional(),
+  /** SRT/EFP only: the selected audio tracks and their labels (issue #681). */
+  audioTracks: z.array(z.number().int().min(0)).optional(),
+  audioTrackLabels: z.array(z.string()).optional(),
   /** HTML sources only. `header.value` is never written; see `secretSet`. */
   auth: z
     .object({
@@ -461,6 +464,8 @@ export function toSourceItem(doc: SourceDoc, gateways: Map<string, GatewayDoc>):
   if (doc.liveCamera !== undefined) item.liveCamera = doc.liveCamera;
   if (doc.latency !== undefined) item.latency = doc.latency;
   if (doc.audioStreamIndex !== undefined) item.audioStreamIndex = doc.audioStreamIndex;
+  if (doc.audioTracks !== undefined) item.audioTracks = [...doc.audioTracks];
+  if (doc.audioTrackLabels !== undefined) item.audioTrackLabels = [...doc.audioTrackLabels];
   if (doc.auth) {
     // Profile auth: the profile id and its status are server-issued runtime state.
     if (doc.auth.mode === 'header' && doc.auth.header) {
