@@ -28,6 +28,11 @@ import Fastify from 'fastify';
 
 const SOURCES: Record<string, Record<string, unknown>> = {
   'cam-srt': { _id: 'cam-srt', name: 'Camera SRT', streamType: 'srt', address: 'srt://10.0.0.1:9000?mode=caller' },
+  // Multi-track source (issue #681): no Strom block list here, so track 2 is clamped (warning) but still gets its channel.
+  'cam-multi': {
+    _id: 'cam-multi', name: 'Stadium', streamType: 'srt', address: 'srt://10.0.0.2:9000?mode=caller',
+    audioStreamIndex: 0, audioTracks: [0, 2], audioTrackLabels: ['', 'Commentary'],
+  },
 };
 
 const mockProductionGet = vi.fn();
@@ -310,5 +315,21 @@ describe('GET /audio — joined guest name on the strip (#522)', () => {
     const channels = await getAudioChannels();
     expect(channels.find((c) => c.mixerInput === 'video_in_5')!.label).toBe('Anna');
     expect(channels.find((c) => c.mixerInput === 'video_in_4')!.label).toBe('Guest 2');
+  });
+});
+
+describe('GET /audio — multi-track sources (issue #681)', () => {
+  it('lists one channel per track with track, trackLabel and a source · track label', async () => {
+    await generate([
+      { sourceId: 'cam-multi', mixerInput: 'video_in_0' },
+      { sourceId: 'cam-srt', mixerInput: 'video_in_1' },
+    ]);
+    const channels = await getAudioChannels();
+    expect(channels.map((c) => ({ ...c, blockId: undefined }))).toEqual([
+      { id: 'ch1', elementId: 'ch1', blockId: undefined, label: 'Stadium · A1', mixerInput: 'video_in_0', track: 0, trackLabel: 'A1' },
+      { id: 'ch2', elementId: 'ch2', blockId: undefined, label: 'Stadium · Commentary', mixerInput: 'video_in_0', track: 2, trackLabel: 'Commentary' },
+      { id: 'ch3', elementId: 'ch3', blockId: undefined, label: 'Camera SRT', mixerInput: 'video_in_1', track: 0, trackLabel: null },
+      { id: 'main', elementId: 'main', blockId: undefined, label: 'MAIN', mixerInput: null, track: null, trackLabel: null },
+    ]);
   });
 });

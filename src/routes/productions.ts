@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { getDb, getOutputsDb, getRecordingsDb, getSourcesDb } from '../db/index.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
-import { VIRTUAL_SOURCES } from '../lib/audio-channels.js';
+import { VIRTUAL_SOURCES, audioChannelLayoutPatch, loadAudioChannels } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
 import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
 import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, RecordingDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun } from '../db/types.js';
@@ -300,6 +300,7 @@ function deactivatedDoc(
     ...(lastRecordingUpload ? { lastRecordingUpload } : {}),
     sourceOffsetBlockIds: undefined,
     sourceAudioOffsetBlockIds: undefined,
+    sourceAudioTrackOffsetBlockIds: undefined,
     clipPlayerBlockIds: undefined,
     mixerInputMap: undefined,
     whepEndpoint: undefined,
@@ -855,6 +856,16 @@ async function runActivationFlow(
     // Load the current production doc
     const doc = await getDb().get(productionId);
 
+    // Record this build's audio channel layout and, when it changed since the
+    // last build (a track added to an earlier source, an input added or
+    // removed), move the persisted per-channel settings with it in the same
+    // write (issue #681), before the flow is built from them.
+    const layoutPatch = audioChannelLayoutPatch(doc, await loadAudioChannels(doc.sources ?? []));
+    if (layoutPatch) {
+      await updateProductionDoc(productionId, layoutPatch);
+      Object.assign(doc, layoutPatch);
+    }
+
     // Load assigned output docs; '__whep__' is a virtual output (no DB entry)
     const outputDocs: OutputDoc[] = [];
     for (const a of doc.outputAssignments ?? []) {
@@ -944,6 +955,8 @@ async function runActivationFlow(
       inputRecordings: inputRecordings.length > 0 ? inputRecordings : undefined,
       ...(Object.keys(activation.sourceOffsetBlockIds).length > 0 && { sourceOffsetBlockIds: activation.sourceOffsetBlockIds }),
       ...(Object.keys(activation.sourceAudioOffsetBlockIds).length > 0 && { sourceAudioOffsetBlockIds: activation.sourceAudioOffsetBlockIds }),
+      // Always written, as undefined without multi-track sources, so a stale map never leaks into this run.
+      sourceAudioTrackOffsetBlockIds: Object.keys(activation.sourceAudioTrackOffsetBlockIds ?? {}).length > 0 ? activation.sourceAudioTrackOffsetBlockIds : undefined,
       ...(Object.keys(activation.clipPlayerBlockIds).length > 0 && { clipPlayerBlockIds: activation.clipPlayerBlockIds }),
       ...(activation.returnBuses.length > 0 && { returnBuses: activation.returnBuses }),
       ...(Object.keys(activation.mixerInputMap).length > 0 && { mixerInputMap: activation.mixerInputMap }),
@@ -995,6 +1008,8 @@ async function runActivationFlow(
         if (runningOffsetBlocks.length > 0) {
           const resolvedOffsetBlockIds: Record<string, string> = {};
           const resolvedAudioOffsetBlockIds: Record<string, string> = {};
+          // "Offset A{N}.{p}" → track position p (>= 1) of video_in_{N} (issue #681)
+          const resolvedTrackOffsetBlocks: Array<{ mixerInput: string; position: number; id: string }> = [];
           for (const offsetBlock of runningOffsetBlocks) {
             if (!offsetBlock.id) continue;
             // "Offset V{N}" → video_in_{N}
@@ -1007,7 +1022,19 @@ async function runActivationFlow(
             const audioMatch = /^Offset A(\d+)$/.exec(offsetBlock.name ?? '');
             if (audioMatch) {
               resolvedAudioOffsetBlockIds[`video_in_${audioMatch[1]}`] = offsetBlock.id;
+              continue;
             }
+            const trackMatch = /^Offset A(\d+)\.(\d+)$/.exec(offsetBlock.name ?? '');
+            if (trackMatch) {
+              resolvedTrackOffsetBlocks.push({ mixerInput: `video_in_${trackMatch[1]}`, position: parseInt(trackMatch[2], 10), id: offsetBlock.id });
+            }
+          }
+          if (resolvedTrackOffsetBlocks.length > 0) {
+            const resolvedTrackOffsetBlockIds: Record<string, string[]> = {};
+            for (const b of resolvedTrackOffsetBlocks.sort((x, y) => x.position - y.position)) {
+              (resolvedTrackOffsetBlockIds[b.mixerInput] ??= []).push(b.id);
+            }
+            activation.sourceAudioTrackOffsetBlockIds = resolvedTrackOffsetBlockIds;
           }
           if (Object.keys(resolvedOffsetBlockIds).length > 0) {
             activation.sourceOffsetBlockIds = resolvedOffsetBlockIds;
@@ -1125,6 +1152,7 @@ async function runActivationFlow(
           ...(loudnessMainBlockId !== undefined && { loudnessMainBlockId }),
           ...(Object.keys(activation.sourceOffsetBlockIds).length > 0 && { sourceOffsetBlockIds: activation.sourceOffsetBlockIds }),
           ...(Object.keys(activation.sourceAudioOffsetBlockIds).length > 0 && { sourceAudioOffsetBlockIds: activation.sourceAudioOffsetBlockIds }),
+          ...(Object.keys(activation.sourceAudioTrackOffsetBlockIds ?? {}).length > 0 && { sourceAudioTrackOffsetBlockIds: activation.sourceAudioTrackOffsetBlockIds }),
           ...(Object.keys(activation.clipPlayerBlockIds).length > 0 && { clipPlayerBlockIds: activation.clipPlayerBlockIds }),
         });
 

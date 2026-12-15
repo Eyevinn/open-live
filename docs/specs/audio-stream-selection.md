@@ -664,3 +664,76 @@ staging:**
 Once this revision + ADR-010 are reviewed and Q2/Q3/Q5/Q6 are carried into the upstream
 follow-up, #516 can move **Backlog → Ready** with steps 1, 2, 4–8 as immediately buildable scope
 and step 3 gated.
+
+---
+
+## 9. Multi-track audio (issue #681, OL-91)
+
+One SRT source can bring several of its audio elementary streams into a production, each on
+its own audio mixer channel. This extends §2.2 (one selected stream) to a list; the single
+`audioStreamIndex` stays readable and keeps meaning exactly what it meant.
+
+### 9.1 Source fields
+
+| Field | Type | Rules |
+|---|---|---|
+| `audioTracks` | `number[]` | 0-based stream indexes in strip order, 1–8 entries, no repeats. `srt` only; `efp` accepts a single entry (ADR-010 Decision 3); 400 on any other type. |
+| `audioTrackLabels` | `string[]` | Optional, one per `audioTracks` entry (400 on a length mismatch), at most 64 characters each. |
+
+Resolution is `audioTracks ?? [audioStreamIndex ?? 0]`, so a source without `audioTracks` builds
+the same flow as before (no migration). Writes (`POST`/`PATCH /api/v1/sources`, config-file
+restore):
+
+- writing `audioTracks` also sets `audioStreamIndex = audioTracks[0]`, and clears the labels
+  unless `audioTrackLabels` is sent with it;
+- writing `audioStreamIndex` alone clears `audioTracks` and `audioTrackLabels`;
+- `audioStreamIndex` together with `audioTracks` or `audioTrackLabels` in one request is a 400;
+- a `streamType` change to anything but `srt` on a source with more than one stored track is a
+  400 (send `audioStreamIndex` with it to keep one).
+
+### 9.2 Flow
+
+For an SRT/EFP source every selected track is resolved with the §5.4 table on its own. A track
+that can be applied (`srt`, `0 < k ≤ 7`, Strom with `map_audio_by_pid`) uses `audio_out_<k>`;
+every other track is clamped to `audio_out_0` and gets its **own** `audio-stream-not-applied`
+warning (`requestedIndex` = that track, label in the message when set). The other tracks still
+play. The input gets `num_audio_tracks` = highest applied index + 1 with `map_audio_by_pid: true`
+(nothing when that is 0), each selected `audio_out_<k>` is linked through its own
+`builtin.time_offset` block to its own mixer channel, and every unselected output below the
+highest is drained to a `fakesink` as in §5.3.
+
+- The first track keeps the pre-#681 block id (`b-audio-offset-<pad>-…`) and name
+  (`Offset A<pad>`) and is the one linked to the vision mixer's `audio_in_<pad>` (one pad per
+  input), recorded per input, and carried by the commentator preview.
+- Track position `p ≥ 1` gets `b-audio-offset-<pad>-t<p>-…` named `Offset A<pad>.<p>`, persisted
+  as `ProductionDoc.sourceAudioTrackOffsetBlockIds[mixerInput]`. `SOURCE_AUDIO_OFFSET_SET` sets
+  the same offset on every track's block (one lipsync offset per source).
+
+### 9.3 Mixer channels
+
+`assignAudioChannels` gives each selected track its own channel, consecutive and in track order,
+in the existing numeric pad order. `num_channels` counts tracks. With `audioTracks` set the strip
+is labelled `<source name> · <label or A<k+1>>`; without it the label is unchanged.
+`GET /api/v1/productions/{id}/audio` entries carry `track` (stream index, `null` for `main`) and
+`trackLabel` (`null` without `audioTracks`). `AFV_SET` (keyed by `mixerInput`) and the cut-time
+audio follow switch every `chN_to_main` of that input. A guest return is keyed by an input's
+first track.
+
+### 9.4 Stable channel keys
+
+The flow keeps `chN` on the wire and in Strom. Each activation stores the layout it builds as
+`ProductionDoc.audioChannelLayout` (one `<mixerInput>:<track>` key per channel). When the stored
+layout differs from the new one, `ch{N}_aux{M}_pre` in `values` and the `chN` entries of
+`audioProcessing` are moved to the channel with the same key, in the same write that stores the
+new layout, before the flow is built. A channel whose key is gone loses its per-channel settings.
+With no stored layout (the first activation after upgrade) nothing is remapped, so existing
+settings stay where they are. Adding a track to camera 1 therefore leaves camera 2's gain,
+processing and aux pre/post on camera 2.
+
+### 9.5 Out of scope (v1)
+
+Channel-pair splitting inside one stream (§6 Q4), EFP multi-track, WHIP guests and the Ingest
+apps, a per-production track override, changing tracks while live (applies at the next
+activation), recording and TAMS (OL-92, #682: they carry the first track), multi-track program
+outputs. Runtime detection of a selected stream that is missing from the feed still waits for
+the Strom audio-map event (Eyevinn/strom#1158, #591).

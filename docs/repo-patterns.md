@@ -936,3 +936,15 @@ input recorders run. Gate the `recording` snapshot, the live part upload, its re
 restart and the deactivate upload on `activationRecords(doc)` (program or inputs), not on
 `recorderBlockId`; `recorderBlockId` is only for program-specific work (split-now, the program
 live session).
+
+## An input can own several audio channels — never assume one channel per `mixerInput`
+
+Since multi-track audio (issue #681) a source with `audioTracks` takes one audio mixer channel per
+track, consecutive and in track order. Anything that maps a `mixerInput` to a channel must take
+**all** entries of `assignAudioChannels`/`loadAudioChannels` for that input (AFV_SET, audio follow),
+not the first `find()`; `num_channels` counts tracks, not sources; and per-channel persisted
+settings (`ch{N}_aux{M}_pre`, `audioProcessing.chN`) are only stable because activation remaps
+them by `ProductionDoc.audioChannelLayout` (`audioChannelLayoutPatch`). A new channel-numbered
+persisted setting must be added to `remapChannelSettings` or it will drift onto another strip
+when a track is added. Extra tracks' offset blocks are named `Offset A<pad>.<p>` so the
+`^Offset A(\d+)$` re-resolve in `productions.ts` keeps matching only the first track.

@@ -8,6 +8,7 @@ import { DEFAULT_CONNECTION_ID } from '../lib/storage-connection.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';
 import { withSourcesPruned } from '../lib/output-feeds.js';
 import { graphicUrl, srtUrl } from '../lib/url-validation.js';
+import { audioTracksError } from '../lib/audio-channels.js';
 import { deserializeClipReference } from '../lib/clip-reference.js';
 import { encryptAddressPassphrase, decryptAddressPassphrase } from '../lib/srt-passphrase-crypto.js';
 import { encryptHtmlAuthValue } from '../lib/html-auth-crypto.js';
@@ -136,6 +137,12 @@ const SourceInput = z.object({
   // Optional 0-based audio elementary-stream index (ADR-006 Decision 1). SRT/EFP only
   // (enforced in the route handler); absent => 0. Non-live property: no 409 guard.
   audioStreamIndex: z.number().int().min(0).optional(),
+  // Multi-track audio (issue #681): the 0-based audio streams this source
+  // brings into the mixer, one channel each, plus optional per-track labels.
+  // Checked in the route handler (audioTracksError). Writing audioTracks also
+  // sets audioStreamIndex = audioTracks[0]; both in one request is a 400.
+  audioTracks: z.array(z.number().int().min(0)).optional(),
+  audioTrackLabels: z.array(z.string()).optional(),
   // Optional id of the Gateway that registered this source (OL-5, spec
   // studio-gateways.md). Absent for manually-created sources; when present it
   // must name an existing gateway (validated in the route handler).
@@ -157,6 +164,11 @@ const SourcePatch = z.object({
   // Optional 0-based audio elementary-stream index (ADR-006 Decision 1). SRT/EFP only
   // (enforced in the route handler); absent => 0. Non-live property: no 409 guard.
   audioStreamIndex: z.number().int().min(0).optional(),
+  // Multi-track audio (issue #681), as on create. Writing audioStreamIndex
+  // alone clears audioTracks/audioTrackLabels; writing audioTracks without
+  // audioTrackLabels clears the labels.
+  audioTracks: z.array(z.number().int().min(0)).optional(),
+  audioTrackLabels: z.array(z.string()).optional(),
   // A gateway can re-tag or clear a source's gateway link. `null` clears the
   // link (unlinks the source); a string re-links it to an (existing) gateway.
   gatewayId: z.string().nullable().optional(),
@@ -393,6 +405,11 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
     if (body.audioStreamIndex !== undefined && !isSrt) {
       return reply.status(400).send({ error: 'audioStreamIndex is only valid for srt/efp sources', statusCode: 400 });
     }
+    if (body.audioStreamIndex !== undefined && body.audioTracks !== undefined) {
+      return reply.status(400).send({ error: 'Send either audioStreamIndex or audioTracks, not both', statusCode: 400 });
+    }
+    const tracksError = audioTracksError(body.streamType, body.audioTracks, body.audioTrackLabels);
+    if (tracksError) return reply.status(400).send({ error: tracksError, statusCode: 400 });
     if (body.streamType === 'clip') {
       const kindError = await clipConnectionKindError(body.address);
       if (kindError) return reply.status(400).send({ error: kindError, statusCode: 400 });
@@ -414,6 +431,8 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
         liveCamera: body.liveCamera,
         latency: body.latency,
         ...(body.audioStreamIndex !== undefined ? { audioStreamIndex: body.audioStreamIndex } : {}),
+        ...(body.audioTracks !== undefined ? { audioStreamIndex: body.audioTracks[0], audioTracks: body.audioTracks } : {}),
+        ...(body.audioTrackLabels !== undefined ? { audioTrackLabels: body.audioTrackLabels } : {}),
         // Only persist gatewayId when supplied — existing clients omit it and
         // the field stays absent, keeping the doc backward-compatible.
         ...(body.gatewayId !== undefined ? { gatewayId: body.gatewayId } : {}),
@@ -473,6 +492,17 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       const effectiveAddress = body.address ?? decryptAddressPassphrase(doc.address);
       if (body.audioStreamIndex !== undefined && effectiveStreamType !== 'srt' && effectiveStreamType !== 'efp') {
         return reply.status(400).send({ error: 'audioStreamIndex is only valid for srt/efp sources', statusCode: 400 });
+      }
+      // Multi-track audio (issue #681, decision 3), checked on the effective
+      // track list: the sent one, else the stored one (labels-only patch).
+      if (body.audioStreamIndex !== undefined && (body.audioTracks !== undefined || body.audioTrackLabels !== undefined)) {
+        return reply.status(400).send({ error: 'Send either audioStreamIndex or audioTracks, not both', statusCode: 400 });
+      }
+      if (body.audioTracks !== undefined || body.audioTrackLabels !== undefined) {
+        const tracksError = audioTracksError(effectiveStreamType, body.audioTracks ?? doc.audioTracks, body.audioTrackLabels);
+        if (tracksError) return reply.status(400).send({ error: tracksError, statusCode: 400 });
+      } else if (body.streamType !== undefined && body.audioStreamIndex === undefined && (doc.audioTracks?.length ?? 0) > 1 && effectiveStreamType !== 'srt') {
+        return reply.status(400).send({ error: 'Only srt sources can carry more than one audio track; set audioStreamIndex to keep one', statusCode: 400 });
       }
       if (effectiveAddress) {
         try {
@@ -555,6 +585,14 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       // header value onto `authHeaderValueEnc`) and must never land as-is.
       const { gatewayId: patchGatewayId, auth: patchAuth, ...bodyRest } = body;
       const updated: SourceDoc = { ...doc, ...bodyRest, ...addressPatch, updatedAt: new Date().toISOString() };
+      if (body.audioTracks !== undefined) {
+        updated.audioStreamIndex = body.audioTracks[0];
+        if (body.audioTrackLabels === undefined) delete updated.audioTrackLabels;
+      } else if (body.audioStreamIndex !== undefined) {
+        // A single stream again: the track list and its labels no longer apply.
+        delete updated.audioTracks;
+        delete updated.audioTrackLabels;
+      }
       if (patchGatewayId === null) {
         delete updated.gatewayId;
       } else if (typeof patchGatewayId === 'string') {

@@ -99,6 +99,7 @@ import { INTERCOM_CONNECTION_DOC_ID } from './intercom-connection.js';
 import { validateCustomIngestUrl } from './rtmp.js';
 import { buildSrtRelayAddress, parseSrtRelayAddress, SRT_RELAY_AUTO_ID } from './srt-relay.js';
 import { graphicUrl, srtUrl } from './url-validation.js';
+import { audioTracksError } from './audio-channels.js';
 
 // ---------------------------------------------------------------------------
 // Request and result (docs/openapi.yaml `ConfigImportApplyRequest` / `...Result`)
@@ -611,6 +612,8 @@ class ImportBuilder {
     if (item.latency !== undefined && (item.latency < 20 || item.latency > 8000)) {
       throw new ImportInputError(`${what}: latency must be between 20 and 8000`);
     }
+    const tracksError = audioTracksError(item.streamType, item.audioTracks, item.audioTrackLabels);
+    if (tracksError) throw new ImportInputError(`${what}: ${tracksError}`);
 
     let auth: SourceDoc['auth'];
     let authHeaderValueEnc: string | undefined;
@@ -636,7 +639,11 @@ class ImportBuilder {
       status: previous?.status ?? 'inactive',
       ...(item.liveCamera !== undefined ? { liveCamera: item.liveCamera } : {}),
       ...(item.latency !== undefined ? { latency: item.latency } : {}),
-      ...(item.audioStreamIndex !== undefined ? { audioStreamIndex: item.audioStreamIndex } : {}),
+      // `audioTracks` wins over a disagreeing `audioStreamIndex` (issue #681: audioStreamIndex = audioTracks[0]).
+      ...(item.audioTracks !== undefined
+        ? { audioStreamIndex: item.audioTracks[0], audioTracks: [...item.audioTracks] }
+        : item.audioStreamIndex !== undefined ? { audioStreamIndex: item.audioStreamIndex } : {}),
+      ...(item.audioTracks !== undefined && item.audioTrackLabels !== undefined ? { audioTrackLabels: [...item.audioTrackLabels] } : {}),
       ...(auth ? { auth } : {}),
       ...(authHeaderValueEnc ? { authHeaderValueEnc } : {}),
       ...(gatewayId ? { gatewayId } : {}),

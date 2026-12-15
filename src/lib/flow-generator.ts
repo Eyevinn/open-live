@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
-  RecorderType, ActiveInputRecording, TamsCaptureRun, OutputFeeds,
+  RecorderType, ActiveInputRecording, TamsCaptureRun, OutputFeeds, ProductionSourceAssignment,
 } from '../db/types.js';
 import { getSourcesDb, getGraphicsDb } from '../db/index.js';
 import { deserializeClipReference } from './clip-reference.js';
@@ -12,7 +12,7 @@ import { decryptAddressPassphrase } from './srt-passphrase-crypto.js';
 import { decryptStreamKey } from './rtmp-credentials-crypto.js';
 import { composeRtmpUrl } from './rtmp.js';
 import { safeFlowProjection } from './log-redact.js';
-import { VIRTUAL_SOURCES, assignAudioChannels } from './audio-channels.js';
+import { VIRTUAL_SOURCES, assignAudioChannels, audioChannelLabel, sourceAudioTracks, type AudioChannel } from './audio-channels.js';
 import { assignReturnBuses, returnSendMatrix } from './return-feeds.js';
 import { buildStromPropsFromStore } from './audio-processing.js';
 import { withGuestSlotStudioInputSuffix } from './mixer-input-map.js';
@@ -84,6 +84,8 @@ export interface ActivationResult {
   sourceOffsetBlockIds: Record<string, string>;
   /** Maps mixerInput → audio time_offset block ID (one per source with audio, keyed same as sourceOffsetBlockIds) */
   sourceAudioOffsetBlockIds: Record<string, string>;
+  /** Maps mixerInput → audio time_offset block IDs of a source's second and later tracks (issue #681); empty or absent without multi-track sources */
+  sourceAudioTrackOffsetBlockIds?: Record<string, string[]>;
   /** Maps mixerInput → builtin.media_player block ID (one per 'clip' source) — used by the clip cue/play control surface */
   clipPlayerBlockIds: Record<string, string>;
   /**
@@ -783,15 +785,16 @@ export async function activateStromFlow(
     mixerBlock['properties'] = props;
   }
 
-  // Set num_channels on the audio mixer = number of audio-bearing sources.
-  // test1/test2 sources get a silent audiotestsrc below, so they count here too.
-  // num_channels is a UInt — set it to exactly the number of audio-bearing sources.
+  // Set num_channels on the audio mixer = number of audio tracks: one per
+  // audio-bearing source, or one per selected track for a source with several
+  // `audioTracks` (issue #681). test1/test2 sources get a silent audiotestsrc
+  // below, so they count here too. num_channels is a UInt.
   if (audioMixerBlock) {
-    const audioSourceCount = sortedAssignments.filter((a) => {
+    const audioTrackCount = sortedAssignments.reduce((n, a) => {
       const src = sourceMap.get(a.sourceId) ?? (VIRTUAL_SOURCES[a.sourceId] as SourceDoc | undefined);
-      return src != null;
-    }).length;
-    const numChannels = Math.max(1, audioSourceCount);
+      return src != null ? n + sourceAudioTracks(src).tracks.length : n;
+    }, 0);
+    const numChannels = Math.max(1, audioTrackCount);
     const props = (audioMixerBlock['properties'] ?? {}) as Record<string, unknown>;
     props['num_channels'] = numChannels;
     // ch{N}_aux{M}_pre is a build-time topology property — must be set here at flow
@@ -863,10 +866,14 @@ export async function activateStromFlow(
     audioMixerBlock['properties'] = props;
   }
 
-  const audioChannelByAssignment = new Map(
-    assignAudioChannels(sortedAssignments, (id) => sourceMap.get(id) ?? (VIRTUAL_SOURCES[id] as SourceDoc | undefined))
-      .map(({ assignment, channel }) => [assignment, channel]),
-  );
+  // Every audio channel of an assignment, in track order (one, unless the
+  // source selects several `audioTracks`, issue #681).
+  const audioChannelsByAssignment = new Map<ProductionSourceAssignment, AudioChannel<SourceDoc>[]>();
+  for (const c of assignAudioChannels(sortedAssignments, (id) => sourceMap.get(id) ?? (VIRTUAL_SOURCES[id] as SourceDoc | undefined))) {
+    const list = audioChannelsByAssignment.get(c.assignment) ?? [];
+    list.push(c);
+    audioChannelsByAssignment.set(c.assignment, list);
+  }
   const ROW_H = 150;        // vertical spacing between rows
   const ROW_START = 50;     // y of first input row
   const COL_ELEM = -500;    // col 1: cefsrc / videotestsrc elements
@@ -877,6 +884,8 @@ export async function activateStromFlow(
   // Maps mixerInput → time_offset block ID — returned so the WS layer can apply live changes.
   const sourceOffsetBlockIds: Record<string, string> = {};
   const sourceAudioOffsetBlockIds: Record<string, string> = {};
+  // Maps mixerInput → the audio time_offset blocks of a source's second and later tracks (issue #681).
+  const sourceAudioTrackOffsetBlockIds: Record<string, string[]> = {};
   const warnings: ActivationWarning[] = [...missingSourceWarnings];
   // Maps mixerInput → builtin.media_player block ID for 'clip' sources — returned so the
   // clip cue/play control surface (#277/#278) can target the player block by mixer input.
@@ -903,7 +912,8 @@ export async function activateStromFlow(
 
     const source = sourceMap.get(assignment.sourceId) ?? (VIRTUAL_SOURCES[assignment.sourceId] as SourceDoc | undefined);
     if (!source) continue;
-    const audioChannel = audioChannelByAssignment.get(assignment)!;
+    const audioChannels = audioChannelsByAssignment.get(assignment)!;
+    const audioChannel = audioChannels[0].channel;
 
     const yPos = ROW_START + stromPad * ROW_H;
     const inputId = `b-input-${padIndex}-${endpointSuffix}`;
@@ -1114,34 +1124,40 @@ export async function activateStromFlow(
       }
     } else {
       // srt → builtin.mpegtssrt_input, efp → builtin.efpsrt_input
-      // Audio-stream selection (spec §5.3/§5.4, ADR-010): an srt source with
-      // 0 < k <= 7 on a Strom that maps audio_out_<k> by PID order
-      // (map_audio_by_pid, strom#1081) gets k + 1 audio outputs with audio_out_<k>
-      // selected. Every other k > 0 is clamped to the first stream — the block
-      // and links stay byte-identical to k = 0 — and the operator gets a warning
-      // on this input. Strom's block list is only read when it can matter.
-      const k = source.audioStreamIndex ?? 0;
-      const capability = source.streamType === 'srt' && k > 0 && k <= MAX_APPLIED_AUDIO_STREAM_INDEX
+      // Audio-stream selection (spec §5.3/§5.4, ADR-010) and multi-track audio
+      // (issue #681): every selected track (`audioTracks`, else the single
+      // `audioStreamIndex`) is resolved on its own. A track 0 < k <= 7 on an
+      // srt source, on a Strom that maps audio_out_<k> by PID order
+      // (map_audio_by_pid, strom#1081), uses audio_out_<k>; every other k > 0 is
+      // clamped to the first stream and the operator gets a warning on this
+      // input naming the track. The input gets highest applied index + 1 audio
+      // outputs. A source without `audioTracks` builds byte-identically to
+      // before. Strom's block list is only read when it can matter.
+      const { tracks } = sourceAudioTracks(source);
+      const capability = source.streamType === 'srt' && tracks.some((t) => t.track > 0 && t.track <= MAX_APPLIED_AUDIO_STREAM_INDEX)
         ? stromMapsAudioByPid(await getStromBlocks())
         : false;
-      const notApplied = audioStreamNotAppliedReason(source.streamType, source.audioStreamIndex, capability);
-      if (notApplied) {
-        const requestedIndex = source.audioStreamIndex ?? 0;
-        const label = `${source.name} (${source.streamType === 'efp' ? 'EFP' : 'SRT'})`;
-        warnings.push({
-          type: 'audio-stream-not-applied',
-          sourceId: assignment.sourceId,
-          mixerInput: assignment.mixerInput,
-          requestedIndex,
-          appliedIndex: 0,
-          reason: notApplied,
-          message:
-            `${label}: audio stream ${requestedIndex + 1} was not applied, using stream 1. ` +
-            AUDIO_STREAM_REASON_TEXT[notApplied],
-        });
-      }
-      const selectedAudio = k > 0 && !notApplied ? k : 0;
-      const audioPad = `${inputId}:audio_out_${selectedAudio}`;
+      const label = `${source.name} (${source.streamType === 'efp' ? 'EFP' : 'SRT'})`;
+      // The stream each track position actually uses.
+      const appliedStreams = tracks.map((t) => {
+        const notApplied = audioStreamNotAppliedReason(source.streamType, t.track, capability);
+        if (notApplied) {
+          warnings.push({
+            type: 'audio-stream-not-applied',
+            sourceId: assignment.sourceId,
+            mixerInput: assignment.mixerInput,
+            requestedIndex: t.track,
+            appliedIndex: 0,
+            reason: notApplied,
+            message:
+              `${label}: audio stream ${t.track + 1}${t.label ? ` (${t.label})` : ''} was not applied, using stream 1. ` +
+              AUDIO_STREAM_REASON_TEXT[notApplied],
+          });
+        }
+        return t.track > 0 && !notApplied ? t.track : 0;
+      });
+      const highestStream = Math.max(...appliedStreams);
+      const audioPad = `${inputId}:audio_out_${appliedStreams[0]}`;
       flow.blocks.push({
         id: inputId,
         block_definition_id: source.streamType === 'efp' ? 'builtin.efpsrt_input' : 'builtin.mpegtssrt_input',
@@ -1149,20 +1165,22 @@ export async function activateStromFlow(
         properties: {
           srt_uri: source.address || 'srt://127.0.0.1:5005?mode=caller',
           latency: source.latency ?? 125,
-          ...(selectedAudio > 0 && { num_audio_tracks: selectedAudio + 1, map_audio_by_pid: true }),
+          ...(highestStream > 0 && { num_audio_tracks: highestStream + 1, map_audio_by_pid: true }),
         },
         position: { x: COL_INPUT, y: yPos },
       });
       flow.links.push({ from: `${inputId}:video_out`, to: `${offsetId}:in` });
+      // Input recording and the commentator preview carry the first selected track.
       inputTaps.set(assignment.mixerInput, { video: `${inputId}:video_out`, audio: audioPad, padIndex, y: yPos });
       // The preview carries the same (selected) audio stream the mixer gets, before its offset.
       if (assignment.commentatorPreview && PREVIEW_STREAM_TYPES.has(source.streamType)) {
         previewTaps.push({ mixerInput: assignment.mixerInput, sourceId: assignment.sourceId, padIndex, videoPad: `${inputId}:video_out`, audioPad });
       }
-      // Every audio output Strom creates must be linked exactly once (spec §5.3
+      // Every audio output Strom creates must be linked at least once (spec §5.3
       // rule 1, the group_out_N precedent): drain the unselected ones. async:
       // false so a drain that never gets a buffer cannot hold up preroll.
-      for (let j = 0; j < selectedAudio; j++) {
+      for (let j = 0; j < highestStream; j++) {
+        if (appliedStreams.includes(j)) continue;
         const drainId = `e-audio-drain-${padIndex}-${j}-${endpointSuffix}`;
         flow.elements.push({
           id: drainId,
@@ -1172,27 +1190,37 @@ export async function activateStromFlow(
         } as unknown as typeof flow.elements[number]);
         flow.links.push({ from: `${inputId}:audio_out_${j}`, to: `${drainId}:sink` });
       }
-      // Audio goes via the delay block to both vision mixer and audio mixer so
-      // operators can trim lipsync and vision mixer audio stays in sync.
-      const audioOffsetId = `b-audio-offset-${padIndex}-${endpointSuffix}`;
-      flow.blocks.push({
-        id: audioOffsetId,
-        block_definition_id: 'builtin.time_offset',
-        name: `Offset A${padIndex}`,
-        properties: { offset_ms: 0.0 },
-        position: { x: COL_OFFSET, y: yPos + 80 },
-      });
-      sourceAudioOffsetBlockIds[assignment.mixerInput] = audioOffsetId;
-      flow.links.push({ from: audioPad, to: `${audioOffsetId}:in` });
-      flow.links.push({ from: `${audioOffsetId}:out`, to: `${mixerBlockId}:audio_in_${stromPad}` });
-      if (audioMixerBlock && audioMixerBlockId) {
-        flow.links.push({ from: `${audioOffsetId}:out`, to: `${audioMixerBlockId}:input_${audioChannel + 1}` });
-        if (source.name) {
-          const props = (audioMixerBlock['properties'] ?? {}) as Record<string, unknown>;
-          props[`ch${audioChannel + 1}_label`] = source.name;
-          audioMixerBlock['properties'] = props;
+      // Each track goes via its own delay block to its own audio mixer channel,
+      // so operators can trim lipsync (one offset per source, applied to every
+      // track's block). The vision mixer's single audio_in pad gets the first
+      // track. The first track keeps the pre-#681 block id and name.
+      audioChannels.forEach((ch, p) => {
+        const trackOffsetId = p === 0
+          ? `b-audio-offset-${padIndex}-${endpointSuffix}`
+          : `b-audio-offset-${padIndex}-t${p}-${endpointSuffix}`;
+        flow.blocks.push({
+          id: trackOffsetId,
+          block_definition_id: 'builtin.time_offset',
+          name: p === 0 ? `Offset A${padIndex}` : `Offset A${padIndex}.${p}`,
+          properties: { offset_ms: 0.0 },
+          position: { x: COL_OFFSET, y: yPos + 80 + 40 * p },
+        });
+        flow.links.push({ from: `${inputId}:audio_out_${appliedStreams[p]}`, to: `${trackOffsetId}:in` });
+        if (p === 0) {
+          sourceAudioOffsetBlockIds[assignment.mixerInput] = trackOffsetId;
+          flow.links.push({ from: `${trackOffsetId}:out`, to: `${mixerBlockId}:audio_in_${stromPad}` });
+        } else {
+          (sourceAudioTrackOffsetBlockIds[assignment.mixerInput] ??= []).push(trackOffsetId);
         }
-      }
+        if (audioMixerBlock && audioMixerBlockId) {
+          flow.links.push({ from: `${trackOffsetId}:out`, to: `${audioMixerBlockId}:input_${ch.channel + 1}` });
+          if (source.name) {
+            const props = (audioMixerBlock['properties'] ?? {}) as Record<string, unknown>;
+            props[`ch${ch.channel + 1}_label`] = audioChannelLabel(source.name, ch);
+            audioMixerBlock['properties'] = props;
+          }
+        }
+      });
     }
   }
 
@@ -1943,6 +1971,7 @@ export async function activateStromFlow(
     warnings,
     sourceOffsetBlockIds,
     sourceAudioOffsetBlockIds,
+    sourceAudioTrackOffsetBlockIds,
     clipPlayerBlockIds,
     returnBuses: returnBuses.map((rb) => ({
       mixerInput: rb.assignment.mixerInput,

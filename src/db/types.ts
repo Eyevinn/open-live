@@ -183,6 +183,22 @@ export interface SourceDoc {
    */
   audioStreamIndex?: number;
   /**
+   * Multi-track audio (issue #681, OL-91): 0-based audio elementary-stream
+   * indexes this SRT source brings into the production, in strip order, each on
+   * its own audio mixer channel. At most 8 distinct
+   * entries. Absent => one track, `audioStreamIndex ?? 0`, exactly as before
+   * (no migration). Writing it also sets `audioStreamIndex = audioTracks[0]`;
+   * writing `audioStreamIndex` alone clears it. Only valid for srt (and, with a
+   * single entry, efp) sources.
+   */
+  audioTracks?: number[];
+  /**
+   * Optional per-track strip labels, same length and order as `audioTracks`
+   * (e.g. "Commentary", "English"). A track without a label is shown as
+   * `A<index + 1>`.
+   */
+  audioTrackLabels?: string[];
+  /**
    * Authenticated-HTML-source auth material (issue #314). Present only for
    * `streamType: 'html'`. Additive and defaulted-absent — every existing source
    * stays valid unchanged. See {@link HtmlSourceAuth}.
@@ -1110,7 +1126,11 @@ export type ActivationWarning =
       sourceId: string;
       /** Stored assignment key (e.g. 'video_in_3'), not the compacted Strom pad. */
       mixerInput: string;
-      /** Effective SourceDoc.audioStreamIndex (> 0), 0-based. */
+      /**
+       * The selected stream that was not applied (> 0), 0-based: the effective
+       * SourceDoc.audioStreamIndex, or the `audioTracks` entry this warning is
+       * about (one warning per track that cannot be applied, issue #681).
+       */
       requestedIndex: number;
       /** v1 always clamps to the first stream. */
       appliedIndex: 0;
@@ -1253,6 +1273,17 @@ export interface ProductionDoc {
    * See `services/migrate-audio-channel-order.ts`.
    */
   audioChannelOrderV2?: boolean;
+  /**
+   * The audio mixer channel layout of the last flow build (issue #681): one
+   * `<mixerInput>:<track>` key per channel, in channel order (entry N-1 is
+   * `chN`). Persisted per-channel settings (`ch{N}_aux{M}_pre` in `values`,
+   * `chN` in `audioProcessing`) are remapped by these keys in the same write
+   * when the layout changes (a track added to an earlier source, an input
+   * added or removed), so they follow their source and track rather than the
+   * channel number. Absent until the first activation after upgrade; with no
+   * stored layout nothing is remapped. See `lib/audio-channels.ts`.
+   */
+  audioChannelLayout?: string[];
   /** Scheduled on-air start time — ISO 8601 UTC string (e.g. "2026-05-01T18:30:00.000Z") */
   airTime?: string;
   pipeline: Pipeline;
@@ -1278,6 +1309,13 @@ export interface ProductionDoc {
   sourceOffsetBlockIds?: Record<string, string>;
   /** Maps mixerInput → audio time_offset block ID — set on activate, cleared on deactivate */
   sourceAudioOffsetBlockIds?: Record<string, string>;
+  /**
+   * Maps mixerInput → the audio time_offset block IDs of the source's second
+   * and later selected tracks (issue #681), in track order. The first track's
+   * block is in `sourceAudioOffsetBlockIds`. All tracks of a source share its
+   * lipsync offset. Set on activate, cleared on deactivate.
+   */
+  sourceAudioTrackOffsetBlockIds?: Record<string, string[]>;
   /** Maps mixerInput → media-player (builtin.media_player) block ID for clip sources — set on activate, cleared on deactivate */
   clipPlayerBlockIds?: Record<string, string>;
   /**

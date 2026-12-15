@@ -276,3 +276,63 @@ describe('GET /api/v1/sources/:id/audio-streams', () => {
     expect(res.statusCode).toBe(404);
   });
 });
+
+describe('audioTracks / audioTrackLabels on POST and PATCH /api/v1/sources (#681)', () => {
+  it('persists audioTracks with labels and sets audioStreamIndex to the first track', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/v1/sources', headers: AUTH,
+      payload: { name: 'cam1', address: 'srt://host:9000', streamType: 'srt', audioTracks: [2, 0], audioTrackLabels: ['Commentary', 'Programme'] } });
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ audioTracks: [2, 0], audioTrackLabels: ['Commentary', 'Programme'], audioStreamIndex: 2 });
+    expect(sourcesStore.get(res.json().id)!.audioStreamIndex).toBe(2);
+  });
+
+  it('returns 400 for more than one track on a WHIP, HTML or clip source, and on EFP', async () => {
+    for (const [streamType, address] of [['whip', ''], ['html', 'https://example.com/page'], ['efp', 'srt://host:9000']] as const) {
+      const res = await app.inject({ method: 'POST', url: '/api/v1/sources', headers: AUTH,
+        payload: { name: 'x', address, streamType, audioTracks: [0, 1] } });
+      expect(res.statusCode).toBe(400);
+    }
+    seed('html');
+    const res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload: { audioTracks: [0, 1] } });
+    expect(res.statusCode).toBe(400);
+    expect(sourcesStore.get('src-1')!.audioTracks).toBeUndefined();
+  });
+
+  it('returns 400 for both fields in one request, duplicate indexes, or a label list of the wrong length', async () => {
+    seed();
+    for (const payload of [
+      { audioStreamIndex: 1, audioTracks: [0, 1] },
+      { audioTracks: [1, 1] },
+      { audioTracks: [0, 1], audioTrackLabels: ['one'] },
+      { audioTrackLabels: ['no tracks stored'] },
+    ]) {
+      const res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(sourcesStore.get('src-1')!.audioTracks).toBeUndefined();
+  });
+
+  it('PATCH audioTracks sets audioStreamIndex and drops stale labels; audioStreamIndex alone clears the tracks', async () => {
+    seed();
+    let res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH,
+      payload: { audioTracks: [0, 3], audioTrackLabels: ['A', 'B'] } });
+    expect(res.statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')).toMatchObject({ audioTracks: [0, 3], audioTrackLabels: ['A', 'B'], audioStreamIndex: 0 });
+
+    res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload: { audioTrackLabels: ['Prog', 'Comm'] } });
+    expect(res.statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')!.audioTrackLabels).toEqual(['Prog', 'Comm']);
+
+    res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload: { audioTracks: [1, 2] } });
+    expect(res.statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')).toMatchObject({ audioTracks: [1, 2], audioStreamIndex: 1 });
+    expect(sourcesStore.get('src-1')!.audioTrackLabels).toBeUndefined();
+
+    res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload: { audioStreamIndex: 2 } });
+    expect(res.statusCode).toBe(200);
+    const stored = sourcesStore.get('src-1')!;
+    expect(stored.audioStreamIndex).toBe(2);
+    expect(stored.audioTracks).toBeUndefined();
+    expect(stored.audioTrackLabels).toBeUndefined();
+  });
+});
