@@ -10,6 +10,12 @@
  * source without `audioTracks` builds exactly the flow it built before #681
  * (checked against a fixture recorded from the pre-#681 flow generator).
  * Strom + CouchDB mocked; `randomUUID` made deterministic so whole flows compare.
+ *
+ * Fixture amended for issue #684 (2026-12-15): the template's `Enc PGM` block and its
+ * `pgm_out → video_in` link were removed BY HAND from `fixtures/pre-681-legacy-audio-flow.json`
+ * — the production has no recorder, RTMP or SRT output, so nothing consumes that encode any more.
+ * The fixture uses deterministic UUIDs rather than `<id-N>` placeholders, and the encoder is
+ * dropped after every id is assigned, so no other id changed. Nothing else was changed.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';

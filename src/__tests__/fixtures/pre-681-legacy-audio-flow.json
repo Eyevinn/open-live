@@ -141,18 +141,6 @@
         }
       },
       {
-        "id": "00000000000040008000000000000005",
-        "block_definition_id": "builtin.videoenc",
-        "name": "Enc PGM",
-        "properties": {
-          "bitrate": 10000
-        },
-        "position": {
-          "x": 550,
-          "y": 50
-        }
-      },
-      {
         "id": "00000000000040008000000000000006",
         "block_definition_id": "builtin.videoenc",
         "name": "Enc View",
@@ -397,10 +385,6 @@
       }
     ],
     "links": [
-      {
-        "from": "00000000000040008000000000000001:pgm_out",
-        "to": "00000000000040008000000000000005:video_in"
-      },
       {
         "from": "00000000000040008000000000000001:pgm_out",
         "to": "00000000000040008000000000000006:video_in"
