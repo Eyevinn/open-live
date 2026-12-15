@@ -947,6 +947,15 @@ components:
           type: string
           enum: [whip, srt, efp]
           description: "Input recordings only: the source's type at activation."
+        audioTracks:
+          type: array
+          description: >-
+            Input recordings of a multi-track input only (OL-92): the file's
+            audio tracks in file order, with the track labels taken at
+            activation. Absent for an input with one audio track and on a
+            leftover file of an earlier activation.
+          items:
+            $ref: '#/components/schemas/RecordingAudioTrack'
         guests:
           type: array
           description: >-
@@ -2063,6 +2072,29 @@ components:
         streamType:
           type: string
           enum: [whip, srt, efp]
+        audioTracks:
+          type: array
+          description: >-
+            Multi-track inputs only (OL-92): the audio tracks the input's file
+            holds, in file order, with their labels at activation. Absent for
+            an input with one audio track.
+          items:
+            $ref: '#/components/schemas/RecordingAudioTrack'
+
+    RecordingAudioTrack:
+      type: object
+      description: One audio track of a multi-track input recording (OL-92).
+      required: [index, label]
+      properties:
+        index:
+          type: integer
+          minimum: 0
+          description: 0-based audio track in the file.
+        label:
+          type: string
+          description: >-
+            The track's label at activation: its `audioTrackLabels` entry, else
+            `A<stream + 1>`.
 
     SourceRecordInput:
       type: object

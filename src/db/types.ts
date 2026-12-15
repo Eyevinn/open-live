@@ -503,12 +503,26 @@ export interface RecordingDoc {
   sourceName?: string;
   /** Input recordings only: the source's `streamType` at activation. */
   streamType?: RecordableStreamType;
+  /**
+   * Input recordings of a multi-track input only (issue #682, OL-92): the
+   * file's audio tracks, in file order, with the track labels the input had at
+   * activation. Absent for an input with one audio track (the file has one).
+   */
+  audioTracks?: RecordingAudioTrack[];
   /** WHIP inputs only: the guest sessions on this `mixerInput` that overlap the part. */
   guests?: RecordingGuest[];
   /** The first of {@link guests} with a label — a ready list column. */
   guestLabel?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** One audio track of a multi-track input recording (issue #682, spec iso-input-recording.md §3.1). */
+export interface RecordingAudioTrack {
+  /** 0-based audio track in the file (the recorder's `audio_in_<index>`). */
+  index: number;
+  /** The track's label: its `audioTrackLabels` entry, else `A<stream + 1>` (issue #681). */
+  label: string;
 }
 
 /** A guest session that overlaps an input recording part (OL-32, spec §3.1). */
@@ -547,6 +561,12 @@ export interface ActiveInputRecording {
   recorderBlockId: string;
   /** `recordings/<productionId>/<mixerInput>`. Internal. */
   outputDir: string;
+  /**
+   * The recorded audio tracks of a multi-track input (issue #682), taken at
+   * activation; copied to each part's {@link RecordingDoc.audioTracks}. Absent
+   * for an input with one audio track.
+   */
+  audioTracks?: RecordingAudioTrack[];
 }
 
 /** `RecordingDoc.kind`: the program recording, or one input's own recording (OL-32). */

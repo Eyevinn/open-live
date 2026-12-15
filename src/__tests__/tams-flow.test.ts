@@ -9,6 +9,7 @@ import {
   buildTamsBlocks,
   parseFramerate,
   selectTamsInputs,
+  tamsAudioLabel,
   tamsKeyframeInterval,
   tamsLabel,
   tamsTags,
@@ -149,10 +150,65 @@ describe('buildTamsBlocks', () => {
     expect((out['properties'] as Record<string, unknown>)['api_token']).toBe('tok-1234');
   });
 
+  it('a multi-track input gets one queue + AAC encoder per track and its labels without commas (#682)', () => {
+    const parts = buildTamsBlocks({
+      ...base,
+      inputs: [{
+        ...base.inputs[0]!,
+        audioPad: 'aoff-1:out',
+        audioTracks: [
+          { pad: 'aoff-1:out', label: 'Main' },
+          { pad: 'aoff-1-t1:out', label: 'Ref, clean' },
+        ],
+      }],
+    });
+    const out = parts.blocks.find((b) => b['id'] === 'b-tams-1-sfx')!;
+    expect(out['properties']).toMatchObject({ num_video_tracks: 1, num_audio_tracks: 2, audio_labels: 'Main,Ref clean' });
+    expect(parts.blocks.filter((b) => b['block_definition_id'] === 'builtin.audioenc').map((b) => [b['id'], b['name']])).toEqual([
+      ['b-tams-aenc-1-sfx', 'TAMS video_in_1 audio'],
+      ['b-tams-aenc-1-t1-sfx', 'TAMS video_in_1 audio 2'],
+    ]);
+    expect(parts.links).toEqual(expect.arrayContaining([
+      { from: 'aoff-1:out', to: 'e-tams-aq-1-sfx:sink' },
+      { from: 'e-tams-aq-1-sfx:src', to: 'b-tams-aenc-1-sfx:audio_in' },
+      { from: 'b-tams-aenc-1-sfx:encoded_out', to: 'b-tams-1-sfx:audio_in_0' },
+      { from: 'aoff-1-t1:out', to: 'e-tams-aq-1-t1-sfx:sink' },
+      { from: 'e-tams-aq-1-t1-sfx:src', to: 'b-tams-aenc-1-t1-sfx:audio_in' },
+      { from: 'b-tams-aenc-1-t1-sfx:encoded_out', to: 'b-tams-1-sfx:audio_in_1' },
+    ]));
+    expect(parts.elements.map((e) => e['id'])).toEqual(['e-tams-vq-1-sfx', 'e-tams-aq-1-sfx', 'e-tams-aq-1-t1-sfx']);
+  });
+
+  it('an input with one audio track builds exactly as before, with or without a one-entry track list (#682)', () => {
+    const single = { ...base, inputs: [{ ...base.inputs[0]!, audioPad: 'aoff-1:out' }] };
+    const before = buildTamsBlocks(single);
+    const out = before.blocks.find((b) => b['id'] === 'b-tams-1-sfx')!;
+    expect(out['properties']).toMatchObject({ num_audio_tracks: 1, audio_labels: 'SRC' });
+    expect(before.links).toContainEqual({ from: 'b-tams-aenc-1-sfx:encoded_out', to: 'b-tams-1-sfx:audio_in_0' });
+    const withList = buildTamsBlocks({
+      ...single,
+      inputs: [{ ...single.inputs[0]!, audioTracks: [{ pad: 'aoff-1:out', label: 'Commentary, EN' }] }],
+    });
+    expect(withList).toEqual(before);
+  });
+
   it('program without an audio mixer writes video only', () => {
     const parts = buildTamsBlocks({ ...base, inputs: [], program: { videoPad: 'vm:pgm_out', audioPad: null } });
     const out = parts.blocks.find((b) => b['id'] === 'b-tams-pgm-sfx')!;
     expect(out['properties']).toMatchObject({ num_audio_tracks: 0, tams_key: 'prod-1/pgm' });
     expect(parts.flows).toEqual([{ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: 'prod-1/pgm', label: 'Show – PGM', blockId: 'b-tams-pgm-sfx' }]);
+  });
+});
+
+describe('tamsAudioLabel (#682)', () => {
+  it('removes every comma (audio_labels splits on them) and trims', () => {
+    expect(tamsAudioLabel('Ref, clean', 'A1')).toBe('Ref clean');
+    expect(tamsAudioLabel(' a,b,c ', 'A1')).toBe('abc');
+    expect(tamsAudioLabel('Commentary', 'A1')).toBe('Commentary');
+  });
+
+  it('falls back when nothing is left', () => {
+    expect(tamsAudioLabel(',, ,', 'A3')).toBe('A3');
+    expect(tamsAudioLabel('', 'A2')).toBe('A2');
   });
 });

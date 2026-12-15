@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
-  RecorderType, ActiveInputRecording, TamsCaptureRun, OutputFeeds, ProductionSourceAssignment,
+  RecorderType, ActiveInputRecording, RecordingAudioTrack, TamsCaptureRun, OutputFeeds, ProductionSourceAssignment,
 } from '../db/types.js';
 import { getSourcesDb, getGraphicsDb } from '../db/index.js';
 import { deserializeClipReference } from './clip-reference.js';
@@ -12,7 +12,7 @@ import { decryptAddressPassphrase } from './srt-passphrase-crypto.js';
 import { decryptStreamKey } from './rtmp-credentials-crypto.js';
 import { composeRtmpUrl } from './rtmp.js';
 import { safeFlowProjection } from './log-redact.js';
-import { VIRTUAL_SOURCES, assignAudioChannels, audioChannelLabel, sourceAudioTracks, type AudioChannel } from './audio-channels.js';
+import { VIRTUAL_SOURCES, assignAudioChannels, audioChannelLabel, audioTrackLabel, sourceAudioTracks, type AudioChannel } from './audio-channels.js';
 import { assignReturnBuses, returnSendMatrix } from './return-feeds.js';
 import { buildStromPropsFromStore } from './audio-processing.js';
 import { withGuestSlotStudioInputSuffix } from './mixer-input-map.js';
@@ -21,7 +21,7 @@ import { inputRecordingDir, inputRecordingPrefix, planInputRecordings } from './
 import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reservation.js';
 import { listenerPortRequest } from '../services/listener-ports.js';
 import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
-import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
+import { buildTamsBlocks, selectTamsInputs, tamsAudioLabel, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
 import { storageEncodeBitrateKbps } from './storage-encode-bitrate.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
 import { mergeFeeds, recordsProgram } from './output-feeds.js';
@@ -901,8 +901,16 @@ export async function activateStromFlow(
   const previewTaps: Array<{ mixerInput: string; sourceId: string; padIndex: number; videoPad: string; audioPad: string }> = [];
   // The pads that feed each arriving input's time_offset blocks, by stored
   // mixerInput: where an input recorder taps the feed as it arrived (OL-32,
-  // spec §4.3). Only WHIP, SRT and EFP inputs are recordable.
-  const inputTaps = new Map<string, { video: string; audio: string; padIndex: number; y: number }>();
+  // spec §4.3). Only WHIP, SRT and EFP inputs are recordable. `audio` has one
+  // pad per audio track, in track order; `audioTracks` (the recorded tracks
+  // and their labels) only for an input with more than one (issue #682).
+  const inputTaps = new Map<string, {
+    video: string;
+    audio: string[];
+    audioTracks?: RecordingAudioTrack[];
+    padIndex: number;
+    y: number;
+  }>();
 
   for (const assignment of sortedAssignments) {
     const padMatch = /video_in_(\d+)$/.exec(assignment.mixerInput);
@@ -1100,7 +1108,7 @@ export async function activateStromFlow(
         position: { x: COL_INPUT, y: yPos },
       });
       flow.links.push({ from: `${inputId}:video_out`, to: `${offsetId}:in` });
-      inputTaps.set(assignment.mixerInput, { video: `${inputId}:video_out`, audio: `${inputId}:audio_out`, padIndex, y: yPos });
+      inputTaps.set(assignment.mixerInput, { video: `${inputId}:video_out`, audio: [`${inputId}:audio_out`], padIndex, y: yPos });
       const audioOffsetIdWhip = `b-audio-offset-${padIndex}-${endpointSuffix}`;
       flow.blocks.push({
         id: audioOffsetIdWhip,
@@ -1175,8 +1183,15 @@ export async function activateStromFlow(
         position: { x: COL_INPUT, y: yPos },
       });
       flow.links.push({ from: `${inputId}:video_out`, to: `${offsetId}:in` });
-      // Input recording and the commentator preview carry the first selected track.
-      inputTaps.set(assignment.mixerInput, { video: `${inputId}:video_out`, audio: audioPad, padIndex, y: yPos });
+      // Input recording carries every selected track, each from the stream the
+      // mixer actually gets (issue #682); the commentator preview the first.
+      inputTaps.set(assignment.mixerInput, {
+        video: `${inputId}:video_out`,
+        audio: appliedStreams.map((k) => `${inputId}:audio_out_${k}`),
+        ...(tracks.length > 1 ? { audioTracks: tracks.map((t, i) => ({ index: i, label: audioTrackLabel(t) })) } : {}),
+        padIndex,
+        y: yPos,
+      });
       // The preview carries the same (selected) audio stream the mixer gets, before its offset.
       if (assignment.commentatorPreview && PREVIEW_STREAM_TYPES.has(source.streamType)) {
         previewTaps.push({ mixerInput: assignment.mixerInput, sourceId: assignment.sourceId, padIndex, videoPad: `${inputId}:video_out`, audioPad });
@@ -1596,7 +1611,7 @@ export async function activateStromFlow(
             filename_prefix: inputRecordingPrefix(production._id, assignment.mixerInput),
             ...segmentProps,
             num_video_tracks: 1,
-            num_audio_tracks: 1,
+            num_audio_tracks: tap.audio.length,
           },
           position: { x: COL_INREC + 200, y: tap.y },
         },
@@ -1605,9 +1620,20 @@ export async function activateStromFlow(
         { from: tap.video, to: `${vqId}:sink` },
         { from: `${vqId}:src`, to: `${vencId}:video_in` },
         { from: `${vencId}:encoded_out`, to: `${recId}:video_in_0` },
-        { from: tap.audio, to: `${aqId}:sink` },
+        { from: tap.audio[0]!, to: `${aqId}:sink` },
         { from: `${aqId}:src`, to: `${recId}:audio_in_0` },
       );
+      // A multi-track input (issue #682): each further track through its own
+      // leaky queue into its own recorder track, so one stalled track drops
+      // from the file rather than back-pressuring the mixers.
+      for (let p = 1; p < tap.audio.length; p++) {
+        const trackQueueId = `e-inrec-aq-${n}-t${p}-${endpointSuffix}`;
+        flow.elements.push({ id: trackQueueId, element_type: 'queue', properties: { ...leakyQueue }, position: [COL_INREC - 200, tap.y + 60 + 40 * p] });
+        flow.links.push(
+          { from: tap.audio[p]!, to: `${trackQueueId}:sink` },
+          { from: `${trackQueueId}:src`, to: `${recId}:audio_in_${p}` },
+        );
+      }
       const source = sourceMap.get(assignment.sourceId) ?? (VIRTUAL_SOURCES[assignment.sourceId] as SourceDoc | undefined);
       inputRecorders.push({
         mixerInput: assignment.mixerInput,
@@ -1616,6 +1642,7 @@ export async function activateStromFlow(
         streamType,
         recorderBlockId: recId,
         outputDir,
+        ...(tap.audioTracks ? { audioTracks: tap.audioTracks } : {}),
       });
     }
   }
@@ -1778,6 +1805,16 @@ export async function activateStromFlow(
         const inputs = selection.selected.map((a) => {
           const source = sourceMap.get(a.sourceId) ?? (VIRTUAL_SOURCES[a.sourceId] as SourceDoc | undefined);
           const audioOffset = sourceAudioOffsetBlockIds[a.mixerInput];
+          // A multi-track input (issue #682): every track after its own
+          // time_offset block, the first track's block first, with its label.
+          const trackOffsets = sourceAudioTrackOffsetBlockIds[a.mixerInput] ?? [];
+          const tracks = source ? sourceAudioTracks(source).tracks : [];
+          const audioTracks = audioOffset && trackOffsets.length > 0 && tracks.length === trackOffsets.length + 1
+            ? [audioOffset, ...trackOffsets].map((id, p) => ({
+              pad: `${id}:out`,
+              label: tamsAudioLabel(audioTrackLabel(tracks[p]!), `A${tracks[p]!.track + 1}`),
+            }))
+            : undefined;
           return {
             mixerInput: a.mixerInput,
             sourceId: a.sourceId,
@@ -1785,6 +1822,7 @@ export async function activateStromFlow(
             name: multiviewLabels.get(a.mixerInput) ?? source?.name ?? a.mixerInput,
             videoPad: `${sourceOffsetBlockIds[a.mixerInput]}:out`,
             audioPad: audioOffset ? `${audioOffset}:out` : null,
+            ...(audioTracks ? { audioTracks } : {}),
           };
         });
         if (program || inputs.length > 0) {

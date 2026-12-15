@@ -94,6 +94,16 @@ export function tamsLabel(productionName: string, name: string): string {
   return `${productionName} – ${name}`.slice(0, TAMS_LABEL_MAX);
 }
 
+/**
+ * One entry of an input's `audio_labels` (issue #682): the track label with
+ * every `,` removed, because Strom splits `audio_labels` on `,` with no
+ * escaping (spec §4.5 rules), and trimmed. `fallback` when nothing is left.
+ */
+export function tamsAudioLabel(label: string, fallback: string): string {
+  const cleaned = label.replace(/,/g, '').trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 // ---------------------------------------------------------------------------
 // OL-82 §5.2 (replaces tams-capture.md §4.3) — which sources are captured
 // ---------------------------------------------------------------------------
@@ -203,6 +213,13 @@ export interface TamsBuildInput {
     videoPad: string;
     /** `<b-audio-offset-n>:out`, or null when the input has no audio branch (A8). */
     audioPad: string | null;
+    /**
+     * Multi-track inputs only (issue #682): every audio track, in track
+     * order, each AFTER its own time_offset block (ADR-015 D4), with its
+     * track label; the first entry's pad is `audioPad`. Absent, or one entry,
+     * for an input with one track: it is captured exactly as before.
+     */
+    audioTracks?: Array<{ pad: string; label: string }>;
   }>;
   /** Layout only. */
   position: { x: number; y: number; rowHeight: number };
@@ -333,7 +350,30 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
       { from: `${vqId}:src`, to: `${vencId}:video_in` },
       { from: `${vencId}:encoded_out`, to: `${outId}:video_in_0` },
     );
-    if (hasAudio) {
+    // Multi-track (issue #682): one queue + AAC encoder per track into
+    // audio_in_<p>. The first track keeps the single-track ids and name.
+    const multiTrack = hasAudio && inp.audioTracks !== undefined && inp.audioTracks.length > 1
+      ? inp.audioTracks
+      : null;
+    if (multiTrack) {
+      multiTrack.forEach((track, p) => {
+        const trackAqId = p === 0 ? aqId : `e-tams-aq-${n}-t${p}-${sfx}`;
+        const trackAencId = p === 0 ? aencId : `b-tams-aenc-${n}-t${p}-${sfx}`;
+        parts.elements.push({ id: trackAqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60 + 40 * p] });
+        parts.blocks.push({
+          id: trackAencId,
+          block_definition_id: 'builtin.audioenc',
+          name: p === 0 ? `TAMS ${inp.mixerInput} audio` : `TAMS ${inp.mixerInput} audio ${p + 1}`,
+          properties: { codec: 'aac' },
+          position: { x: x - 200, y: y + 60 + 40 * p },
+        });
+        parts.links.push(
+          { from: track.pad, to: `${trackAqId}:sink` },
+          { from: `${trackAqId}:src`, to: `${trackAencId}:audio_in` },
+          { from: `${trackAencId}:encoded_out`, to: `${outId}:audio_in_${p}` },
+        );
+      });
+    } else if (hasAudio) {
       parts.elements.push({ id: aqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60] });
       parts.blocks.push({
         id: aencId,
@@ -356,10 +396,13 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
         key,
         label,
         tags: tamsTags({ productionId: input.productionId, role: 'iso', sourceId: inp.sourceId, input: n, segmentMs: input.segmentMs }),
-        audioTracks: hasAudio ? 1 : 0,
-        // A fixed token: the source name is in `label` and may hold commas,
-        // which `audio_labels` splits on (spec §4.5 rules).
-        ...(hasAudio ? { audioLabels: 'SRC' } : {}),
+        audioTracks: multiTrack ? multiTrack.length : hasAudio ? 1 : 0,
+        // One track: a fixed token, since the source name is in `label` and
+        // may hold commas, which `audio_labels` splits on (spec §4.5 rules).
+        // Several (issue #682): each track's label with its commas removed.
+        ...(multiTrack
+          ? { audioLabels: multiTrack.map((t, p) => tamsAudioLabel(t.label, `A${p + 1}`)).join(',') }
+          : hasAudio ? { audioLabels: 'SRC' } : {}),
       }),
       position: { x, y },
     });
