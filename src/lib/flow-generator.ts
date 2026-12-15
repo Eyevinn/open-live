@@ -255,8 +255,29 @@ function findPgmFeedPad(flow: FlowTopology): string | null {
       (b as Record<string, unknown>)['block_definition_id'] === 'builtin.videoenc' &&
       (b as Record<string, unknown>)['name'] === 'Enc PGM',
   ) as Record<string, unknown> | undefined;
-  if (encPgm) return `${encPgm['id'] as string}:video_out`;
+  if (encPgm) return `${encPgm['id'] as string}:encoded_out`;
   return null;
+}
+
+/**
+ * Drops the template's full-rate `Enc PGM` encode when nothing consumes it
+ * (issue #684). Its only static consumer is the template `SRT Output`, which is
+ * stripped; only recorder/liverecorder, RTMP and SRT outputs link it back in.
+ * Without one of those it would encode the program at 10 Mbit/s into nothing.
+ */
+function dropUnusedEncPgm(flow: FlowTopology): void {
+  const encPgm = flow.blocks.find(
+    (b) =>
+      (b as Record<string, unknown>)['block_definition_id'] === 'builtin.videoenc' &&
+      (b as Record<string, unknown>)['name'] === 'Enc PGM',
+  ) as Record<string, unknown> | undefined;
+  if (!encPgm) return;
+  const encPgmId = encPgm['id'] as string;
+  const blockIdOf = (end: unknown) => ((end as string | undefined) ?? '').split(':')[0];
+  const consumed = flow.links.some((link) => blockIdOf((link as Record<string, unknown>)['from']) === encPgmId);
+  if (consumed) return;
+  flow.blocks = flow.blocks.filter((b) => b !== encPgm);
+  flow.links = flow.links.filter((link) => blockIdOf((link as Record<string, unknown>)['to']) !== encPgmId);
 }
 
 /**
@@ -1679,6 +1700,9 @@ export async function activateStromFlow(
     previewWhepEntries.push({ mixerInput: tap.mixerInput, sourceId: tap.sourceId, endpointId });
     outputBlockIndex++;
   }
+
+  // All outputs are wired: drop Enc PGM if none of them feeds from it (#684).
+  dropUnusedEncPgm(flow);
 
   // Compute encoder block positions — shared by loudness block and group drain placement.
   const encBlocks = flow.blocks.filter(

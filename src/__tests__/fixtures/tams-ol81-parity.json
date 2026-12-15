@@ -183,18 +183,6 @@
         {
           "id": "<id-4>",
           "block_definition_id": "builtin.videoenc",
-          "name": "Enc PGM",
-          "properties": {
-            "bitrate": 10000
-          },
-          "position": {
-            "x": 550,
-            "y": 50
-          }
-        },
-        {
-          "id": "<id-5>",
-          "block_definition_id": "builtin.videoenc",
           "name": "Enc View",
           "properties": {
             "bitrate": 4000
@@ -205,7 +193,7 @@
           }
         },
         {
-          "id": "<id-6>",
+          "id": "<id-5>",
           "block_definition_id": "builtin.mixer",
           "name": "Audio Mixer",
           "properties": {
@@ -525,11 +513,7 @@
           "to": "<id-4>:video_in"
         },
         {
-          "from": "<id-0>:pgm_out",
-          "to": "<id-5>:video_in"
-        },
-        {
-          "from": "<id-5>:encoded_out",
+          "from": "<id-4>:encoded_out",
           "to": "<id-2>:video_in"
         },
         {
@@ -541,23 +525,23 @@
           "to": "<id-1>:video_in"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "<id-0>:pgm_audio_in"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "<id-1>:audio_in"
         },
         {
-          "from": "<id-6>:monitor_out",
+          "from": "<id-5>:monitor_out",
           "to": "<id-1>:audio_in_1"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "<id-2>:audio_in"
         },
         {
-          "from": "<id-6>:monitor_out",
+          "from": "<id-5>:monitor_out",
           "to": "<id-2>:audio_in_1"
         },
         {
@@ -578,7 +562,7 @@
         },
         {
           "from": "b-audio-offset-0-1a2b3c4d:out",
-          "to": "<id-6>:input_1"
+          "to": "<id-5>:input_1"
         },
         {
           "from": "b-offset-1-1a2b3c4d:out",
@@ -598,7 +582,7 @@
         },
         {
           "from": "b-audio-offset-1-1a2b3c4d:out",
-          "to": "<id-6>:input_2"
+          "to": "<id-5>:input_2"
         },
         {
           "from": "b-offset-2-1a2b3c4d:out",
@@ -618,7 +602,7 @@
         },
         {
           "from": "b-audio-offset-2-1a2b3c4d:out",
-          "to": "<id-6>:input_3"
+          "to": "<id-5>:input_3"
         },
         {
           "from": "b-offset-3-1a2b3c4d:out",
@@ -642,7 +626,7 @@
         },
         {
           "from": "b-audio-offset-3-1a2b3c4d:out",
-          "to": "<id-6>:input_4"
+          "to": "<id-5>:input_4"
         },
         {
           "from": "<id-0>:pgm_out",
@@ -657,7 +641,7 @@
           "to": "b-tams-pgm-1a2b3c4d:video_in_0"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "e-tams-pgm-aq-1a2b3c4d:sink"
         },
         {
@@ -906,18 +890,6 @@
         {
           "id": "<id-4>",
           "block_definition_id": "builtin.videoenc",
-          "name": "Enc PGM",
-          "properties": {
-            "bitrate": 10000
-          },
-          "position": {
-            "x": 550,
-            "y": 50
-          }
-        },
-        {
-          "id": "<id-5>",
-          "block_definition_id": "builtin.videoenc",
           "name": "Enc View",
           "properties": {
             "bitrate": 4000
@@ -928,7 +900,7 @@
           }
         },
         {
-          "id": "<id-6>",
+          "id": "<id-5>",
           "block_definition_id": "builtin.mixer",
           "name": "Audio Mixer",
           "properties": {
@@ -1159,11 +1131,7 @@
           "to": "<id-4>:video_in"
         },
         {
-          "from": "<id-0>:pgm_out",
-          "to": "<id-5>:video_in"
-        },
-        {
-          "from": "<id-5>:encoded_out",
+          "from": "<id-4>:encoded_out",
           "to": "<id-2>:video_in"
         },
         {
@@ -1175,23 +1143,23 @@
           "to": "<id-1>:video_in"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "<id-0>:pgm_audio_in"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "<id-1>:audio_in"
         },
         {
-          "from": "<id-6>:monitor_out",
+          "from": "<id-5>:monitor_out",
           "to": "<id-1>:audio_in_1"
         },
         {
-          "from": "<id-6>:main_out",
+          "from": "<id-5>:main_out",
           "to": "<id-2>:audio_in"
         },
         {
-          "from": "<id-6>:monitor_out",
+          "from": "<id-5>:monitor_out",
           "to": "<id-2>:audio_in_1"
         },
         {
@@ -1212,7 +1180,7 @@
         },
         {
           "from": "b-audio-offset-0-1a2b3c4d:out",
-          "to": "<id-6>:input_1"
+          "to": "<id-5>:input_1"
         },
         {
           "from": "b-offset-1-1a2b3c4d:out",
@@ -1232,7 +1200,7 @@
         },
         {
           "from": "b-audio-offset-1-1a2b3c4d:out",
-          "to": "<id-6>:input_2"
+          "to": "<id-5>:input_2"
         },
         {
           "from": "b-offset-2-1a2b3c4d:out",
@@ -1256,7 +1224,7 @@
         },
         {
           "from": "b-audio-offset-2-1a2b3c4d:out",
-          "to": "<id-6>:input_3"
+          "to": "<id-5>:input_3"
         },
         {
           "from": "b-offset-1-1a2b3c4d:out",
