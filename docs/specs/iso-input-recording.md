@@ -180,6 +180,7 @@ the new fields in §3.1 appear automatically. Documented in `docs/openapi.yaml`:
   "activationId": "flow-…", "partIndex": 1,
   "kind": "input",
   "mixerInput": "video_in_2", "sourceId": "Whip", "sourceName": "Guest 1 · In 3", "streamType": "whip",
+  // multi-track srt inputs only (OL-92): "audioTracks": [{ "index": 0, "label": "Main" }, { "index": 1, "label": "A3" }],
   "guestLabel": "Anna",
   "guests": [{ "inviteId": "guest-invite-…", "label": "Anna", "joinedAt": "…", "leftAt": "…" }],
   "recorderType": "liverecorder",
@@ -198,7 +199,7 @@ doc) gain:
 
 | Field | Set | Meaning |
 |---|---|---|
-| `inputRecordings` | on activate, cleared on deactivate | The inputs the running activation records: `Array<{ mixerInput, sourceId, sourceName, streamType }>` (block ids and directories are stripped by `toProductionView`, §3.2) |
+| `inputRecordings` | on activate, cleared on deactivate | The inputs the running activation records: `Array<{ mixerInput, sourceId, sourceName, streamType, audioTracks? }>` (block ids and directories are stripped by `toProductionView`, §3.2; `audioTracks` only for a multi-track input, OL-92) |
 | `recorderType` | on activate with a recorder, cleared on deactivate | `"liverecorder"` or `"recorder"` — which block records program (and inputs) in this activation |
 | `activationWarnings[]` | as today | four new types, §2.7 |
 
@@ -248,6 +249,12 @@ interface RecordingDoc {
   sourceName?: string;
   /** Input recordings only: SourceDoc.streamType at activation ('whip' | 'srt' | 'efp'). */
   streamType?: 'whip' | 'srt' | 'efp';
+  /**
+   * Multi-track inputs only (OL-92, #682): the file's audio tracks in file order, with the track
+   * label (`audioTrackLabels` entry, else `A<stream + 1>`) taken at activation. Absent for an input
+   * with one audio track and on a leftover of an earlier activation.
+   */
+  audioTracks?: Array<{ index: number; label: string }>;
   /** WHIP guest slots only: guest sessions on this mixerInput that overlap [startedAt, endedAt]. */
   guests?: Array<{ inviteId: string; label?: string; joinedAt: string; leftAt?: string }>;
   /** First of `guests` with a label — a ready list column (AC 3). */
@@ -263,6 +270,17 @@ interface RecordingDoc {
 `updatedAt` = left once `state` is `left`) joined to `GuestInviteDoc.label`, the same derivation
 #411 used. It is computed at registration time; a re-registration (#565 upsert) recomputes it.
 
+`audioTracks` is copied from the activation's `ActiveInputRecording.audioTracks` (§3.2) when the
+part is registered, never read from the source at upload time, so a later edit of the source's
+tracks or labels does not change what an already recorded file says it holds. It is additive: no
+migration.
+
+A clamped track (`audio-stream-not-applied`, §4.3 multi-track inputs) keeps the label of the track
+the source **requested** (its `audioTrackLabels` entry, else `A<requested stream + 1>`, e.g. `A10`),
+while the file track carries the **applied** stream (stream 1), the same label/audio mismatch the
+mixer strip shows for that channel. `label` names the operator's intent, not the audio in the file;
+check the activation's `audio-stream-not-applied` warning before trusting it for such a track.
+
 `_id` stays `recordingDocId(bucket, key)` (#565). Input keys differ from program keys (§5.2), so
 there is no collision.
 
@@ -276,6 +294,7 @@ interface ActiveInputRecording {
   streamType: 'whip' | 'srt' | 'efp';
   recorderBlockId: string;   // internal — stripped by toProductionView
   outputDir: string;         // internal — 'recordings/<productionId>/<mixerInput>'
+  audioTracks?: Array<{ index: number; label: string }>;  // multi-track inputs only (OL-92, #682)
 }
 interface ProductionDoc {
   // …
@@ -394,8 +413,34 @@ arrived (AC 2):
 
 | `streamType` | `videoTap` | `audioTap` | Where today |
 |---|---|---|---|
-| `whip` | `b-input-<padIndex>-<suffix>:video_out` | `b-input-…:audio_out` | `flow-generator.ts:928-939` |
-| `srt` / `efp` | `b-input-<padIndex>-<suffix>:video_out` | `b-input-…:audio_out_0` | `flow-generator.ts:983-1000` |
+| `whip` | `b-input-<padIndex>-<suffix>:video_out` | `b-input-…:audio_out` | `flow-generator.ts` (`whip` branch) |
+| `srt` / `efp` | `b-input-<padIndex>-<suffix>:video_out` | `b-input-…:audio_out_<k>`, `k` = the first selected track's applied stream (0 unless `audioStreamIndex`/`audioTracks` picks another, #681) | `flow-generator.ts` (`srt`/`efp` branch) |
+
+**Multi-track inputs (OL-92, #682).** An srt input whose source selects more than one audio track
+(`audioTracks`, OL-91 / #681; efp is capped at one) records every selected track as its own audio
+track of the same file, in track order. Track `p` (0-based position in `audioTracks`) is tapped
+before the offset from `b-input-…:audio_out_<appliedStreams[p]>` — the stream the mixer actually gets,
+so a clamped track (`audio-stream-not-applied`) records stream 1 like its mixer channel. Track 0
+keeps the single-track queue and link above; each further track adds:
+
+```jsonc
+{ "id": "e-inrec-aq-<padIndex>-t<p>-<suffix>", "element_type": "queue", "properties": { /* leaky, as above */ } }
+{ "from": "b-input-…:audio_out_<appliedStreams[p]>", "to": "e-inrec-aq-…-t<p>-…:sink" }
+{ "from": "e-inrec-aq-…-t<p>-…:src",                 "to": "b-inrec-…:audio_in_<p>" }
+```
+
+and the recorder's `num_audio_tracks` is the number of tracks. The activation entry
+(`ActiveInputRecording.audioTracks`, §3.2) and each part's `RecordingDoc.audioTracks` (§3.1) list
+`{ index: p, label }`. An input with one track (no `audioTracks`, or a one-entry list) builds
+exactly the flow it built before (`num_audio_tracks: 1`, one audio queue, no `audioTracks` on the
+docs); `src/__tests__/input-multi-track-capture.test.ts` checks this against a fixture recorded from
+the pre-#682 flow generator. Splitting tracks into separate files is out of scope.
+
+Load: a multi-track input adds one leaky queue per extra track to its recorder (Live Recorder
+encodes each to AAC) and, when TAMS-captured, one queue + AAC encoder per extra track. The
+#679 limits (8 recorded, 8 captured inputs) are unchanged. The 8 inputs × 2 tracks Strom CPU /
+dropped-buffer measurement on openlivedev (#682 scope 5) is still to be recorded here once the
+change is deployed there.
 
 Notes:
 

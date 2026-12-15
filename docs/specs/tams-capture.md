@@ -400,6 +400,20 @@ Input `n` (stored pad index), for each captured source:
 | `b-tams-aenc-<n>-<sfx>` | `builtin.audioenc` (`codec: aac`) — only with audio | `aq:src → audio_in` |
 | `b-tams-<n>-<sfx>` | `builtin.tams_output` `TAMS <mixerInput>` | `venc:encoded_out → video_in_0` (+ `aenc:encoded_out → audio_in_0`) |
 
+Multi-track input (OL-92, #682): an srt input whose source selects more than one audio track
+(`audioTracks`, OL-91 / #681) gets one leaky queue and one AAC encoder per track, each fed AFTER that
+track's own `time_offset` block (ADR-015 D4: what the mixer hears). Track 0 is the table's row
+(`<b-audio-offset-n>` = `sourceAudioOffsetBlockIds[mixerInput]`); track `p ≥ 1` is fed from
+`sourceAudioTrackOffsetBlockIds[mixerInput][p - 1]` (`b-audio-offset-<n>-t<p>-<sfx>`) and adds:
+
+| id | type | links |
+| --- | --- | --- |
+| `e-tams-aq-<n>-t<p>-<sfx>` | `queue` (leaky) | `<b-audio-offset-n-tp>:out → sink` |
+| `b-tams-aenc-<n>-t<p>-<sfx>` | `builtin.audioenc` `TAMS <mixerInput> audio <p + 1>` (`codec: aac`) | `aq:src → audio_in`, `encoded_out → b-tams-<n>-<sfx>:audio_in_<p>` |
+
+and the TAMS Output has `num_audio_tracks` = number of tracks and `audio_labels` = the track labels
+(rules below). An input with one track builds exactly as before.
+
 Program is the mixer's output at `pgm_resolution`; each input is captured at its own size, with no
 scaling block (ADR-015 A17, which replaces A11). Open Replay accepts cameras of different sizes.
 
@@ -466,8 +480,28 @@ Rules:
 - Tag names have no dot (ADR-015 A14): `openlive-production`, `openlive-role`, `openlive-source`,
   `openlive-input`, `openlive-segment_ms`. The gateway reads a dot in a `tag.<name>` filter as a
   field-path separator, so `tag.openlive.role=iso` would match nothing.
-- `audio_labels` for an input: the literal `SRC` (a fixed token; the source name is in `label` and
-  may contain commas, which `audio_labels` also splits on).
+- `audio_labels` for an input with one audio track: the literal `SRC` (a fixed token; the source
+  name is in `label` and may contain commas, which `audio_labels` also splits on). This includes a
+  source that sets a one-entry `audioTracks` list: its flow is unchanged.
+- `audio_labels` for a multi-track input (OL-92, #682): one entry per track, in track order, joined
+  with `,`, built in one place (`tamsAudioLabels`, `tams-flow.ts`; `buildTamsBlocks` is its only
+  caller) because Strom's `builtin.tams_output` refuses the whole block at build time, and the
+  flow-start fallback (§4.6) then drops TAMS capture for program and every input, when a label
+  holds a `,`, is used twice, or is reserved (`video`, `audio-<digits>`). Each entry is:
+  1. the track label (`audioTrackLabels` entry) with every `,` and every C0/C1 control character
+     (U+0000–U+001F, U+007F–U+009F) removed, then trimmed, else
+     `A<stream + 1>` (as on the mixer strip) when it is unset or nothing is left (`tamsAudioLabel`);
+  2. `A<stream + 1>` instead, when that is `video` or `audio-<digits>` (case-insensitive);
+  3. with ` (2)`, ` (3)`, … appended while an earlier entry already holds it (compared
+     case-insensitively), so the first track keeps the plain label.
+
+  Examples: `["Commentary","Commentary"]` → `Commentary,Commentary (2)`; `["A,B","AB"]` →
+  `AB,AB (2)`; streams 0 and 1 with labels `["A2",""]` → `A2,A2 (2)`; `["video","audio-3"]` on
+  streams 0 and 1 → `A1,A2`. The control characters are removed before the trim because Strom trims
+  each entry with Rust `str::trim` (Unicode `White_Space`), which also strips U+0085 (NEL) where JS
+  `trim` does not; otherwise `"video\u0085"` would escape step 2 and `["Commentary","Commentary\u0085"]`
+  step 3 here, and Strom would refuse both. Labels are only length-checked on save (≤ 64 chars), so none of these
+  can be relied on to be absent from stored sources.
 - `api_token` appears only for `static` with a token. `safeFlowProjection` already redacts block
   properties in logs; `api_token` is added to the redaction key list explicitly.
 

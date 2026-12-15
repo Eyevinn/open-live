@@ -1,0 +1,1342 @@
+{
+  "flow": {
+    "id": "00000000-0000-4000-8000-000000000014",
+    "name": "Multi-track capture-00000000",
+    "properties": {
+      "description": "prod:prod-682",
+      "ephemeral": true
+    },
+    "elements": [
+      {
+        "id": "e-audio-drain-1-0-682",
+        "element_type": "fakesink",
+        "properties": {
+          "sync": false,
+          "async": false
+        },
+        "position": [
+          -500,
+          200
+        ]
+      },
+      {
+        "id": "e-audio-drain-1-1-682",
+        "element_type": "fakesink",
+        "properties": {
+          "sync": false,
+          "async": false
+        },
+        "position": [
+          -500,
+          240
+        ]
+      },
+      {
+        "id": "e-inrec-vq-0-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          50
+        ]
+      },
+      {
+        "id": "e-inrec-aq-0-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          110
+        ]
+      },
+      {
+        "id": "e-inrec-vq-1-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          200
+        ]
+      },
+      {
+        "id": "e-inrec-aq-1-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          260
+        ]
+      },
+      {
+        "id": "e-inrec-vq-2-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          350
+        ]
+      },
+      {
+        "id": "e-inrec-aq-2-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          410
+        ]
+      },
+      {
+        "id": "e-inrec-vq-3-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          500
+        ]
+      },
+      {
+        "id": "e-inrec-aq-3-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          250,
+          560
+        ]
+      },
+      {
+        "id": "e-tams-pgm-vq-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1250,
+          50
+        ]
+      },
+      {
+        "id": "e-tams-pgm-aq-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1250,
+          110
+        ]
+      },
+      {
+        "id": "e-tams-vq-0-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          200
+        ]
+      },
+      {
+        "id": "e-tams-aq-0-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          260
+        ]
+      },
+      {
+        "id": "e-tams-vq-1-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          350
+        ]
+      },
+      {
+        "id": "e-tams-aq-1-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          410
+        ]
+      },
+      {
+        "id": "e-tams-vq-2-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          500
+        ]
+      },
+      {
+        "id": "e-tams-aq-2-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          560
+        ]
+      },
+      {
+        "id": "e-tams-vq-3-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          650
+        ]
+      },
+      {
+        "id": "e-tams-aq-3-682",
+        "element_type": "queue",
+        "properties": {
+          "leaky": "downstream",
+          "max-size-buffers": 0,
+          "max-size-bytes": 0,
+          "max-size-time": 1000000000
+        },
+        "position": [
+          1050,
+          710
+        ]
+      }
+    ],
+    "blocks": [
+      {
+        "id": "00000000000040008000000000000001",
+        "block_definition_id": "builtin.vision_mixer",
+        "name": "Mixer",
+        "properties": {
+          "num_inputs": "4",
+          "pgm_resolution": "1280x720",
+          "num_pips": "0",
+          "input_0_label": "Cam src-a",
+          "input_1_label": "Cam src-b",
+          "input_2_label": "Cam src-c",
+          "input_3_label": "WHIP Input",
+          "latency": 100,
+          "min_upstream_latency": 125
+        },
+        "position": {
+          "x": 250,
+          "y": 200
+        }
+      },
+      {
+        "id": "00000000000040008000000000000002",
+        "block_definition_id": "builtin.whep_output",
+        "name": "Multiview Output",
+        "properties": {
+          "endpoint_id": "mv-682",
+          "low_latency": true,
+          "mode": "audio_video",
+          "num_audio_tracks": 2
+        },
+        "position": {
+          "x": 850,
+          "y": 600
+        }
+      },
+      {
+        "id": "00000000000040008000000000000003",
+        "block_definition_id": "builtin.whep_output",
+        "name": "PGM Output",
+        "properties": {
+          "endpoint_id": "pgm-682",
+          "low_latency": true,
+          "mode": "audio_video",
+          "num_audio_tracks": 2
+        },
+        "position": {
+          "x": 850,
+          "y": 300
+        }
+      },
+      {
+        "id": "00000000000040008000000000000004",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Enc MV",
+        "properties": {
+          "bitrate": 4000
+        },
+        "position": {
+          "x": 550,
+          "y": 600
+        }
+      },
+      {
+        "id": "00000000000040008000000000000005",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Enc PGM",
+        "properties": {
+          "bitrate": 10000
+        },
+        "position": {
+          "x": 550,
+          "y": 50
+        }
+      },
+      {
+        "id": "00000000000040008000000000000006",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Enc View",
+        "properties": {
+          "bitrate": 4000
+        },
+        "position": {
+          "x": 550,
+          "y": 300
+        }
+      },
+      {
+        "id": "00000000000040008000000000000007",
+        "block_definition_id": "builtin.mixer",
+        "name": "Audio Mixer",
+        "properties": {
+          "num_aux_buses": 2,
+          "num_channels": 4,
+          "num_groups": 0,
+          "latency": 100,
+          "min_upstream_latency": 125,
+          "ch1_label": "Cam src-a",
+          "ch2_label": "Cam src-b · Commentary, English",
+          "ch3_label": "Cam src-c",
+          "ch4_label": "WHIP Input"
+        },
+        "position": {
+          "x": 250,
+          "y": 650
+        }
+      },
+      {
+        "id": "b-offset-0-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset V0",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-input-0-682",
+        "block_definition_id": "builtin.mpegtssrt_input",
+        "name": "SRT Input (V0)",
+        "properties": {
+          "srt_uri": "srt://192.0.2.10:9000?mode=caller",
+          "latency": 125
+        },
+        "position": {
+          "x": -250,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-audio-offset-0-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset A0",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 130
+        }
+      },
+      {
+        "id": "b-offset-1-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset V1",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 200
+        }
+      },
+      {
+        "id": "b-input-1-682",
+        "block_definition_id": "builtin.mpegtssrt_input",
+        "name": "SRT Input (V1)",
+        "properties": {
+          "srt_uri": "srt://192.0.2.10:9000?mode=caller",
+          "latency": 125,
+          "num_audio_tracks": 3,
+          "map_audio_by_pid": true
+        },
+        "position": {
+          "x": -250,
+          "y": 200
+        }
+      },
+      {
+        "id": "b-audio-offset-1-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset A1",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 280
+        }
+      },
+      {
+        "id": "b-offset-2-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset V2",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 350
+        }
+      },
+      {
+        "id": "b-input-2-682",
+        "block_definition_id": "builtin.efpsrt_input",
+        "name": "EFP Input (V2)",
+        "properties": {
+          "srt_uri": "srt://192.0.2.10:9000?mode=caller",
+          "latency": 125
+        },
+        "position": {
+          "x": -250,
+          "y": 350
+        }
+      },
+      {
+        "id": "b-audio-offset-2-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset A2",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 430
+        }
+      },
+      {
+        "id": "b-offset-3-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset V3",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 500
+        }
+      },
+      {
+        "id": "b-input-3-682",
+        "block_definition_id": "builtin.whip_input",
+        "name": "WHIP Input (V3)",
+        "properties": {
+          "endpoint_id": "whip-3-682"
+        },
+        "position": {
+          "x": -250,
+          "y": 500
+        }
+      },
+      {
+        "id": "b-audio-offset-3-682",
+        "block_definition_id": "builtin.time_offset",
+        "name": "Offset A3",
+        "properties": {
+          "offset_ms": 0
+        },
+        "position": {
+          "x": 0,
+          "y": 580
+        }
+      },
+      {
+        "id": "b-out-utrec682-682",
+        "block_definition_id": "builtin.liverecorder",
+        "name": "VOD Recording",
+        "properties": {
+          "output_dir": "recordings/prod-682",
+          "filename_prefix": "prod-682",
+          "max_size_time_secs": 600,
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1
+        },
+        "position": {
+          "x": 850,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-inrec-venc-0-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Record video_in_0 video encoder",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 60
+        },
+        "position": {
+          "x": 450,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-inrec-0-682",
+        "block_definition_id": "builtin.liverecorder",
+        "name": "Record video_in_0",
+        "properties": {
+          "output_dir": "recordings/prod-682/video_in_0",
+          "filename_prefix": "prod-682_video_in_0",
+          "max_size_time_secs": 600,
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1
+        },
+        "position": {
+          "x": 650,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-inrec-venc-1-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Record video_in_1 video encoder",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 60
+        },
+        "position": {
+          "x": 450,
+          "y": 200
+        }
+      },
+      {
+        "id": "b-inrec-1-682",
+        "block_definition_id": "builtin.liverecorder",
+        "name": "Record video_in_1",
+        "properties": {
+          "output_dir": "recordings/prod-682/video_in_1",
+          "filename_prefix": "prod-682_video_in_1",
+          "max_size_time_secs": 600,
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1
+        },
+        "position": {
+          "x": 650,
+          "y": 200
+        }
+      },
+      {
+        "id": "b-inrec-venc-2-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Record video_in_2 video encoder",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 60
+        },
+        "position": {
+          "x": 450,
+          "y": 350
+        }
+      },
+      {
+        "id": "b-inrec-2-682",
+        "block_definition_id": "builtin.liverecorder",
+        "name": "Record video_in_2",
+        "properties": {
+          "output_dir": "recordings/prod-682/video_in_2",
+          "filename_prefix": "prod-682_video_in_2",
+          "max_size_time_secs": 600,
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1
+        },
+        "position": {
+          "x": 650,
+          "y": 350
+        }
+      },
+      {
+        "id": "b-inrec-venc-3-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Record video_in_3 video encoder",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 60
+        },
+        "position": {
+          "x": 450,
+          "y": 500
+        }
+      },
+      {
+        "id": "b-inrec-3-682",
+        "block_definition_id": "builtin.liverecorder",
+        "name": "Record video_in_3",
+        "properties": {
+          "output_dir": "recordings/prod-682/video_in_3",
+          "filename_prefix": "prod-682_video_in_3",
+          "max_size_time_secs": 600,
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1
+        },
+        "position": {
+          "x": 650,
+          "y": 500
+        }
+      },
+      {
+        "id": "b-tams-pgm-venc-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "Enc TAMS PGM",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 30
+        },
+        "position": {
+          "x": 1450,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-tams-pgm-aenc-682",
+        "block_definition_id": "builtin.audioenc",
+        "name": "TAMS PGM Audio",
+        "properties": {
+          "codec": "aac"
+        },
+        "position": {
+          "x": 1450,
+          "y": 110
+        }
+      },
+      {
+        "id": "b-tams-pgm-682",
+        "block_definition_id": "builtin.tams_output",
+        "name": "TAMS PGM",
+        "properties": {
+          "gateway_url": "https://tams.example.com",
+          "auth_mode": "static",
+          "container": "mpegts",
+          "segment_duration_ms": 1000,
+          "retention_s": 0,
+          "tams_key": "prod-682/pgm",
+          "label": "Multi-track capture – PGM",
+          "tags": "openlive-production=prod-682, openlive-role=pgm, openlive-segment_ms=1000",
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1,
+          "audio_labels": "PGM"
+        },
+        "position": {
+          "x": 1650,
+          "y": 50
+        }
+      },
+      {
+        "id": "b-tams-venc-0-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "TAMS video_in_0 video",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 30
+        },
+        "position": {
+          "x": 1450,
+          "y": 200
+        }
+      },
+      {
+        "id": "b-tams-aenc-0-682",
+        "block_definition_id": "builtin.audioenc",
+        "name": "TAMS video_in_0 audio",
+        "properties": {
+          "codec": "aac"
+        },
+        "position": {
+          "x": 1450,
+          "y": 260
+        }
+      },
+      {
+        "id": "b-tams-0-682",
+        "block_definition_id": "builtin.tams_output",
+        "name": "TAMS video_in_0",
+        "properties": {
+          "gateway_url": "https://tams.example.com",
+          "auth_mode": "static",
+          "container": "mpegts",
+          "segment_duration_ms": 1000,
+          "retention_s": 0,
+          "tams_key": "prod-682/src/src-a",
+          "label": "Multi-track capture – Cam src-a",
+          "tags": "openlive-production=prod-682, openlive-role=iso, openlive-source=src-a, openlive-input=0, openlive-segment_ms=1000",
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1,
+          "audio_labels": "SRC"
+        },
+        "position": {
+          "x": 1650,
+          "y": 200
+        }
+      },
+      {
+        "id": "b-tams-venc-1-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "TAMS video_in_1 video",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 30
+        },
+        "position": {
+          "x": 1450,
+          "y": 350
+        }
+      },
+      {
+        "id": "b-tams-aenc-1-682",
+        "block_definition_id": "builtin.audioenc",
+        "name": "TAMS video_in_1 audio",
+        "properties": {
+          "codec": "aac"
+        },
+        "position": {
+          "x": 1450,
+          "y": 410
+        }
+      },
+      {
+        "id": "b-tams-1-682",
+        "block_definition_id": "builtin.tams_output",
+        "name": "TAMS video_in_1",
+        "properties": {
+          "gateway_url": "https://tams.example.com",
+          "auth_mode": "static",
+          "container": "mpegts",
+          "segment_duration_ms": 1000,
+          "retention_s": 0,
+          "tams_key": "prod-682/src/src-b",
+          "label": "Multi-track capture – Cam src-b",
+          "tags": "openlive-production=prod-682, openlive-role=iso, openlive-source=src-b, openlive-input=1, openlive-segment_ms=1000",
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1,
+          "audio_labels": "SRC"
+        },
+        "position": {
+          "x": 1650,
+          "y": 350
+        }
+      },
+      {
+        "id": "b-tams-venc-2-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "TAMS video_in_2 video",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 30
+        },
+        "position": {
+          "x": 1450,
+          "y": 500
+        }
+      },
+      {
+        "id": "b-tams-aenc-2-682",
+        "block_definition_id": "builtin.audioenc",
+        "name": "TAMS video_in_2 audio",
+        "properties": {
+          "codec": "aac"
+        },
+        "position": {
+          "x": 1450,
+          "y": 560
+        }
+      },
+      {
+        "id": "b-tams-2-682",
+        "block_definition_id": "builtin.tams_output",
+        "name": "TAMS video_in_2",
+        "properties": {
+          "gateway_url": "https://tams.example.com",
+          "auth_mode": "static",
+          "container": "mpegts",
+          "segment_duration_ms": 1000,
+          "retention_s": 0,
+          "tams_key": "prod-682/src/src-c",
+          "label": "Multi-track capture – Cam src-c",
+          "tags": "openlive-production=prod-682, openlive-role=iso, openlive-source=src-c, openlive-input=2, openlive-segment_ms=1000",
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1,
+          "audio_labels": "SRC"
+        },
+        "position": {
+          "x": 1650,
+          "y": 500
+        }
+      },
+      {
+        "id": "b-tams-venc-3-682",
+        "block_definition_id": "builtin.videoenc",
+        "name": "TAMS video_in_3 video",
+        "properties": {
+          "codec": "h264",
+          "bitrate": 4000,
+          "keyframe_interval": 30
+        },
+        "position": {
+          "x": 1450,
+          "y": 650
+        }
+      },
+      {
+        "id": "b-tams-aenc-3-682",
+        "block_definition_id": "builtin.audioenc",
+        "name": "TAMS video_in_3 audio",
+        "properties": {
+          "codec": "aac"
+        },
+        "position": {
+          "x": 1450,
+          "y": 710
+        }
+      },
+      {
+        "id": "b-tams-3-682",
+        "block_definition_id": "builtin.tams_output",
+        "name": "TAMS video_in_3",
+        "properties": {
+          "gateway_url": "https://tams.example.com",
+          "auth_mode": "static",
+          "container": "mpegts",
+          "segment_duration_ms": 1000,
+          "retention_s": 0,
+          "tams_key": "prod-682/src/Whip",
+          "label": "Multi-track capture – WHIP Input",
+          "tags": "openlive-production=prod-682, openlive-role=iso, openlive-source=Whip, openlive-input=3, openlive-segment_ms=1000",
+          "num_video_tracks": 1,
+          "num_audio_tracks": 1,
+          "audio_labels": "SRC"
+        },
+        "position": {
+          "x": 1650,
+          "y": 650
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": "00000000000040008000000000000001:pgm_out",
+        "to": "00000000000040008000000000000005:video_in"
+      },
+      {
+        "from": "00000000000040008000000000000001:pgm_out",
+        "to": "00000000000040008000000000000006:video_in"
+      },
+      {
+        "from": "00000000000040008000000000000006:encoded_out",
+        "to": "00000000000040008000000000000003:video_in"
+      },
+      {
+        "from": "00000000000040008000000000000001:multiview_out",
+        "to": "00000000000040008000000000000004:video_in"
+      },
+      {
+        "from": "00000000000040008000000000000004:encoded_out",
+        "to": "00000000000040008000000000000002:video_in"
+      },
+      {
+        "from": "00000000000040008000000000000007:main_out",
+        "to": "00000000000040008000000000000001:pgm_audio_in"
+      },
+      {
+        "from": "00000000000040008000000000000007:main_out",
+        "to": "00000000000040008000000000000002:audio_in"
+      },
+      {
+        "from": "00000000000040008000000000000007:monitor_out",
+        "to": "00000000000040008000000000000002:audio_in_1"
+      },
+      {
+        "from": "00000000000040008000000000000007:main_out",
+        "to": "00000000000040008000000000000003:audio_in"
+      },
+      {
+        "from": "00000000000040008000000000000007:monitor_out",
+        "to": "00000000000040008000000000000003:audio_in_1"
+      },
+      {
+        "from": "b-offset-0-682:out",
+        "to": "00000000000040008000000000000001:video_in_0"
+      },
+      {
+        "from": "b-input-0-682:video_out",
+        "to": "b-offset-0-682:in"
+      },
+      {
+        "from": "b-input-0-682:audio_out_0",
+        "to": "b-audio-offset-0-682:in"
+      },
+      {
+        "from": "b-audio-offset-0-682:out",
+        "to": "00000000000040008000000000000001:audio_in_0"
+      },
+      {
+        "from": "b-audio-offset-0-682:out",
+        "to": "00000000000040008000000000000007:input_1"
+      },
+      {
+        "from": "b-offset-1-682:out",
+        "to": "00000000000040008000000000000001:video_in_1"
+      },
+      {
+        "from": "b-input-1-682:video_out",
+        "to": "b-offset-1-682:in"
+      },
+      {
+        "from": "b-input-1-682:audio_out_0",
+        "to": "e-audio-drain-1-0-682:sink"
+      },
+      {
+        "from": "b-input-1-682:audio_out_1",
+        "to": "e-audio-drain-1-1-682:sink"
+      },
+      {
+        "from": "b-input-1-682:audio_out_2",
+        "to": "b-audio-offset-1-682:in"
+      },
+      {
+        "from": "b-audio-offset-1-682:out",
+        "to": "00000000000040008000000000000001:audio_in_1"
+      },
+      {
+        "from": "b-audio-offset-1-682:out",
+        "to": "00000000000040008000000000000007:input_2"
+      },
+      {
+        "from": "b-offset-2-682:out",
+        "to": "00000000000040008000000000000001:video_in_2"
+      },
+      {
+        "from": "b-input-2-682:video_out",
+        "to": "b-offset-2-682:in"
+      },
+      {
+        "from": "b-input-2-682:audio_out_0",
+        "to": "b-audio-offset-2-682:in"
+      },
+      {
+        "from": "b-audio-offset-2-682:out",
+        "to": "00000000000040008000000000000001:audio_in_2"
+      },
+      {
+        "from": "b-audio-offset-2-682:out",
+        "to": "00000000000040008000000000000007:input_3"
+      },
+      {
+        "from": "b-offset-3-682:out",
+        "to": "00000000000040008000000000000001:video_in_3"
+      },
+      {
+        "from": "b-input-3-682:video_out",
+        "to": "b-offset-3-682:in"
+      },
+      {
+        "from": "b-input-3-682:audio_out",
+        "to": "b-audio-offset-3-682:in"
+      },
+      {
+        "from": "b-audio-offset-3-682:out",
+        "to": "00000000000040008000000000000001:audio_in_3"
+      },
+      {
+        "from": "b-audio-offset-3-682:out",
+        "to": "00000000000040008000000000000007:input_4"
+      },
+      {
+        "from": "00000000000040008000000000000005:encoded_out",
+        "to": "b-out-utrec682-682:video_in_0"
+      },
+      {
+        "from": "00000000000040008000000000000007:main_out",
+        "to": "b-out-utrec682-682:audio_in_0"
+      },
+      {
+        "from": "b-input-0-682:video_out",
+        "to": "e-inrec-vq-0-682:sink"
+      },
+      {
+        "from": "e-inrec-vq-0-682:src",
+        "to": "b-inrec-venc-0-682:video_in"
+      },
+      {
+        "from": "b-inrec-venc-0-682:encoded_out",
+        "to": "b-inrec-0-682:video_in_0"
+      },
+      {
+        "from": "b-input-0-682:audio_out_0",
+        "to": "e-inrec-aq-0-682:sink"
+      },
+      {
+        "from": "e-inrec-aq-0-682:src",
+        "to": "b-inrec-0-682:audio_in_0"
+      },
+      {
+        "from": "b-input-1-682:video_out",
+        "to": "e-inrec-vq-1-682:sink"
+      },
+      {
+        "from": "e-inrec-vq-1-682:src",
+        "to": "b-inrec-venc-1-682:video_in"
+      },
+      {
+        "from": "b-inrec-venc-1-682:encoded_out",
+        "to": "b-inrec-1-682:video_in_0"
+      },
+      {
+        "from": "b-input-1-682:audio_out_2",
+        "to": "e-inrec-aq-1-682:sink"
+      },
+      {
+        "from": "e-inrec-aq-1-682:src",
+        "to": "b-inrec-1-682:audio_in_0"
+      },
+      {
+        "from": "b-input-2-682:video_out",
+        "to": "e-inrec-vq-2-682:sink"
+      },
+      {
+        "from": "e-inrec-vq-2-682:src",
+        "to": "b-inrec-venc-2-682:video_in"
+      },
+      {
+        "from": "b-inrec-venc-2-682:encoded_out",
+        "to": "b-inrec-2-682:video_in_0"
+      },
+      {
+        "from": "b-input-2-682:audio_out_0",
+        "to": "e-inrec-aq-2-682:sink"
+      },
+      {
+        "from": "e-inrec-aq-2-682:src",
+        "to": "b-inrec-2-682:audio_in_0"
+      },
+      {
+        "from": "b-input-3-682:video_out",
+        "to": "e-inrec-vq-3-682:sink"
+      },
+      {
+        "from": "e-inrec-vq-3-682:src",
+        "to": "b-inrec-venc-3-682:video_in"
+      },
+      {
+        "from": "b-inrec-venc-3-682:encoded_out",
+        "to": "b-inrec-3-682:video_in_0"
+      },
+      {
+        "from": "b-input-3-682:audio_out",
+        "to": "e-inrec-aq-3-682:sink"
+      },
+      {
+        "from": "e-inrec-aq-3-682:src",
+        "to": "b-inrec-3-682:audio_in_0"
+      },
+      {
+        "from": "00000000000040008000000000000001:pgm_out",
+        "to": "e-tams-pgm-vq-682:sink"
+      },
+      {
+        "from": "e-tams-pgm-vq-682:src",
+        "to": "b-tams-pgm-venc-682:video_in"
+      },
+      {
+        "from": "b-tams-pgm-venc-682:encoded_out",
+        "to": "b-tams-pgm-682:video_in_0"
+      },
+      {
+        "from": "00000000000040008000000000000007:main_out",
+        "to": "e-tams-pgm-aq-682:sink"
+      },
+      {
+        "from": "e-tams-pgm-aq-682:src",
+        "to": "b-tams-pgm-aenc-682:audio_in"
+      },
+      {
+        "from": "b-tams-pgm-aenc-682:encoded_out",
+        "to": "b-tams-pgm-682:audio_in_0"
+      },
+      {
+        "from": "b-offset-0-682:out",
+        "to": "e-tams-vq-0-682:sink"
+      },
+      {
+        "from": "e-tams-vq-0-682:src",
+        "to": "b-tams-venc-0-682:video_in"
+      },
+      {
+        "from": "b-tams-venc-0-682:encoded_out",
+        "to": "b-tams-0-682:video_in_0"
+      },
+      {
+        "from": "b-audio-offset-0-682:out",
+        "to": "e-tams-aq-0-682:sink"
+      },
+      {
+        "from": "e-tams-aq-0-682:src",
+        "to": "b-tams-aenc-0-682:audio_in"
+      },
+      {
+        "from": "b-tams-aenc-0-682:encoded_out",
+        "to": "b-tams-0-682:audio_in_0"
+      },
+      {
+        "from": "b-offset-1-682:out",
+        "to": "e-tams-vq-1-682:sink"
+      },
+      {
+        "from": "e-tams-vq-1-682:src",
+        "to": "b-tams-venc-1-682:video_in"
+      },
+      {
+        "from": "b-tams-venc-1-682:encoded_out",
+        "to": "b-tams-1-682:video_in_0"
+      },
+      {
+        "from": "b-audio-offset-1-682:out",
+        "to": "e-tams-aq-1-682:sink"
+      },
+      {
+        "from": "e-tams-aq-1-682:src",
+        "to": "b-tams-aenc-1-682:audio_in"
+      },
+      {
+        "from": "b-tams-aenc-1-682:encoded_out",
+        "to": "b-tams-1-682:audio_in_0"
+      },
+      {
+        "from": "b-offset-2-682:out",
+        "to": "e-tams-vq-2-682:sink"
+      },
+      {
+        "from": "e-tams-vq-2-682:src",
+        "to": "b-tams-venc-2-682:video_in"
+      },
+      {
+        "from": "b-tams-venc-2-682:encoded_out",
+        "to": "b-tams-2-682:video_in_0"
+      },
+      {
+        "from": "b-audio-offset-2-682:out",
+        "to": "e-tams-aq-2-682:sink"
+      },
+      {
+        "from": "e-tams-aq-2-682:src",
+        "to": "b-tams-aenc-2-682:audio_in"
+      },
+      {
+        "from": "b-tams-aenc-2-682:encoded_out",
+        "to": "b-tams-2-682:audio_in_0"
+      },
+      {
+        "from": "b-offset-3-682:out",
+        "to": "e-tams-vq-3-682:sink"
+      },
+      {
+        "from": "e-tams-vq-3-682:src",
+        "to": "b-tams-venc-3-682:video_in"
+      },
+      {
+        "from": "b-tams-venc-3-682:encoded_out",
+        "to": "b-tams-3-682:video_in_0"
+      },
+      {
+        "from": "b-audio-offset-3-682:out",
+        "to": "e-tams-aq-3-682:sink"
+      },
+      {
+        "from": "e-tams-aq-3-682:src",
+        "to": "b-tams-aenc-3-682:audio_in"
+      },
+      {
+        "from": "b-tams-aenc-3-682:encoded_out",
+        "to": "b-tams-3-682:audio_in_0"
+      }
+    ]
+  },
+  "warnings": [],
+  "inputRecorders": [
+    {
+      "mixerInput": "video_in_0",
+      "sourceId": "src-a",
+      "sourceName": "Cam src-a",
+      "streamType": "srt",
+      "recorderBlockId": "b-inrec-0-682",
+      "outputDir": "recordings/prod-682/video_in_0"
+    },
+    {
+      "mixerInput": "video_in_1",
+      "sourceId": "src-b",
+      "sourceName": "Cam src-b",
+      "streamType": "srt",
+      "recorderBlockId": "b-inrec-1-682",
+      "outputDir": "recordings/prod-682/video_in_1"
+    },
+    {
+      "mixerInput": "video_in_2",
+      "sourceId": "src-c",
+      "sourceName": "Cam src-c",
+      "streamType": "efp",
+      "recorderBlockId": "b-inrec-2-682",
+      "outputDir": "recordings/prod-682/video_in_2"
+    },
+    {
+      "mixerInput": "video_in_3",
+      "sourceId": "Whip",
+      "sourceName": "WHIP Input",
+      "streamType": "whip",
+      "recorderBlockId": "b-inrec-3-682",
+      "outputDir": "recordings/prod-682/video_in_3"
+    }
+  ],
+  "tamsCaptureRun": {
+    "outputId": "output-tams-682",
+    "connectionId": "tamsconn-static",
+    "segmentMs": 1000,
+    "credential": "n/a",
+    "flows": [
+      {
+        "role": "pgm",
+        "sourceId": null,
+        "mixerInput": null,
+        "tamsKey": "prod-682/pgm",
+        "label": "Multi-track capture – PGM",
+        "blockId": "b-tams-pgm-682"
+      },
+      {
+        "role": "iso",
+        "sourceId": "src-a",
+        "mixerInput": "video_in_0",
+        "tamsKey": "prod-682/src/src-a",
+        "label": "Multi-track capture – Cam src-a",
+        "blockId": "b-tams-0-682"
+      },
+      {
+        "role": "iso",
+        "sourceId": "src-b",
+        "mixerInput": "video_in_1",
+        "tamsKey": "prod-682/src/src-b",
+        "label": "Multi-track capture – Cam src-b",
+        "blockId": "b-tams-1-682"
+      },
+      {
+        "role": "iso",
+        "sourceId": "src-c",
+        "mixerInput": "video_in_2",
+        "tamsKey": "prod-682/src/src-c",
+        "label": "Multi-track capture – Cam src-c",
+        "blockId": "b-tams-2-682"
+      },
+      {
+        "role": "iso",
+        "sourceId": "Whip",
+        "mixerInput": "video_in_3",
+        "tamsKey": "prod-682/src/Whip",
+        "label": "Multi-track capture – WHIP Input",
+        "blockId": "b-tams-3-682"
+      }
+    ]
+  }
+}

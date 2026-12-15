@@ -94,6 +94,46 @@ export function tamsLabel(productionName: string, name: string): string {
   return `${productionName} – ${name}`.slice(0, TAMS_LABEL_MAX);
 }
 
+/**
+ * One track label as Strom can carry it in `audio_labels` (issue #682): the
+ * operator label with every `,` removed, because Strom splits `audio_labels`
+ * on `,` with no escaping (spec §4.5 rules), and every C0/C1 control character
+ * removed, then trimmed; `A<stream + 1>` (the mixer strip's fallback) when
+ * there is no label or nothing is left. The control characters go first because
+ * Strom trims each entry with Rust `str::trim` (Unicode `White_Space`), which
+ * also strips U+0085 (NEL) where JS `trim` does not: `video\u0085` would pass
+ * the reserved check and the duplicate check here but not in Strom. Every
+ * other character Rust trims, JS trims too.
+ * Not unique on its own: {@link tamsAudioLabels} builds the list.
+ */
+export function tamsAudioLabel(label: string | undefined, stream: number): string {
+  const cleaned = (label ?? '').replace(/[,\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  return cleaned.length > 0 ? cleaned : `A${stream + 1}`;
+}
+
+/** Strom `builtin.tams_output` reserves these labels for its own flows. */
+const TAMS_RESERVED_AUDIO_LABEL = /^(video|audio-\d+)$/i;
+
+/**
+ * The `audio_labels` entries of a multi-track input, in track order (issue
+ * #682, spec §4.5). Strom's `builtin.tams_output` refuses the whole block,
+ * and with it TAMS capture for the production, when a label is used twice or
+ * is `video` / `audio-<digits>`. So each entry is {@link tamsAudioLabel}, a
+ * reserved one becomes `A<stream + 1>`, and a label already taken (compared
+ * case-insensitively) gets ` (2)`, ` (3)`, … until it is free.
+ */
+export function tamsAudioLabels(tracks: ReadonlyArray<{ label?: string; stream: number }>): string[] {
+  const taken = new Set<string>();
+  return tracks.map(({ label, stream }) => {
+    let base = tamsAudioLabel(label, stream);
+    if (TAMS_RESERVED_AUDIO_LABEL.test(base)) base = `A${stream + 1}`;
+    let candidate = base;
+    for (let k = 2; taken.has(candidate.toLowerCase()); k++) candidate = `${base} (${k})`;
+    taken.add(candidate.toLowerCase());
+    return candidate;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // OL-82 §5.2 (replaces tams-capture.md §4.3) — which sources are captured
 // ---------------------------------------------------------------------------
@@ -203,6 +243,15 @@ export interface TamsBuildInput {
     videoPad: string;
     /** `<b-audio-offset-n>:out`, or null when the input has no audio branch (A8). */
     audioPad: string | null;
+    /**
+     * Multi-track inputs only (issue #682): every audio track, in track
+     * order, each AFTER its own time_offset block (ADR-015 D4), with its
+     * 0-based audio stream index and operator label (`audioTrackLabels`
+     * entry, raw; absent when unset); the first entry's pad is `audioPad`.
+     * Absent, or one entry, for an input with one track: it is captured
+     * exactly as before. `audio_labels` comes from {@link tamsAudioLabels}.
+     */
+    audioTracks?: Array<{ pad: string; stream: number; label?: string }>;
   }>;
   /** Layout only. */
   position: { x: number; y: number; rowHeight: number };
@@ -333,7 +382,30 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
       { from: `${vqId}:src`, to: `${vencId}:video_in` },
       { from: `${vencId}:encoded_out`, to: `${outId}:video_in_0` },
     );
-    if (hasAudio) {
+    // Multi-track (issue #682): one queue + AAC encoder per track into
+    // audio_in_<p>. The first track keeps the single-track ids and name.
+    const multiTrack = hasAudio && inp.audioTracks !== undefined && inp.audioTracks.length > 1
+      ? inp.audioTracks
+      : null;
+    if (multiTrack) {
+      multiTrack.forEach((track, p) => {
+        const trackAqId = p === 0 ? aqId : `e-tams-aq-${n}-t${p}-${sfx}`;
+        const trackAencId = p === 0 ? aencId : `b-tams-aenc-${n}-t${p}-${sfx}`;
+        parts.elements.push({ id: trackAqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60 + 40 * p] });
+        parts.blocks.push({
+          id: trackAencId,
+          block_definition_id: 'builtin.audioenc',
+          name: p === 0 ? `TAMS ${inp.mixerInput} audio` : `TAMS ${inp.mixerInput} audio ${p + 1}`,
+          properties: { codec: 'aac' },
+          position: { x: x - 200, y: y + 60 + 40 * p },
+        });
+        parts.links.push(
+          { from: track.pad, to: `${trackAqId}:sink` },
+          { from: `${trackAqId}:src`, to: `${trackAencId}:audio_in` },
+          { from: `${trackAencId}:encoded_out`, to: `${outId}:audio_in_${p}` },
+        );
+      });
+    } else if (hasAudio) {
       parts.elements.push({ id: aqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60] });
       parts.blocks.push({
         id: aencId,
@@ -356,10 +428,14 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
         key,
         label,
         tags: tamsTags({ productionId: input.productionId, role: 'iso', sourceId: inp.sourceId, input: n, segmentMs: input.segmentMs }),
-        audioTracks: hasAudio ? 1 : 0,
-        // A fixed token: the source name is in `label` and may hold commas,
-        // which `audio_labels` splits on (spec §4.5 rules).
-        ...(hasAudio ? { audioLabels: 'SRC' } : {}),
+        audioTracks: multiTrack ? multiTrack.length : hasAudio ? 1 : 0,
+        // One track: a fixed token, since the source name is in `label` and
+        // may hold commas, which `audio_labels` splits on (spec §4.5 rules).
+        // Several (issue #682): the track labels, comma-free, unique and not
+        // reserved, or Strom refuses the block (tamsAudioLabels).
+        ...(multiTrack
+          ? { audioLabels: tamsAudioLabels(multiTrack).join(',') }
+          : hasAudio ? { audioLabels: 'SRC' } : {}),
       }),
       position: { x, y },
     });
