@@ -251,8 +251,10 @@ idempotent registration as program. Their `RecordingDoc`s carry `kind: "input"`,
 `sourceId`, `sourceName`, `streamType` and, for WHIP inputs, `guests` / `guestLabel`.
 Deactivate sweeps every `<mixerInput>` directory first (leftovers of earlier activations too),
 then the program directory, so the program directory is empty when its sweep deletes it.
-Each recorded input adds roughly `RECORDING_INPUT_VIDEO_BITRATE_KBPS` + 128 kbit/s of AAC
-(about 1.9 GB/h at the default) to the Strom host's disk until its parts are uploaded.
+Each recorded input adds roughly the storage encode bitrate + 128 kbit/s of AAC to the Strom host's
+disk until its parts are uploaded. That bitrate is derived from the production's program picture
+(OL-93, [`iso-input-recording.md`](iso-input-recording.md) §10.1): about 1.9 GB/h at 720p30
+(4000 kbit/s), 3.7 GB/h at 1080p30 (8000), 6.0 GB/h at 1080p50 (13 300), 18 GB/h at 2160p60 (40 000).
 
 `GET /api/v1/recordings` and `GET /api/v1/productions/:id/recordings` take optional
 exact-match filters `productionId` (first route only), `activationId`, `kind`, `mixerInput`
@@ -292,7 +294,7 @@ Added to `src/config.ts` (same `process.env` + optional-fallback style used ther
 | `RECORDING_BLOCK` | no | `auto` | Which Strom block records program: `auto` = `builtin.liverecorder` (Live Recorder, fragmented MP4) when the Strom's block list has it, else `builtin.recorder`; `recorder` = always `builtin.recorder`. Any other value fails startup (OL-32a, [`iso-input-recording.md`](iso-input-recording.md) §4.1, ADR-011) |
 | `RECORDING_LOCAL_ONLY` | no | `false` | Accept a `recording` output with no storage target (no `connectionId` or `"default"`, and no `MINIO_*`). The recording stays on Strom's media path with no upload and no retention |
 | `RECORDING_MAX_INPUTS` | no | `8` | Most inputs one production may record to their own files (OL-32, [`iso-input-recording.md`](iso-input-recording.md) §10.1); integer 0-16; `0` turns input recording off (every enable returns 409 `record-cap-reached`). Provisional until the load measurement (OL-32c) |
-| `RECORDING_INPUT_VIDEO_BITRATE_KBPS` | no | `4000` | `bitrate` of each input recorder's H.264 encode (`builtin.videoenc`); integer 500-50000 |
+| `RECORDING_INPUT_VIDEO_BITRATE_KBPS` | no | _(unused)_ | **No longer read** (OL-93): each input recorder's H.264 encode runs at the storage encode bitrate derived from `pgm_resolution` and `pgm_framerate` ([`iso-input-recording.md`](iso-input-recording.md) §10.1). A set value logs a warning at startup |
 
 When the MinIO vars are unset and the output names no storage connection, creating a `recording`
 output is refused with `400` unless `RECORDING_LOCAL_ONLY=true` (default off). With the opt-in,

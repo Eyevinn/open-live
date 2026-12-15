@@ -7,6 +7,13 @@ v0.8.4), Eyevinn TAMS Gateway (`eyevinn-tams-gateway`), Open Replay (follow-up).
 **Status**: Proposed, 2026-11-30. **Configuration model amended 2026-12-02 by OL-82** (Eyevinn/open-live#657,
 Eyevinn/open-live-studio#275, ADR-015 A16): see `docs/specs/tams-storage-output.md`.
 
+> **OL-93 (Eyevinn/open-live#683, 2026-12-15).** `container` and `videoBitrateKbps` are no longer
+> settings and `TAMS_VIDEO_BITRATE_KBPS` is no longer read: every TAMS Output writes `container:
+> mpegts`, and every capture encode (program and inputs) uses the storage encode rule
+> (`src/lib/storage-encode-bitrate.ts`), sized from `pgm_resolution` and `pgm_framerate`. Where this
+> spec says `videoBitrateKbps`, read "the storage encode rule's bitrate"; where it offers `mp4`,
+> read `mpegts`.
+
 > **Read this first (OL-82, ADR-015 A16).** OL-81's configuration model in this spec is replaced before
 > release: the TAMS connection becomes a storage connection of `kind: 'tams'`, the per-production
 > settings move to a new output type `tams`, and the per-source `capture` flag and `program` become
@@ -378,7 +385,7 @@ Program (when `program: true`):
 | id | type | properties | links |
 | --- | --- | --- | --- |
 | `e-tams-pgm-vq-<sfx>` | element `queue` | `leaky: downstream`, `max-size-buffers: 0`, `max-size-bytes: 0`, `max-size-time: 1000000000` | `<visionMixer>:pgm_out → sink` |
-| `b-tams-pgm-venc-<sfx>` | `builtin.videoenc`, name `Enc TAMS PGM` | `codec: h264`, `bitrate: videoBitrateKbps`, `keyframe_interval: G` | `vq:src → video_in` |
+| `b-tams-pgm-venc-<sfx>` | `builtin.videoenc`, name `Enc TAMS PGM` | `codec: h264`, `bitrate: storageEncodeBitrateKbps(pgm_resolution, pgm_framerate)` (OL-93), `keyframe_interval: G` | `vq:src → video_in` |
 | `e-tams-pgm-aq-<sfx>` | element `queue` | as above | `<audioMixer>:main_out → sink` |
 | `b-tams-pgm-aenc-<sfx>` | `builtin.audioenc`, name `TAMS PGM Audio` | `codec: aac` | `aq:src → audio_in` |
 | `b-tams-pgm-<sfx>` | `builtin.tams_output`, name `TAMS PGM` | see JSON below | `venc:encoded_out → video_in_0`, `aenc:encoded_out → audio_in_0` |
@@ -685,7 +692,7 @@ toasts.
 | --- | --- | --- | --- |
 | `TAMS_SEGMENT_MS` | 500 | 200 to 10 000 | Default segment length. |
 | `TAMS_RETENTION_S` | 0 | 0, or 30 to 2 592 000 | Default rolling buffer (0 = keep all). A shared dev or staging store must set a bound: with 0, Open Replay's dev store filled up after about three hours with three 720p streams (ADR-015 A13). |
-| `TAMS_VIDEO_BITRATE_KBPS` | 4000 | 500 to 50 000 | Default capture encode bitrate. |
+| ~~`TAMS_VIDEO_BITRATE_KBPS`~~ | — | — | **Removed by OL-93**: capture encodes use the storage encode rule; a set value only logs a warning. |
 | `TAMS_MAX_INPUTS` | 8 (4 before OL-89) | 0 to 16 | Max captured inputs per production (0 = program only). |
 | ~~`TAMS_CONNECTION_KEY`~~ | — | — | **Removed by OL-82**: static tokens use the storage-connection key source (`STORAGE_CONNECTION_KEY`, else the shared stored key); a set value only logs a warning (new spec §9.1). |
 | `TRUSTED_TAMS_HOSTS` | empty | comma-separated IPs/CIDRs | Private gateway hosts allowed (ADR-009 D2 matcher). |

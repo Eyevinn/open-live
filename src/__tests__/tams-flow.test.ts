@@ -109,13 +109,26 @@ describe('buildTamsBlocks', () => {
     endpointSuffix: 'sfx',
     segmentMs: 1000,
     retentionS: 0,
-    container: 'mpegts',
     videoBitrateKbps: 4000,
     connection: { authMode: 'osc', gatewayUrl: 'https://t-g.eyevinn-tams-gateway.auto.prod.osaas.io', oscServiceId: 'eyevinn-tams-gateway' },
     program: null,
     inputs: [{ mixerInput: 'video_in_1', sourceId: 'src-1', padIndex: 1, name: 'Cam', videoPad: 'off-1:out', audioPad: null }],
     position: { x: 0, y: 0, rowHeight: 100 },
   };
+
+  it('always writes MPEG-TS and encodes program and every input at the given bitrate (OL-93)', () => {
+    const parts = buildTamsBlocks({
+      ...base,
+      videoBitrateKbps: 13_300,
+      program: { videoPad: 'mix:pgm_out', audioPad: null },
+    });
+    const outs = parts.blocks.filter((b) => b['block_definition_id'] === 'builtin.tams_output');
+    expect(outs).toHaveLength(2);
+    for (const o of outs) expect((o['properties'] as Record<string, unknown>)['container']).toBe('mpegts');
+    const vencs = parts.blocks.filter((b) => b['block_definition_id'] === 'builtin.videoenc');
+    expect(vencs.map((v) => v['id'])).toEqual(['b-tams-pgm-venc-sfx', 'b-tams-venc-1-sfx']);
+    for (const v of vencs) expect((v['properties'] as Record<string, unknown>)['bitrate']).toBe(13_300);
+  });
 
   it('an input without audio writes video only (A8): no audio queue, encoder or label', () => {
     const parts = buildTamsBlocks(base);

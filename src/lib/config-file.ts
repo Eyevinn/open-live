@@ -53,8 +53,6 @@ import {
   TAMS_RETENTION_S_MIN,
   TAMS_SEGMENT_MS_MAX,
   TAMS_SEGMENT_MS_MIN,
-  TAMS_VIDEO_BITRATE_KBPS_MAX,
-  TAMS_VIDEO_BITRATE_KBPS_MIN,
 } from './tams-capture.js';
 import { FEEDS_SOURCES_MAX, mergeFeeds, recordsProgram } from './output-feeds.js';
 
@@ -196,7 +194,9 @@ export const GraphicItemSchema = z.object({ ref, name, url: z.string().min(1) })
 
 /**
  * A `tams` output's writing settings (OL-82 §3.2, §6); absent field = the
- * instance default, as stored.
+ * instance default, as stored. Not strict: a file exported before OL-93 (issue
+ * #683) may carry `container` and `videoBitrateKbps`, which are no longer
+ * settings; parsing strips them, so the file imports without error.
  */
 export const TamsOutputSettingsItemSchema = z.object({
   segmentMs: z.number().int().min(TAMS_SEGMENT_MS_MIN).max(TAMS_SEGMENT_MS_MAX).optional(),
@@ -207,8 +207,6 @@ export const TamsOutputSettingsItemSchema = z.object({
       message: `retentionS must be 0 or ${TAMS_RETENTION_S_MIN} to ${TAMS_RETENTION_S_MAX}`,
     })
     .optional(),
-  container: z.enum(['mpegts', 'mp4']).optional(),
-  videoBitrateKbps: z.number().int().min(TAMS_VIDEO_BITRATE_KBPS_MIN).max(TAMS_VIDEO_BITRATE_KBPS_MAX).optional(),
 });
 
 export const OutputItemSchema = z.object({
@@ -526,7 +524,7 @@ export function toGraphicItem(doc: GraphicDoc): GraphicItem {
   return { ref: doc._id, name: doc.name, url: doc.url };
 }
 
-const TAMS_SETTING_KEYS = ['segmentMs', 'retentionS', 'container', 'videoBitrateKbps'] as const;
+const TAMS_SETTING_KEYS = ['segmentMs', 'retentionS'] as const;
 
 /** A `tams` output's stored settings, field by field (never a spread). */
 export function tamsSettingsItem(settings: TamsOutputSettings | undefined): TamsOutputSettings {
