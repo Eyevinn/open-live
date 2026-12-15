@@ -97,12 +97,17 @@ export function tamsLabel(productionName: string, name: string): string {
 /**
  * One track label as Strom can carry it in `audio_labels` (issue #682): the
  * operator label with every `,` removed, because Strom splits `audio_labels`
- * on `,` with no escaping (spec §4.5 rules), and trimmed; `A<stream + 1>`
- * (the mixer strip's fallback) when there is no label or nothing is left.
+ * on `,` with no escaping (spec §4.5 rules), and every C0/C1 control character
+ * removed, then trimmed; `A<stream + 1>` (the mixer strip's fallback) when
+ * there is no label or nothing is left. The control characters go first because
+ * Strom trims each entry with Rust `str::trim` (Unicode `White_Space`), which
+ * also strips U+0085 (NEL) where JS `trim` does not: `video\u0085` would pass
+ * the reserved check and the duplicate check here but not in Strom. Every
+ * other character Rust trims, JS trims too.
  * Not unique on its own: {@link tamsAudioLabels} builds the list.
  */
 export function tamsAudioLabel(label: string | undefined, stream: number): string {
-  const cleaned = (label ?? '').replace(/,/g, '').trim();
+  const cleaned = (label ?? '').replace(/[,\u0000-\u001f\u007f-\u009f]/g, '').trim();
   return cleaned.length > 0 ? cleaned : `A${stream + 1}`;
 }
 

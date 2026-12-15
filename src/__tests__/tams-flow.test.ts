@@ -225,6 +225,12 @@ describe('tamsAudioLabel (#682)', () => {
     expect(tamsAudioLabel('Commentary', 0)).toBe('Commentary');
   });
 
+  it('removes C0/C1 control characters before trimming, as Strom (Rust str::trim) strips U+0085', () => {
+    expect(tamsAudioLabel('Main\u0085', 0)).toBe('Main');
+    expect(tamsAudioLabel('\u0000Ref\u001f \u007fclean\u009f', 0)).toBe('Ref clean');
+    expect(tamsAudioLabel('\u0085\t\u0085', 4)).toBe('A5');
+  });
+
   it('falls back to A<stream + 1> when there is no label or nothing is left', () => {
     expect(tamsAudioLabel(',, ,', 2)).toBe('A3');
     expect(tamsAudioLabel('', 1)).toBe('A2');
@@ -263,6 +269,12 @@ describe('tamsAudioLabels: unique, non-reserved audio_labels entries (#682)', ()
       { stream: 3, label: 'audio-x' },
     ])).toEqual(['A1', 'A2', 'A3', 'audio-x']);
     expect(tamsAudioLabels([{ stream: 0, label: 'A2' }, { stream: 1, label: 'video' }])).toEqual(['A2', 'A2 (2)']);
+  });
+
+  it('checks reserved and duplicate labels after removing control characters (U+0085, which Strom trims)', () => {
+    expect(tamsAudioLabels([{ stream: 0, label: 'video\u0085' }, { stream: 1, label: 'Main' }])).toEqual(['A1', 'Main']);
+    expect(tamsAudioLabels([{ stream: 0, label: 'Commentary' }, { stream: 1, label: 'Commentary\u0085' }]))
+      .toEqual(['Commentary', 'Commentary (2)']);
   });
 
   it('every built audio_labels list is accepted by Strom: unique and non-reserved', () => {

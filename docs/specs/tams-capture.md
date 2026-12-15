@@ -488,7 +488,8 @@ Rules:
   caller) because Strom's `builtin.tams_output` refuses the whole block at build time, and the
   flow-start fallback (§4.6) then drops TAMS capture for program and every input, when a label
   holds a `,`, is used twice, or is reserved (`video`, `audio-<digits>`). Each entry is:
-  1. the track label (`audioTrackLabels` entry) with every `,` removed and trimmed, else
+  1. the track label (`audioTrackLabels` entry) with every `,` and every C0/C1 control character
+     (U+0000–U+001F, U+007F–U+009F) removed, then trimmed, else
      `A<stream + 1>` (as on the mixer strip) when it is unset or nothing is left (`tamsAudioLabel`);
   2. `A<stream + 1>` instead, when that is `video` or `audio-<digits>` (case-insensitive);
   3. with ` (2)`, ` (3)`, … appended while an earlier entry already holds it (compared
@@ -496,7 +497,10 @@ Rules:
 
   Examples: `["Commentary","Commentary"]` → `Commentary,Commentary (2)`; `["A,B","AB"]` →
   `AB,AB (2)`; streams 0 and 1 with labels `["A2",""]` → `A2,A2 (2)`; `["video","audio-3"]` on
-  streams 0 and 1 → `A1,A2`. Labels are only length-checked on save (≤ 64 chars), so none of these
+  streams 0 and 1 → `A1,A2`. The control characters are removed before the trim because Strom trims
+  each entry with Rust `str::trim` (Unicode `White_Space`), which also strips U+0085 (NEL) where JS
+  `trim` does not; otherwise `"video\u0085"` would escape step 2 and `["Commentary","Commentary\u0085"]`
+  step 3 here, and Strom would refuse both. Labels are only length-checked on save (≤ 64 chars), so none of these
   can be relied on to be absent from stored sources.
 - `api_token` appears only for `static` with a token. `safeFlowProjection` already redacts block
   properties in logs; `api_token` is added to the redaction key list explicitly.
