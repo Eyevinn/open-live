@@ -21,6 +21,11 @@
  * changed BY HAND from "4" to "3" — the mixer is now sized to the exact source count (3) instead of
  * being rounded up to an even number. Nothing else was changed.
  *
+ * Amended for issue #684 (2026-12-15): in both cases the template's `Enc PGM` block and its
+ * `pgm_out → video_in` link were removed BY HAND and the later `<id-N>` placeholders shifted down by
+ * one — neither case has a recorder, RTMP or SRT output, so nothing consumes that encode any more.
+ * Nothing else was changed.
+ *
  * Template block ids are random per activation (32 hex chars); they are
  * numbered in order of first appearance, as when the fixture was recorded.
  */

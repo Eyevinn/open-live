@@ -80,12 +80,9 @@ describe('flow-generator — viewer/program encoder split (#413)', () => {
     const links = flow['links'] as Link[];
 
     const encView = byName(blocks, 'Enc View');
-    const encPgm = byName(blocks, 'Enc PGM');
     expect(encView).toBeDefined();
-    expect(encPgm).toBeDefined();
-    // Default viewer encode is low-bitrate (~4 Mbit/s), program encode stays 10 Mbit/s.
+    // Default viewer encode is low-bitrate (~4 Mbit/s).
     expect((encView!['properties'] as Block)['bitrate']).toBe(4000);
-    expect((encPgm!['properties'] as Block)['bitrate']).toBe(10000);
 
     const mixer = blocks.find((b) => b['block_definition_id'] === 'builtin.vision_mixer')!;
     const mixerId = mixer['id'] as string;
@@ -98,7 +95,18 @@ describe('flow-generator — viewer/program encoder split (#413)', () => {
     const pgmWhep = blocks.find((b) => b['block_definition_id'] === 'builtin.whep_output' && b['name'] === 'PGM Output')!;
     const pgmWhepFeed = links.find((l) => l['to'] === `${pgmWhep['id'] as string}:video_in`)!;
     expect(pgmWhepFeed['from']).toBe(`${encViewId}:encoded_out`);
-    expect(pgmWhepFeed['from']).not.toBe(`${encPgm!['id'] as string}:encoded_out`);
+  });
+
+  it('keeps the full-rate Enc PGM encode at 10 Mbit/s when an output uses it', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }]);
+
+    await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    expect((byName(blocks, 'Enc PGM')!['properties'] as Block)['bitrate']).toBe(10000);
   });
 
   it('routes the recorder to Enc PGM and a WHEP output to Enc View', async () => {
@@ -176,10 +184,83 @@ describe('flow-generator — viewer/program encoder split (#413)', () => {
       viewer_bitrate: 2500,
     });
 
-    await activateStromFlow(production as never, strom as never);
+    // A recorder keeps Enc PGM in the flow (it is dropped when nothing uses it, #684).
+    await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+    ] as never);
     const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
     expect((byName(blocks, 'Enc PGM')!['properties'] as Block)['bitrate']).toBe(8000);
     expect((byName(blocks, 'Enc MV')!['properties'] as Block)['bitrate']).toBe(3000);
     expect((byName(blocks, 'Enc View')!['properties'] as Block)['bitrate']).toBe(2500);
+  });
+});
+
+/**
+ * Issue #684: the template's 10 Mbit/s `Enc PGM` encode only has consumers when
+ * a recorder, RTMP or SRT output is assigned (the template `SRT Output` it fed
+ * is stripped). Without one it must not be in the flow at all.
+ */
+describe('flow-generator — Enc PGM only when an output uses it (#684)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const linksOf = (links: Link[], blockId: string) =>
+    links.filter((l) => [l['from'], l['to']].some((pad) => String(pad).split(':')[0] === blockId));
+
+  it('drops Enc PGM and its pgm_out link when no output is assigned', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }]);
+
+    await activateStromFlow(production as never, strom as never);
+    const flow = strom.capturedFlows[0]!;
+    const blocks = flow['blocks'] as Block[];
+    const links = flow['links'] as Link[];
+
+    expect(blocks.some((b) => b['name'] === 'Enc PGM')).toBe(false);
+    expect(linksOf(links, 'b370f5d3ce9774e869f262aa5714f7a74')).toEqual([]);
+    // Every link still ends at a block or element that is in the flow.
+    const ids = new Set([
+      ...blocks.map((b) => b['id'] as string),
+      ...(flow['elements'] as Block[]).map((e) => e['id'] as string),
+    ]);
+    for (const l of links) {
+      expect(ids.has(String(l['from']).split(':')[0]!)).toBe(true);
+      expect(ids.has(String(l['to']).split(':')[0]!)).toBe(true);
+    }
+    // The viewer encode is untouched.
+    expect(byName(blocks, 'Enc View')).toBeDefined();
+  });
+
+  it('drops Enc PGM when only a WHEP output is assigned (it feeds from Enc View)', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }]);
+
+    await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-whep-def67890', type: 'output', outputType: whepOutput, name: 'Viewer WHEP', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    expect(byName(blocks, 'Enc PGM')).toBeUndefined();
+  });
+
+  it.each([
+    ['recorder', { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' }],
+    ['SRT', { _id: 'output-srt-11112222', type: 'output', outputType: 'mpegtssrt', name: 'SRT Out', url: 'srt://example:6000', createdAt: '', updatedAt: '' }],
+  ])('keeps Enc PGM, fed from the mixer pgm_out, when a %s output is assigned', async (_label, output) => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }]);
+
+    await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [output] as never);
+    const flow = strom.capturedFlows[0]!;
+    const blocks = flow['blocks'] as Block[];
+    const links = flow['links'] as Link[];
+
+    const encPgm = byName(blocks, 'Enc PGM');
+    expect(encPgm).toBeDefined();
+    const encPgmId = encPgm!['id'] as string;
+    const mixerId = blocks.find((b) => b['block_definition_id'] === 'builtin.vision_mixer')!['id'] as string;
+    expect(feedFor(links, encPgmId)!['from']).toBe(`${mixerId}:pgm_out`);
+    expect(links.some((l) => l['from'] === `${encPgmId}:encoded_out`)).toBe(true);
   });
 });

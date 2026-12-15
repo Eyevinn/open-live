@@ -432,6 +432,20 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     expect(JSON.stringify(res)).not.toContain(PAT);
   });
 
+  it('a TAMS-only production has no Enc PGM encode: TAMS captures from its own encoders (#684)', async () => {
+    const { strom, created } = makeStrom();
+    await activate(makeProduction(), strom);
+    const flow = created[0]!;
+    const encPgm = flow.blocks.find((b) => b['block_definition_id'] === 'builtin.videoenc' && b['name'] === 'Enc PGM');
+    expect(encPgm).toBeUndefined();
+    // Every link still ends at a block or element that is in the flow.
+    const ids = new Set([...flow.blocks, ...flow.elements].map((b) => b['id'] as string));
+    for (const l of flow.links) {
+      expect(ids.has(l.from.split(':')[0]!)).toBe(true);
+      expect(ids.has(l.to.split(':')[0]!)).toBe(true);
+    }
+  });
+
   it('static: snapshot with api_token redacted; the token is only in the TAMS Output blocks', async () => {
     const { strom, created } = makeStrom();
     const res = await activate(makeProduction({}, { connectionId: 'tamsconn-static', retentionS: 14400, container: 'mp4' }), strom);
