@@ -243,7 +243,7 @@ describe('POST /api/v1/config/import/apply', () => {
     expect(byId('storage-connection', ref('stconn-tams-osc'))).toMatchObject({ kind: 'tams', authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway' });
     expect(byId('storage-connection', ref('stconn-clips'))).toMatchObject({ kind: 's3' });
     expect(byId('output', ref('output-tams'))).toMatchObject({
-      outputType: 'tams', connectionId: ref('stconn-tams-static'), tams: { segmentMs: 500, container: 'mpegts' },
+      outputType: 'tams', connectionId: ref('stconn-tams-static'), tams: { segmentMs: 500 },
     });
 
     // Created without secrets: none of the seeded secret values or ciphertexts is stored.

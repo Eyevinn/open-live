@@ -154,7 +154,7 @@ export function seedTamsStorage(): TamsStorageConnectionDoc[] {
 export function seedTamsOutput(): OutputDoc {
   return {
     _id: 'output-tams', type: 'output', name: 'Replay', outputType: 'tams', connectionId: 'stconn-tams-static',
-    tams: { segmentMs: 500, container: 'mpegts' }, createdAt: T, updatedAt: T,
+    tams: { segmentMs: 500 }, createdAt: T, updatedAt: T,
   };
 }
 

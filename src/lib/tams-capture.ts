@@ -19,7 +19,6 @@ import type {
   ProductionSourceAssignment,
   TamsCaptureRun,
   TamsCaptureUnavailableReason,
-  TamsContainer,
   TamsOutputSettings,
 } from '../db/types.js';
 import type { BlockDefinition } from './strom.js';
@@ -30,36 +29,33 @@ export const TAMS_SEGMENT_MS_MIN = 200;
 export const TAMS_SEGMENT_MS_MAX = 10_000;
 export const TAMS_RETENTION_S_MIN = 30;
 export const TAMS_RETENTION_S_MAX = 2_592_000;
-export const TAMS_VIDEO_BITRATE_KBPS_MIN = 500;
-export const TAMS_VIDEO_BITRATE_KBPS_MAX = 50_000;
-export const TAMS_CONTAINERS: readonly TamsContainer[] = ['mpegts', 'mp4'];
-export const DEFAULT_TAMS_CONTAINER: TamsContainer = 'mpegts';
 
 /** Instance defaults (`TAMS_*` env vars), returned as `defaults` by GET (spec §3.2). */
 export interface TamsCaptureDefaults {
   segmentMs: number;
   retentionS: number;
-  videoBitrateKbps: number;
   maxInputs: number;
 }
 
 export function tamsCaptureDefaults(
-  cfg: Pick<typeof config, 'tamsSegmentMs' | 'tamsRetentionS' | 'tamsVideoBitrateKbps' | 'tamsMaxInputs'> = config,
+  cfg: Pick<typeof config, 'tamsSegmentMs' | 'tamsRetentionS' | 'tamsMaxInputs'> = config,
 ): TamsCaptureDefaults {
   return {
     segmentMs: cfg.tamsSegmentMs,
     retentionS: cfg.tamsRetentionS,
-    videoBitrateKbps: cfg.tamsVideoBitrateKbps,
     maxInputs: cfg.tamsMaxInputs,
   };
 }
 
-/** A `tams` output's settings with every absent field filled from the instance defaults (OL-82 spec §3.2 `tamsEffective`). */
+/**
+ * A `tams` output's settings with every absent field filled from the instance
+ * defaults (OL-82 spec §3.2 `tamsEffective`). A stored `container` or
+ * `videoBitrateKbps` from before OL-93 is ignored: capture always writes
+ * MPEG-TS at the storage encode rule's bitrate (`storage-encode-bitrate.ts`).
+ */
 export interface EffectiveTamsOutputSettings {
   segmentMs: number;
   retentionS: number;
-  container: TamsContainer;
-  videoBitrateKbps: number;
 }
 
 export function effectiveTamsOutputSettings(
@@ -69,8 +65,6 @@ export function effectiveTamsOutputSettings(
   return {
     segmentMs: stored?.segmentMs ?? defaults.segmentMs,
     retentionS: stored?.retentionS ?? defaults.retentionS,
-    container: stored?.container ?? DEFAULT_TAMS_CONTAINER,
-    videoBitrateKbps: stored?.videoBitrateKbps ?? defaults.videoBitrateKbps,
   };
 }
 

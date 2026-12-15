@@ -130,8 +130,6 @@ function messages(res: { json: () => { error?: string; issues?: Array<{ message:
 const DEFAULTS = {
   segmentMs: config.tamsSegmentMs,
   retentionS: config.tamsRetentionS,
-  container: 'mpegts',
-  videoBitrateKbps: config.tamsVideoBitrateKbps,
 };
 
 beforeAll(async () => {
@@ -157,7 +155,7 @@ describe('POST /api/v1/outputs (tams)', () => {
   it('creates a tams output and returns the view field by field', async () => {
     const res = await create({
       name: 'Replay 1 s', outputType: 'tams', connectionId: 'stconn-T',
-      tams: { segmentMs: 1000, retentionS: 14400, container: 'mpegts', videoBitrateKbps: 4000 },
+      tams: { segmentMs: 1000, retentionS: 14400 },
     });
     expect(res.statusCode).toBe(201);
     const body = res.json();
@@ -166,14 +164,14 @@ describe('POST /api/v1/outputs (tams)', () => {
     );
     expect(body).toMatchObject({
       name: 'Replay 1 s', outputType: 'tams', connectionId: 'stconn-T',
-      tams: { segmentMs: 1000, retentionS: 14400, container: 'mpegts', videoBitrateKbps: 4000 },
-      tamsEffective: { segmentMs: 1000, retentionS: 14400, container: 'mpegts', videoBitrateKbps: 4000 },
+      tams: { segmentMs: 1000, retentionS: 14400 },
+      tamsEffective: { segmentMs: 1000, retentionS: 14400 },
       // ADR-015 budget: S=1000, M=clamp(1400, 800, 3000)=1400 → low 2500, high 3700.
       expectedDelayMs: { low: 2500, high: 3700 },
     });
     expect(body.id).toMatch(/^output-/);
     const stored = outputs.get(body.id)!;
-    expect(stored.tams).toEqual({ segmentMs: 1000, retentionS: 14400, container: 'mpegts', videoBitrateKbps: 4000 });
+    expect(stored.tams).toEqual({ segmentMs: 1000, retentionS: 14400 });
     expect(stored.url).toBeUndefined();
     expect(stored.rtmp).toBeUndefined();
     // The connection's token never reaches an output response.
@@ -190,10 +188,28 @@ describe('POST /api/v1/outputs (tams)', () => {
   });
 
   it('accepts a partial settings object and retentionS 0', async () => {
-    const res = await create({ name: 'R', outputType: 'tams', connectionId: 'stconn-T', tams: { retentionS: 0, container: 'mp4' } });
+    const res = await create({ name: 'R', outputType: 'tams', connectionId: 'stconn-T', tams: { retentionS: 0 } });
     expect(res.statusCode).toBe(201);
-    expect(res.json().tams).toEqual({ retentionS: 0, container: 'mp4' });
-    expect(res.json().tamsEffective).toEqual({ ...DEFAULTS, retentionS: 0, container: 'mp4' });
+    expect(res.json().tams).toEqual({ retentionS: 0 });
+    expect(res.json().tamsEffective).toEqual({ ...DEFAULTS, retentionS: 0 });
+    expect(res.json()).not.toHaveProperty('warnings');
+  });
+
+  // OL-93 (issue #683): container and videoBitrateKbps are no longer settings.
+  // For one release any value is accepted, never stored, and named in `warnings`.
+  it.each([
+    [{ container: 'mp4', videoBitrateKbps: 8000 }, ['container', 'videoBitrateKbps']],
+    [{ container: 'mkv' }, ['container']],
+    [{ videoBitrateKbps: 499 }, ['videoBitrateKbps']],
+    [{ videoBitrateKbps: null }, ['videoBitrateKbps']],
+  ])('accepts and ignores the removed settings %j, with a warning each (OL-93)', async (removed, keys) => {
+    const res = await create({ name: 'R', outputType: 'tams', connectionId: 'stconn-T', tams: { segmentMs: 1000, ...removed } });
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.tams).toEqual({ segmentMs: 1000 });
+    expect(body.tamsEffective).toEqual({ ...DEFAULTS, segmentMs: 1000 });
+    expect(body.warnings).toEqual(keys.map((k) => `tams.${k} is no longer a setting and was ignored`));
+    expect(outputs.get(body.id)!.tams).toEqual({ segmentMs: 1000 });
   });
 
   it('computes expectedDelayMs at both clamp edges', async () => {
@@ -234,9 +250,6 @@ describe('POST /api/v1/outputs (tams)', () => {
     [{ retentionS: 29 }],
     [{ retentionS: 2_592_001 }],
     [{ retentionS: -1 }],
-    [{ videoBitrateKbps: 499 }],
-    [{ videoBitrateKbps: 50_001 }],
-    [{ container: 'mkv' }],
     [{ unknownKey: 1 }],
   ])('400s for out-of-range or unknown settings %j (AC2)', async (tams) => {
     const res = await create({ name: 'R', outputType: 'tams', connectionId: 'stconn-T', tams });
@@ -307,17 +320,41 @@ describe('GET /api/v1/outputs (tams)', () => {
 
 describe('PATCH /api/v1/outputs/:id (tams)', () => {
   it('sets, keeps and clears settings field by field; appliesFrom is now when no production is on air', async () => {
-    outputs.set('output-t', tamsOutput('output-t', { segmentMs: 500, retentionS: 3600, container: 'mp4' }));
+    outputs.set('output-t', tamsOutput('output-t', { segmentMs: 500, retentionS: 3600 }));
     const res = await patch('output-t', { name: 'Renamed', tams: { segmentMs: 2000, retentionS: null } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
       name: 'Renamed',
-      tams: { segmentMs: 2000, container: 'mp4' },
-      tamsEffective: { ...DEFAULTS, segmentMs: 2000, container: 'mp4' },
+      tams: { segmentMs: 2000 },
+      tamsEffective: { ...DEFAULTS, segmentMs: 2000 },
       appliesFrom: 'now',
     });
-    expect(outputs.get('output-t')!.tams).toEqual({ segmentMs: 2000, container: 'mp4' });
+    expect(res.json()).not.toHaveProperty('warnings');
+    expect(outputs.get('output-t')!.tams).toEqual({ segmentMs: 2000 });
     expect(outputs.get('output-t')!.outputType).toBe('tams');
+  });
+
+  it('drops a pre-OL-93 stored container and bitrate: ignored on read, gone after the next save', async () => {
+    const legacy = { segmentMs: 500, container: 'mp4', videoBitrateKbps: 8000 } as OutputDoc['tams'];
+    outputs.set('output-t', tamsOutput('output-t', legacy));
+    const read = await app.inject({ method: 'GET', url: '/api/v1/outputs/output-t', headers: AUTH });
+    expect(read.json().tams).toEqual({ segmentMs: 500 });
+    expect(read.json().tamsEffective).toEqual({ ...DEFAULTS, segmentMs: 500 });
+    const res = await patch('output-t', { name: 'Renamed' });
+    expect(res.statusCode).toBe(200);
+    expect(outputs.get('output-t')!.tams).toEqual({ segmentMs: 500 });
+  });
+
+  it('accepts and ignores the removed settings, null included, with warnings (OL-93)', async () => {
+    outputs.set('output-t', tamsOutput('output-t', { segmentMs: 500 }));
+    const res = await patch('output-t', { tams: { container: null, videoBitrateKbps: 6000, retentionS: 60 } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().tams).toEqual({ segmentMs: 500, retentionS: 60 });
+    expect(res.json().warnings).toEqual([
+      'tams.container is no longer a setting and was ignored',
+      'tams.videoBitrateKbps is no longer a setting and was ignored',
+    ]);
+    expect(outputs.get('output-t')!.tams).toEqual({ segmentMs: 500, retentionS: 60 });
   });
 
   it('accepts an edit while an active production uses it, with appliesFrom next-activation', async () => {
@@ -414,7 +451,7 @@ describe('GET /api/v1/outputs/tams-defaults', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({
       defaults: { ...DEFAULTS, maxInputs: config.tamsMaxInputs },
-      ranges: { segmentMs: [200, 10_000], retentionS: [30, 2_592_000], videoBitrateKbps: [500, 50_000] },
+      ranges: { segmentMs: [200, 10_000], retentionS: [30, 2_592_000] },
       capability: { state: 'ok' },
     });
     // A static route: never resolved as an output id.

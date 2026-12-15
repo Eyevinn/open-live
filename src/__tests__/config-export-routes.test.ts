@@ -172,7 +172,7 @@ describe('GET /api/v1/config/export', () => {
     expect(byRef(file.storage, 'stconn-tams-osc')).toMatchObject({ kind: 'tams', authMode: 'osc', oscServiceId: 'eyevinn-tams-gateway', secretSet: false });
     expect(byRef(file.storage, 'stconn-clips')['kind']).toBe('s3');
     expect(byRef(file.outputs, 'output-tams')).toEqual({
-      ref: 'output-tams', name: 'Replay', outputType: 'tams', storageRef: 'stconn-tams-static', tams: { segmentMs: 500, container: 'mpegts' },
+      ref: 'output-tams', name: 'Replay', outputType: 'tams', storageRef: 'stconn-tams-static', tams: { segmentMs: 500 },
     });
   });
 

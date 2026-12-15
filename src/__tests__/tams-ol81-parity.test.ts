@@ -130,6 +130,12 @@ interface Case {
  *    and `capture: true` on video_in_0 (src-cam1) and video_in_2 (src-cam2);
  *  - `tamsCapture { enabled, connectionId: conn-static, program: false, segmentMs: 500, container: mp4,
  *    videoBitrateKbps: 6000 }` and `capture: true` on video_in_1 (src-cam2) and video_in_2 (__test1__).
+ *
+ * OL-93 (issue #683) then removed `container` and `videoBitrateKbps` as
+ * settings. The second case keeps them in the stored output (a document saved
+ * before OL-93) and its expected flow is the OL-81 fixture with the OL-93 delta
+ * applied ({@link withOl93Delta}): it activates as MPEG-TS at the storage
+ * encode rule's bitrate, 4000 for 1280x720 @ 30000/1001.
  */
 const CASES: Record<string, Case> = {
   'osc-program-two-sources': {
@@ -150,7 +156,8 @@ const CASES: Record<string, Case> = {
       { sourceId: '__test1__', mixerInput: 'video_in_2' },
     ],
     connectionId: 'stconn-static',
-    tams: { segmentMs: 500, container: 'mp4', videoBitrateKbps: 6000 },
+    // Pre-OL-93 fields, as a stored document may still carry them: ignored.
+    tams: { segmentMs: 500, container: 'mp4', videoBitrateKbps: 6000 } as TamsOutputSettings,
     feeds: { program: false, sources: ['__test1__', 'src-cam2'] },
   },
 };
@@ -159,6 +166,19 @@ const OL81 = JSON.parse(readFileSync(new URL('./fixtures/tams-ol81-parity.json',
   string,
   { flow: unknown; tamsCaptureRun: Record<string, unknown>; warnings: unknown[] }
 >;
+/**
+ * The OL-81 flow with OL-93 applied: every TAMS Output writes `mpegts`, and
+ * every TAMS video encode runs at the storage encode rule's `kbps`.
+ */
+function withOl93Delta(flow: unknown, kbps: number): unknown {
+  const f = structuredClone(flow) as { blocks: Array<{ id: string; block_definition_id: string; properties: Record<string, unknown> }> };
+  for (const b of f.blocks) {
+    if (b.block_definition_id === 'builtin.tams_output') b.properties['container'] = 'mpegts';
+    if (b.block_definition_id === 'builtin.videoenc' && b.id.startsWith('b-tams-')) b.properties['bitrate'] = kbps;
+  }
+  return f;
+}
+
 /** OL-81 connection id → the OL-82 storage connection it became. */
 const CONNECTION_IDS: Record<string, string> = { 'conn-osc': 'stconn-osc', 'conn-static': 'stconn-static' };
 
@@ -167,7 +187,7 @@ let activateStromFlow: typeof import('../lib/flow-generator.js').activateStromFl
 beforeAll(async () => {
   const { config } = await import('../config.js');
   Object.assign(config as object, {
-    oscPat: 'pat', trustedTamsHosts: [], tamsMaxInputs: 4, tamsSegmentMs: 1000, tamsRetentionS: 0, tamsVideoBitrateKbps: 4000,
+    oscPat: 'pat', trustedTamsHosts: [], tamsMaxInputs: 4, tamsSegmentMs: 1000, tamsRetentionS: 0,
   });
   ({ activateStromFlow } = await import('../lib/flow-generator.js'));
 });
@@ -198,7 +218,7 @@ describe('OL-82 builds the same Strom flow as OL-81 for the same choice (AC3)', 
 
     const expected = OL81[name]!;
     expect(created).toHaveLength(1);
-    expect(normalize(created[0])).toEqual(expected.flow);
+    expect(normalize(created[0])).toEqual(withOl93Delta(expected.flow, 4000));
     expect(res.warnings).toEqual(expected.warnings);
     expect(res.tamsCaptureRun).toEqual({
       ...expected.tamsCaptureRun,
