@@ -20,6 +20,7 @@
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { expectEveryLinkEndpointInFlow } from './fixtures/flow-links.js';
 import type { OutputDoc, OutputFeeds, ProductionDoc, TamsOutputSettings, TamsStorageConnectionDoc, TamsCredentialKey } from '../db/types.js';
 
 process.env['STORAGE_CONNECTION_KEY'] = Buffer.alloc(32, 9).toString('base64');
@@ -432,6 +433,16 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     expect(JSON.stringify(res)).not.toContain(PAT);
   });
 
+  it('a TAMS-only production has no Enc PGM encode: TAMS captures from its own encoders (#684)', async () => {
+    const { strom, created } = makeStrom();
+    await activate(makeProduction(), strom);
+    const flow = created[0]!;
+    const encPgm = flow.blocks.find((b) => b['block_definition_id'] === 'builtin.videoenc' && b['name'] === 'Enc PGM');
+    expect(encPgm).toBeUndefined();
+    // Every link still ends at a block or element that is in the flow.
+    expectEveryLinkEndpointInFlow(flow);
+  });
+
   it('static: snapshot with api_token redacted; the token is only in the TAMS Output blocks', async () => {
     const { strom, created } = makeStrom();
     // A pre-OL-93 stored output: `container: mp4` and a bitrate, both ignored (issue #683 AC4).
@@ -454,20 +465,39 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     expect(strom.osc.setPat).not.toHaveBeenCalled();
   });
 
-  it.each([
+  const OL93_CASES = [
     // 1280x720 @ 29.97: no change from before OL-93 (issue #683 AC1).
     ['1280x720', '30000/1001', 4000],
     ['1920x1080', '50', 13_300],
     ['3840x2160', '60', 40_000],
-  ])('OL-93: TAMS program and inputs encode at the storage encode rule for %s @ %s; Enc PGM keeps the production bitrate', async (res, fps, kbps) => {
-    const { strom, created } = makeStrom();
-    await activate(makeProduction({ values: { pgm_resolution: res, pgm_framerate: fps, bitrate: 6000 } } as Partial<ProductionDoc>), strom);
-    const flow = created[0]!;
+  ] as const;
+  const expectTamsStorageBitrate = (flow: Flow, kbps: number) => {
     const vencs = flow.blocks.filter((b) => isTams(b['id']) && b['block_definition_id'] === 'builtin.videoenc');
     expect(vencs.map((b) => b['id'])).toEqual(['b-tams-pgm-venc-1a2b3c4d', 'b-tams-venc-0-1a2b3c4d', 'b-tams-venc-2-1a2b3c4d']);
     for (const b of vencs) expect((b['properties'] as Record<string, unknown>)['bitrate']).toBe(kbps);
-    const encPgm = flow.blocks.find((b) => b['name'] === 'Enc PGM')!;
-    expect((encPgm['properties'] as Record<string, unknown>)['bitrate']).toBe(6000);
+  };
+
+  it.each(OL93_CASES)('OL-93: TAMS program and inputs encode at the storage encode rule for %s @ %s; a TAMS-only production has no Enc PGM', async (res, fps, kbps) => {
+    const { strom, created } = makeStrom();
+    await activate(makeProduction({ values: { pgm_resolution: res, pgm_framerate: fps, bitrate: 6000 } } as Partial<ProductionDoc>), strom);
+    const flow = created[0]!;
+    expectTamsStorageBitrate(flow, kbps);
+    // Nothing but TAMS is assigned, so the template's Enc PGM is dropped (#684).
+    expect(flow.blocks.find((b) => b['name'] === 'Enc PGM')).toBeUndefined();
+  });
+
+  it.each(OL93_CASES)('OL-93: with a recorder also assigned at %s @ %s, TAMS keeps the storage encode rule and Enc PGM keeps the production bitrate', async (res, fps, kbps) => {
+    const { strom, created } = makeStrom();
+    const production = makeProduction({ values: { pgm_resolution: res, pgm_framerate: fps, bitrate: 6000 } } as Partial<ProductionDoc>);
+    // A recorder feeds from Enc PGM, so it stays in the flow (#684).
+    outputs.set('output-rec-ol93', { _id: 'output-rec-ol93', type: 'output', outputType: 'recording', name: 'VOD', createdAt: '', updatedAt: '' } as OutputDoc);
+    production.outputAssignments = [...(production.outputAssignments ?? []), { outputId: 'output-rec-ol93' }] as ProductionDoc['outputAssignments'];
+    await activate(production, strom);
+    const flow = created[0]!;
+    expectTamsStorageBitrate(flow, kbps);
+    const encPgm = flow.blocks.find((b) => b['name'] === 'Enc PGM');
+    expect(encPgm).toBeDefined();
+    expect((encPgm!['properties'] as Record<string, unknown>)['bitrate']).toBe(6000);
   });
 
   it('A17: every input goes from its queue straight to its own encoder, at its own size (no scaling block)', async () => {
