@@ -1155,6 +1155,11 @@ export async function activateStromFlow(
           srt_uri: source.address || 'srt://127.0.0.1:5005?mode=caller',
           latency: source.latency ?? 125,
           ...(selectedAudio > 0 && { num_audio_tracks: selectedAudio + 1, map_audio_by_pid: true }),
+          // Strom 0.8.4's arrival retiming grays out decoded video in bursts of up to
+          // 2 s, every few seconds (Eyevinn/strom#1325). Off, tsdemux anchors once on
+          // the first packet, which can stamp a feed ahead after a stale start
+          // (Eyevinn/strom#813). A Strom without the property ignores it.
+          ...(source.streamType !== 'efp' && { arrival_retiming: false }),
         },
         position: { x: COL_INPUT, y: yPos },
       });

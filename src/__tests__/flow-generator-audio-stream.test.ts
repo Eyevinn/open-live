@@ -147,6 +147,7 @@ describe('activateStromFlow — audio-stream selection clamp + warning (#516)', 
     expect(absentShape.inputBlocks[0]!['properties']).toEqual({
       srt_uri: 'srt://192.0.2.10:9000?mode=caller',
       latency: 125,
+      arrival_retiming: false,
     });
     expect(absentShape.inputLinks.map((l) => l.from).sort()).toEqual([
       expect.stringMatching(/:audio_out_0$/),
@@ -245,6 +246,7 @@ describe('activateStromFlow — audio-stream selection applied on a PID-ordering
       latency: 125,
       num_audio_tracks: 3,
       map_audio_by_pid: true,
+      arrival_retiming: false,
     });
 
     // The selected stream feeds the per-source audio offset; nothing else changes downstream.
