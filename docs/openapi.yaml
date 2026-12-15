@@ -458,6 +458,35 @@ components:
             and `efp` sources (400 otherwise). Applied at the next activation; a
             value that cannot be applied is clamped to the first stream and
             reported as an `audio-stream-not-applied` activation warning (#516).
+        audioTracks:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 0
+          description: >-
+            Multi-track audio (issue #681): the 0-based audio elementary streams
+            this source brings into a production, in strip order, each on its
+            own audio mixer channel labelled `<source name> · <track label>`.
+            Absent means one track, `audioStreamIndex` (else 0), exactly as
+            before. Only valid for `srt` sources, and for `efp` with a single
+            entry (400 otherwise). Writing it also sets `audioStreamIndex` to its
+            first entry; sending it together with `audioStreamIndex` is a 400, as
+            is a repeated index. A track that cannot be applied is clamped to the
+            first stream and reported as its own `audio-stream-not-applied`
+            activation warning. Applied at the next activation.
+        audioTrackLabels:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 64
+          description: >-
+            Optional strip label per `audioTracks` entry, same length and order
+            (400 otherwise), e.g. `Commentary`, `English`. An empty label shows as
+            `A<index + 1>`. Requires `audioTracks` (stored or in the same request).
         liveIngest:
           type: object
           description: >-
@@ -515,6 +544,35 @@ components:
             and `efp` sources (400 otherwise). Applied at the next activation; a
             value that cannot be applied is clamped to the first stream and
             reported as an `audio-stream-not-applied` activation warning (#516).
+        audioTracks:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 0
+          description: >-
+            Multi-track audio (issue #681): the 0-based audio elementary streams
+            this source brings into a production, in strip order, each on its
+            own audio mixer channel labelled `<source name> · <track label>`.
+            Absent means one track, `audioStreamIndex` (else 0), exactly as
+            before. Only valid for `srt` sources, and for `efp` with a single
+            entry (400 otherwise). Writing it also sets `audioStreamIndex` to its
+            first entry; sending it together with `audioStreamIndex` is a 400, as
+            is a repeated index. A track that cannot be applied is clamped to the
+            first stream and reported as its own `audio-stream-not-applied`
+            activation warning. Applied at the next activation.
+        audioTrackLabels:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 64
+          description: >-
+            Optional strip label per `audioTracks` entry, same length and order
+            (400 otherwise), e.g. `Commentary`, `English`. An empty label shows as
+            `A<index + 1>`. Requires `audioTracks` (stored or in the same request).
 
     SourcePatch:
       type: object
@@ -543,6 +601,46 @@ components:
             and `efp` sources (400 otherwise). Applied at the next activation; a
             value that cannot be applied is clamped to the first stream and
             reported as an `audio-stream-not-applied` activation warning (#516).
+        audioTracks:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 0
+          description: >-
+            Multi-track audio (issue #681): the 0-based audio elementary streams
+            this source brings into a production, in strip order, each on its
+            own audio mixer channel labelled `<source name> · <track label>`.
+            Absent means one track, `audioStreamIndex` (else 0), exactly as
+            before. Only valid for `srt` sources, and for `efp` with a single
+            entry (400 otherwise). Writing it also sets `audioStreamIndex` to its
+            first entry; sending it together with `audioStreamIndex` is a 400, as
+            is a repeated index. A track that cannot be applied is clamped to the
+            first stream and reported as its own `audio-stream-not-applied`
+            activation warning. Applied at the next activation. On PATCH,
+            sending `audioStreamIndex` alone clears `audioTracks` and
+            `audioTrackLabels`, sending `audioTracks` without
+            `audioTrackLabels` clears the labels, and a `streamType` change to
+            anything but `srt`/`efp` clears both. A PATCH that changes the
+            source's effective track list (`audioTracks`, an `audioStreamIndex`
+            that clears a stored `audioTracks`, or a `streamType` change that
+            drops one) is a 409 while the source is assigned to an activating or
+            active production, because the running flow keeps its channel
+            numbering. Labels-only changes, resending the same list, and an
+            `audioStreamIndex` change on a source without `audioTracks` are
+            allowed while live.
+        audioTrackLabels:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            maxLength: 64
+          description: >-
+            Optional strip label per `audioTracks` entry, same length and order
+            (400 otherwise), e.g. `Commentary`, `English`. An empty label shows as
+            `A<index + 1>`. Requires `audioTracks` (stored or in the same request).
 
     # ── Graphic ─────────────────────────────────────────────────────────────────
 
@@ -1161,6 +1259,17 @@ components:
         audioStreamIndex:
           type: integer
           minimum: 0
+        audioTracks:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          description: SRT/EFP only. The source's selected audio tracks (issue #681); same rules as on `Source`.
+        audioTrackLabels:
+          type: array
+          items:
+            type: string
+          description: Per-track labels, one per `audioTracks` entry.
         auth:
           type: object
           description: HTML sources only. The header value is never written (see `secretSet`); a profile's id and status are not written.
@@ -2339,9 +2448,11 @@ components:
     AudioStreamNotAppliedWarning:
       type: object
       description: >-
-        A source's `audioStreamIndex` was not applied on one input; the input
-        was built on the first audio stream instead (issue #516). One warning
-        per affected `mixerInput`.
+        A source's selected audio stream was not applied on one input; that
+        channel was built on the first audio stream instead (issue #516). One
+        warning per affected `mixerInput`, and for a source with `audioTracks`
+        one per track that cannot be applied (issue #681); the other tracks
+        still play.
       required: [type, sourceId, mixerInput, requestedIndex, appliedIndex, reason, message]
       properties:
         type:
@@ -2355,7 +2466,9 @@ components:
         requestedIndex:
           type: integer
           minimum: 1
-          description: The source's effective `audioStreamIndex` (0-based).
+          description: >-
+            The stream that was not applied (0-based): the source's effective
+            `audioStreamIndex`, or the `audioTracks` entry this warning is about.
         appliedIndex:
           type: integer
           enum: [0]
@@ -3391,7 +3504,9 @@ paths:
         '409':
           description: >-
             Hostless SRT listener port is already held by another source or output, or no
-            port is free in the range for a port-0 assignment request
+            port is free in the range for a port-0 assignment request; or the patch changes
+            the source's audio track list (see `SourcePatch.audioTracks`) while the source
+            is assigned to an activating or active production (issue #681)
           content:
             application/json:
               schema:
@@ -5245,9 +5360,31 @@ paths:
                       type: string
                     label:
                       type: string
+                      description: >-
+                        Strip label. For a source with `audioTracks` (issue #681)
+                        `<source name> · <track label>`, the track label being the
+                        `audioTrackLabels` entry or `A<index + 1>`; otherwise the
+                        source name (or `Guest N` / the joined guest's name).
                     mixerInput:
                       type: string
                       nullable: true
+                    track:
+                      type: integer
+                      minimum: 0
+                      nullable: true
+                      description: >-
+                        0-based audio stream index this channel carries (issue
+                        #681): an `audioTracks` entry, else the source's
+                        `audioStreamIndex` (or 0). `null` for `main` and for a
+                        channel no source resolves to. All channels of one
+                        `mixerInput` follow its cut together under `AFV_SET`.
+                    trackLabel:
+                      type: string
+                      nullable: true
+                      description: >-
+                        Track part of the label (`audioTrackLabels` entry or
+                        `A<index + 1>`) for a source with `audioTracks`; `null`
+                        otherwise.
 
   /api/v1/productions/{id}/audio/{elementId}:
     parameters:

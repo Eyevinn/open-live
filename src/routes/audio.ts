@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { getDb, getGuestInvitesDb, getGuestSessionsDb } from '../db/index.js';
-import { loadAudioChannels } from '../lib/audio-channels.js';
+import { audioChannelLabel, loadAudioChannels } from '../lib/audio-channels.js';
 import { guestSlotDefaultLabel } from '../lib/guest-slot-label.js';
 import { StromClient, StromPropertiesRejectedError } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
@@ -88,10 +88,14 @@ const audioRoutes: FastifyPluginAsync = async (fastify) => {
         // carrying a `returnFeed` whose source resolves to streamType 'whip'. Plain
         // WHIP inputs (no returnFeed) and every other source keep their own name.
         const guestWhipChannels = new Set<number>();
+        // The stream index and track label of each channel (issue #681).
+        const audioChannelTrackMap = new Map<number, { track: number; trackLabel: string | null }>();
         try {
-          for (const { channel, assignment, source } of await loadAudioChannels(doc.sources ?? [])) {
-            audioChannelNameMap.set(channel, source.name);
+          for (const c of await loadAudioChannels(doc.sources ?? [])) {
+            const { channel, assignment, source } = c;
+            audioChannelNameMap.set(channel, audioChannelLabel(source.name, c));
             audioChannelMixerInputMap.set(channel, assignment.mixerInput);
+            audioChannelTrackMap.set(channel, { track: c.track, trackLabel: c.trackLabel ?? null });
             if (assignment.returnFeed && source.streamType === 'whip') {
               guestWhipChannels.add(channel);
             }
@@ -143,11 +147,12 @@ const audioRoutes: FastifyPluginAsync = async (fastify) => {
                 ?? (mixerInput ? guestSlotDefaultLabel(doc, mixerInput) : undefined)
                 ?? chLabel ?? audioChannelNameMap.get(i) ?? `Ch ${chIdx}`)
             : (audioChannelNameMap.get(i) ?? chLabel ?? `Ch ${chIdx}`);
-          return { id: `ch${chIdx}`, elementId: `ch${chIdx}`, blockId: mixerBlock.id, label, mixerInput };
+          const { track, trackLabel } = audioChannelTrackMap.get(i) ?? { track: null, trackLabel: null };
+          return { id: `ch${chIdx}`, elementId: `ch${chIdx}`, blockId: mixerBlock.id, label, mixerInput, track, trackLabel };
         });
 
         // MAIN is always the master output strip of the mixer
-        const main = { id: 'main', elementId: 'main', blockId: mixerBlock.id, label: 'MAIN', mixerInput: null };
+        const main = { id: 'main', elementId: 'main', blockId: mixerBlock.id, label: 'MAIN', mixerInput: null, track: null, trackLabel: null };
 
         return reply.send([...channels, main]);
       } catch (err) {
