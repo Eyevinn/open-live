@@ -47,7 +47,7 @@ function makeStromClient(blockIds: string[] = ALL_BLOCKS) {
 
 type Assignment = { sourceId: string; mixerInput: string; record?: 'transcode'; returnFeed?: { synced: 'program-minus' } };
 
-function production(sources: Assignment[], outputAssignments?: unknown[]) {
+function production(sources: Assignment[], outputAssignments?: unknown[], values: Record<string, unknown> = {}) {
   return {
     ...(outputAssignments ? { outputAssignments } : {}),
     _id: 'prod-iso-1',
@@ -57,7 +57,7 @@ function production(sources: Assignment[], outputAssignments?: unknown[]) {
     status: 'inactive',
     sources,
     graphicAssignments: [],
-    values: {},
+    values,
     pipeline: { stromConfig: null, status: 'stopped' },
     graphics: [],
     macros: [],
@@ -84,12 +84,12 @@ type Flow = {
 
 async function activate(
   sources: Assignment[],
-  opts: { blocks?: string[]; outputs?: unknown[]; outputAssignments?: unknown[] } = {},
+  opts: { blocks?: string[]; outputs?: unknown[]; outputAssignments?: unknown[]; values?: Record<string, unknown> } = {},
 ) {
   const { activateStromFlow } = await import('../lib/flow-generator.js');
   const strom = makeStromClient(opts.blocks);
   const result = await activateStromFlow(
-    production(sources, opts.outputAssignments) as never,
+    production(sources, opts.outputAssignments, opts.values) as never,
     strom as never,
     'http://localhost:7000',
     (opts.outputs ?? [recordingOutput]) as never,
@@ -162,6 +162,7 @@ describe('one Live Recorder per recorded input (spec §4.3)', () => {
 
   it('sets the recorder and encoder properties from the spec and the env', async () => {
     process.env['RECORDING_SEGMENT_SECS'] = '300';
+    // No longer read (OL-93): the encode follows the storage encode rule.
     process.env['RECORDING_INPUT_VIDEO_BITRATE_KBPS'] = '2500';
     const { flow } = await activate(sources);
     const rec = flow.blocks.find((b) => String(b['id']).startsWith('b-inrec-1-'))!;
@@ -175,11 +176,28 @@ describe('one Live Recorder per recorded input (spec §4.3)', () => {
     });
     const venc = flow.blocks.find((b) => String(b['id']).startsWith('b-inrec-venc-1-'))!;
     expect(venc['block_definition_id']).toBe('builtin.videoenc');
-    expect(venc['properties']).toEqual({ codec: 'h264', bitrate: 2500, keyframe_interval: 60 });
+    // Default 1280x720, frame rate unset (= 30): the rule's 4000, as before OL-93.
+    expect(venc['properties']).toEqual({ codec: 'h264', bitrate: 4000, keyframe_interval: 60 });
     for (const q of flow.elements.filter((e) => /^e-inrec-[va]q-/.test(String(e['id'])))) {
       expect(q['element_type']).toBe('queue');
       expect(q['properties']).toMatchObject({ leaky: 'downstream', 'max-size-time': 1_000_000_000 });
     }
+  });
+
+  it.each([
+    ['1920x1080', undefined, 8000],
+    ['1920x1080', '50', 13_300],
+    ['3840x2160', '60', 40_000],
+  ])('encodes each recorded input at the storage encode rule for %s @ %s fps (OL-93)', async (pgmRes, fps, kbps) => {
+    const { flow } = await activate(sources, {
+      values: { pgm_resolution: pgmRes, ...(fps !== undefined ? { pgm_framerate: fps } : {}), bitrate: 6000 },
+    });
+    const vencs = flow.blocks.filter((b) => String(b['id']).startsWith('b-inrec-venc-'));
+    expect(vencs).toHaveLength(2);
+    for (const v of vencs) expect((v['properties'] as Record<string, unknown>)['bitrate']).toBe(kbps);
+    // Program streams and the S3 program recording keep the production bitrate.
+    const encPgm = flow.blocks.find((b) => b['name'] === 'Enc PGM')!;
+    expect((encPgm['properties'] as Record<string, unknown>)['bitrate']).toBe(6000);
   });
 
   it('omits max_size_time_secs with RECORDING_SEGMENT_SECS=0', async () => {
@@ -315,19 +333,22 @@ describe('planInputRecordings', () => {
   });
 });
 
-describe('RECORDING_MAX_INPUTS / RECORDING_INPUT_VIDEO_BITRATE_KBPS parsing (spec §10.1)', () => {
-  it('defaults to 8 and 4000', async () => {
+describe('RECORDING_MAX_INPUTS parsing (spec §10.1)', () => {
+  it('defaults to 8', async () => {
     const { config } = await import('../config.js');
     expect(config.recordingMaxInputs).toBe(8);
-    expect(config.recordingInputVideoBitrateKbps).toBe(4000);
+  });
+
+  it('no longer reads RECORDING_INPUT_VIDEO_BITRATE_KBPS (OL-93): even an out-of-range value starts', async () => {
+    process.env['RECORDING_INPUT_VIDEO_BITRATE_KBPS'] = '499';
+    const { config } = await import('../config.js');
+    expect(config).not.toHaveProperty('recordingInputVideoBitrateKbps');
   });
 
   it.each([
     ['RECORDING_MAX_INPUTS', '17'],
     ['RECORDING_MAX_INPUTS', '-1'],
     ['RECORDING_MAX_INPUTS', 'four'],
-    ['RECORDING_INPUT_VIDEO_BITRATE_KBPS', '499'],
-    ['RECORDING_INPUT_VIDEO_BITRATE_KBPS', '50001'],
   ])('fails startup on %s=%s', async (name, value) => {
     process.env[name] = value;
     await expect(import('../config.js')).rejects.toThrow(name);

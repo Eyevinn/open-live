@@ -10,6 +10,16 @@
 gateway or Open Replay.
 **Status**: Proposed, 2026-12-02
 
+> **Amended by OL-93 (Eyevinn/open-live#683, 2026-12-15).** `container` and `videoBitrateKbps` are
+> no longer `tams` output settings, and `TAMS_VIDEO_BITRATE_KBPS` is no longer read. Capture always
+> writes MPEG-TS, and every capture encode (program and inputs) runs at the storage encode rule's
+> bitrate, derived from the production's `pgm_resolution` and `pgm_framerate`
+> (`src/lib/storage-encode-bitrate.ts`; see `iso-input-recording.md` §10.1). For one release an API
+> request may still send either field: it is accepted with any value (including `null`), never
+> stored, and the POST/PATCH response carries `warnings`; a later release returns 400. A stored
+> output or a config file that still has them loads; the fields are ignored and dropped on the next
+> save. The examples below show the shapes after OL-93.
+
 Checked against open-live `469256a` (main). File references are to that commit.
 
 ## 1. Problem Statement
@@ -202,7 +212,7 @@ production id), so sharing an output shares settings only.
 { "id": "output-…", "name": "Replay 1 s", "outputType": "tams",
   "connectionId": "stconn-…",
   "tams": { "segmentMs": 1000, "retentionS": 14400 },
-  "tamsEffective": { "segmentMs": 1000, "retentionS": 14400, "container": "mpegts", "videoBitrateKbps": 4000 },
+  "tamsEffective": { "segmentMs": 1000, "retentionS": 14400 },
   "expectedDelayMs": { "low": 2500, "high": 3700 },
   "createdAt": "…", "updatedAt": "…" }
 ```
@@ -216,7 +226,7 @@ no `url`, `rtmp` or `status`.
 
 ```json
 { "name": "Replay 1 s", "outputType": "tams", "connectionId": "stconn-…",
-  "tams": { "segmentMs": 1000, "retentionS": 14400, "container": "mpegts", "videoBitrateKbps": 4000 } }
+  "tams": { "segmentMs": 1000, "retentionS": 14400 } }
 ```
 
 | Field | Rule |
@@ -225,8 +235,7 @@ no `url`, `rtmp` or `status`.
 | `tams` | Optional object; every field optional (absent = instance default). |
 | `tams.segmentMs` | integer 200 to 10 000 (default `TAMS_SEGMENT_MS`). |
 | `tams.retentionS` | integer, 0 or 30 to 2 592 000 (default `TAMS_RETENTION_S`). |
-| `tams.container` | `mpegts` \| `mp4` (default `mpegts`). |
-| `tams.videoBitrateKbps` | integer 500 to 50 000 (default `TAMS_VIDEO_BITRATE_KBPS`). |
+| `tams.container`, `tams.videoBitrateKbps` | Removed by OL-93. Accepted with any value for one release, never stored; the response carries `warnings: ["tams.<field> is no longer a setting and was ignored"]`. |
 | `url`, `rtmp` | Refused on `tams` (`400`). |
 
 Refusals (`400`): `connectionId is required on a tams output`; `Storage connection not found`;
@@ -255,8 +264,8 @@ removed from every idle production (`IDLE_PRODUCTION_STATUSES`) by the existing 
 What Studio needs for the Outputs form before an output exists:
 
 ```json
-{ "defaults": { "segmentMs": 1000, "retentionS": 0, "container": "mpegts", "videoBitrateKbps": 4000, "maxInputs": 4 },
-  "ranges": { "segmentMs": [200, 10000], "retentionS": [30, 2592000], "videoBitrateKbps": [500, 50000] },
+{ "defaults": { "segmentMs": 1000, "retentionS": 0, "maxInputs": 4 },
+  "ranges": { "segmentMs": [200, 10000], "retentionS": [30, 2592000] },
   "capability": { "state": "ok" | "missing" | "unknown", "reason": "…" } }
 ```
 
@@ -355,8 +364,8 @@ to several productions" would fail at the second activation with `409`.
 {
   "outputId": "output-…" ,
   "feeds": { "program": true, "sources": ["src-a", "src-b"] },
-  "settings": { "segmentMs": 1000, "retentionS": 14400, "container": "mpegts", "videoBitrateKbps": 4000, "connectionId": "stconn-…" },
-  "defaults": { "segmentMs": 1000, "retentionS": 0, "videoBitrateKbps": 4000, "maxInputs": 4 },
+  "settings": { "segmentMs": 1000, "retentionS": 14400, "connectionId": "stconn-…" },
+  "defaults": { "segmentMs": 1000, "retentionS": 0, "maxInputs": 4 },
   "expectedDelayMs": { "low": 2500, "high": 3700 },
   "capability": { "state": "ok", "reason": null },
   "status": { "state": "capturing", "reason": null, "segmentMs": 1000, "connectionId": "stconn-…", "outputId": "output-…", "flows": [ … ] }
@@ -434,8 +443,7 @@ export type OutputType = 'mpegtssrt' | 'efpsrt' | 'whep' | 'recording' | 'rtmp' 
 export interface TamsOutputSettings {
   segmentMs?: number;        // 200 to 10 000
   retentionS?: number;       // 0 or 30 to 2 592 000
-  container?: TamsContainer; // 'mpegts' | 'mp4'
-  videoBitrateKbps?: number; // 500 to 50 000
+  // container / videoBitrateKbps: removed by OL-93 (ignored if still stored)
 }
 
 // OutputDoc additions:
@@ -560,7 +568,8 @@ removed rather than versioned.
     saved before OL-84, e.g. v0.10.0) is optional and ignored on import, and no longer written.
 - `OutputItemSchema`: `outputType` gains `tams`; a `tams` item has `storageRef` (**required**, a
   `tams` storage item of the file or matched on the instance) and `tams` (`segmentMs?`,
-  `retentionS?`, `container?`, `videoBitrateKbps?`, same ranges). `tams` outputs go in `outputs`,
+  `retentionS?`, same ranges; OL-93: `container` and `videoBitrateKbps` in an older file are
+  stripped on import). `tams` outputs go in `outputs`,
   never in `recordings`.
 - `ProductionItemSchema.outputAssignments[]` = `{ outputRef, feeds?: { program: boolean,
   sources: Array<{ sourceRef?: string; builtinSource?: string }> } }` (the existing `sourceTarget`
@@ -661,8 +670,8 @@ opens Storage (`tab` rewritten to `storage` with `replace`, `edit` kept).
 - Storage picker lists only `kind: 'tams'` connections (`GET /storage-connections?kind=tams`). None:
   "No TAMS storage" with a link to `?tab=storage`, Save disabled (same pattern as
   `recordingStorageOptions`' `available: false`).
-- Fields: segment length (ms), rolling buffer (Keep all / seconds), container (MPEG-TS / MP4), video
-  bitrate (kbps). An empty field means "instance default" and shows the default from
+- Fields: segment length (ms), rolling buffer (Keep all / seconds). (OL-93 removed container and
+  video bitrate.) An empty field means "instance default" and shows the default from
   `GET /outputs/tams-defaults` as placeholder; it is omitted on create and sent as `null` on patch.
 - Next to segment length, the help text from `TamsCapturePanel` and **Expected replay delay ≈
   low to high s**, computed in Studio with the formula in §3.2 (a pure, unit-tested helper) as the
@@ -712,9 +721,11 @@ is active, from `GET /productions/:id/tams-status` polled every 5 s (green `writ
 
 ### 9.1 open-live env vars
 
-Unchanged: `TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`, `TAMS_VIDEO_BITRATE_KBPS`, `TAMS_MAX_INPUTS`,
+Unchanged: `TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`, `TAMS_MAX_INPUTS`,
 `TRUSTED_TAMS_HOSTS`, `TAMS_PAT_RETAIN_S`, `TAMS_PAT_SWEEP_S` (meaning, ranges and defaults as
-`tams-capture.md` §9.1; the first three are now the defaults of a `tams` output's settings).
+`tams-capture.md` §9.1; the first two are now the defaults of a `tams` output's settings).
+`TAMS_VIDEO_BITRATE_KBPS` was removed by OL-93: if set, startup logs one warning that it is no
+longer used.
 
 Removed: **`TAMS_CONNECTION_KEY`**. A `tams` storage connection's token is encrypted with the
 storage-connection key source (`STORAGE_CONNECTION_KEY`, else the shared stored credential key),
@@ -728,7 +739,8 @@ covers TAMS tokens too.
 
 No change. The flow JSON shape is `tams-capture.md` §4.5, unchanged (`gateway_url`, `auth_mode`,
 `osc_service_id` / `api_token` now come from the `tams` storage connection; `segment_duration_ms`,
-`retention_s`, `container` and the encoder `bitrate` from the `tams` output).
+`retention_s` from the `tams` output; `container` is always `mpegts` and the encoder `bitrate` is
+the storage encode rule, OL-93).
 
 ### 9.3 OSC
 

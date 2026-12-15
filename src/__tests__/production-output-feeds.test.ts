@@ -576,7 +576,7 @@ describe('GET /api/v1/productions/:id/tams-status (spec §3.4)', () => {
       outputId: null,
       feeds: null,
       settings: null,
-      defaults: { segmentMs: 500, retentionS: 0, videoBitrateKbps: 4000, maxInputs: 8 },
+      defaults: { segmentMs: 500, retentionS: 0, maxInputs: 8 },
       expectedDelayMs: { low: 1500, high: 2200 },
       capability: { state: 'ok', reason: null },
       status: { state: 'off', reason: null, segmentMs: null, connectionId: null, outputId: null, flows: [] },
@@ -597,7 +597,7 @@ describe('GET /api/v1/productions/:id/tams-status (spec §3.4)', () => {
     expect(body).toMatchObject({
       outputId: 'output-tams-1',
       feeds: { program: true, sources: ['src-b'] },
-      settings: { segmentMs: 500, retentionS: 0, container: 'mpegts', videoBitrateKbps: 4000, connectionId: 'stconn-T' },
+      settings: { segmentMs: 500, retentionS: 0, connectionId: 'stconn-T' },
       expectedDelayMs: { low: 1500, high: 2200 },
       status: { state: 'degraded', segmentMs: 500, connectionId: 'stconn-T', outputId: 'output-tams-1' },
     });

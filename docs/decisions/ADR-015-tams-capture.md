@@ -180,6 +180,9 @@ Constraints:
    stays rejected). The table below keeps its ranges and defaults; the settings are
    `OutputDoc.tams.{segmentMs, retentionS, container, videoBitrateKbps}`.
 
+   **[A19]** `container` and `videoBitrateKbps` are no longer settings (OL-93): the last two rows of
+   the table below are replaced by "always `mpegts`" and "the storage encode rule". See A19.
+
    | Setting | Strom property | Range | Default |
    | --- | --- | --- | --- |
    | Segment length | `segment_duration_ms` | 200 to 10 000 ms (integer) | `TAMS_SEGMENT_MS`, 500 |
@@ -455,3 +458,16 @@ write now. Not the minimum: 200 ms stays an opt-in.
   with three inputs at 500 ms, not measured on the shared gateway. The 1000 ms and longer settings remain
   available per output (`tams.segmentMs`) and through `TAMS_SEGMENT_MS`; an operator whose gateway is
   not on that change should set 1000 or more.
+- **[A19]** Container and capture bitrate are no longer settings (OL-93, Eyevinn/open-live#683,
+  2026-12-15). Every TAMS Output writes `container: mpegts`, and every capture encode, program and
+  inputs, runs at `storageEncodeBitrateKbps(pgm_resolution, pgm_framerate)`
+  (`src/lib/storage-encode-bitrate.ts`), the rule ISO input recording also uses: by program height
+  ≤ 720 → 4000, ≤ 1080 → 8000, ≤ 1440 → 12 000, above → 20 000 kbit/s, scaled by `fps / 30` above
+  30 fps, clamped to 500-50 000. `TAMS_VIDEO_BITRATE_KBPS` and the `tams` output's `container` and
+  `videoBitrateKbps` are removed. Why: the fixed 4000 kbit/s ignored picture size, and a bitrate or
+  container per output is a choice nobody should have to make for a storage encode; Open Replay
+  lists a muxed MPEG-TS flow as one stream, so MP4 bought nothing. TAMS program uses the rule, not
+  the production's `bitrate` (default 10 000), which would have raised a default production's TAMS
+  program storage about 2.5 times. Program streams and the S3 program recording are unchanged. An
+  output stored with `container: mp4` writes MPEG-TS from its next activation. The API accepts and
+  ignores the two fields for one release (with `warnings` in the response), then refuses them.

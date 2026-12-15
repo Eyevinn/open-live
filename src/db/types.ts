@@ -287,17 +287,18 @@ export type OutputType = 'mpegtssrt' | 'efpsrt' | 'whep' | 'recording' | 'rtmp' 
 /**
  * `OutputDoc.tams` — the stored writing settings of a `tams` output (OL-82,
  * `docs/specs/tams-storage-output.md` §3.2, §4.1). An absent field means the
- * instance default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`,
- * `TAMS_VIDEO_BITRATE_KBPS`; `container` `mpegts`). Holds no secret.
+ * instance default (`TAMS_SEGMENT_MS`, `TAMS_RETENTION_S`). Holds no secret.
+ *
+ * `container` and `videoBitrateKbps` are no longer settings (OL-93, issue
+ * #683): capture always writes MPEG-TS at the storage encode rule's bitrate.
+ * A document stored before that may still carry them; they are ignored on read
+ * and dropped on the next save.
  */
 export interface TamsOutputSettings {
   /** 200 to 10 000. */
   segmentMs?: number;
   /** 0 (keep all) or 30 to 2 592 000. */
   retentionS?: number;
-  container?: TamsContainer;
-  /** 500 to 50 000. */
-  videoBitrateKbps?: number;
 }
 
 /**
@@ -1158,9 +1159,6 @@ export type TamsCaptureUnavailableReason =
   | 'strom-refused';
 
 // --------------- TAMS capture (OL-81) ---------------
-
-/** TAMS container of a capture (`builtin.tams_output` `container`). */
-export type TamsContainer = 'mpegts' | 'mp4';
 
 /**
  * `ProductionDoc.tamsCaptureRun` — what this activation built (spec §5.1). Set

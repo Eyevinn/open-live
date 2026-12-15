@@ -434,8 +434,16 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
 
   it('static: snapshot with api_token redacted; the token is only in the TAMS Output blocks', async () => {
     const { strom, created } = makeStrom();
-    const res = await activate(makeProduction({}, { connectionId: 'tamsconn-static', retentionS: 14400, container: 'mp4' }), strom);
+    // A pre-OL-93 stored output: `container: mp4` and a bitrate, both ignored (issue #683 AC4).
+    const legacy = { connectionId: 'tamsconn-static', retentionS: 14400, container: 'mp4', videoBitrateKbps: 8000 } as TamsChoice;
+    const res = await activate(makeProduction({}, legacy), strom);
     const flow = created[0]!;
+    for (const b of flow.blocks.filter((x) => x['block_definition_id'] === 'builtin.tams_output')) {
+      expect((b['properties'] as Record<string, unknown>)['container']).toBe('mpegts');
+    }
+    for (const b of flow.blocks.filter((x) => isTams(x['id']) && x['block_definition_id'] === 'builtin.videoenc')) {
+      expect((b['properties'] as Record<string, unknown>)['bitrate']).toBe(4000);
+    }
     const holders = flow.blocks.filter((b) => JSON.stringify(b).includes(STATIC_TOKEN));
     expect(holders.map((b) => b['block_definition_id'])).toEqual(['builtin.tams_output', 'builtin.tams_output', 'builtin.tams_output']);
     for (const b of holders) expect((b['properties'] as Record<string, unknown>)['api_token']).toBe(STATIC_TOKEN);
@@ -444,6 +452,22 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
     expect(JSON.stringify(res)).not.toContain(STATIC_TOKEN);
     expect(res.tamsCaptureRun?.credential).toBe('n/a');
     expect(strom.osc.setPat).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    // 1280x720 @ 29.97: no change from before OL-93 (issue #683 AC1).
+    ['1280x720', '30000/1001', 4000],
+    ['1920x1080', '50', 13_300],
+    ['3840x2160', '60', 40_000],
+  ])('OL-93: TAMS program and inputs encode at the storage encode rule for %s @ %s; Enc PGM keeps the production bitrate', async (res, fps, kbps) => {
+    const { strom, created } = makeStrom();
+    await activate(makeProduction({ values: { pgm_resolution: res, pgm_framerate: fps, bitrate: 6000 } } as Partial<ProductionDoc>), strom);
+    const flow = created[0]!;
+    const vencs = flow.blocks.filter((b) => isTams(b['id']) && b['block_definition_id'] === 'builtin.videoenc');
+    expect(vencs.map((b) => b['id'])).toEqual(['b-tams-pgm-venc-1a2b3c4d', 'b-tams-venc-0-1a2b3c4d', 'b-tams-venc-2-1a2b3c4d']);
+    for (const b of vencs) expect((b['properties'] as Record<string, unknown>)['bitrate']).toBe(kbps);
+    const encPgm = flow.blocks.find((b) => b['name'] === 'Enc PGM')!;
+    expect((encPgm['properties'] as Record<string, unknown>)['bitrate']).toBe(6000);
   });
 
   it('A17: every input goes from its queue straight to its own encoder, at its own size (no scaling block)', async () => {

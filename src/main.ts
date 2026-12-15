@@ -8,6 +8,7 @@ import { connectDbAndInit, startDbConnectRetry, stopDbConnectRetry } from './lib
 import { buildServer } from './server.js';
 import { isFatalStartupError } from './lib/fatal-startup-error.js';
 import { warnIfTamsConnectionKeySet } from './lib/tams-connection.js';
+import { warnIfRemovedStorageBitrateEnvSet } from './lib/storage-encode-bitrate.js';
 
 async function main() {
   // API_KEY is required in production. Without it every route is unauthenticated,
@@ -80,6 +81,11 @@ async function main() {
   // storage-connection key source. Warn once if the removed variable is still
   // set; the message names the variables only, never a value.
   warnIfTamsConnectionKeySet((msg) => console.warn(`[tams] ${msg}`));
+
+  // OL-93 (issue #683): one storage encode bitrate rule replaced
+  // RECORDING_INPUT_VIDEO_BITRATE_KBPS and TAMS_VIDEO_BITRATE_KBPS. One warning
+  // per variable still set; the instance starts normally.
+  warnIfRemovedStorageBitrateEnvSet((msg) => console.warn(`[storage-encode] ${msg}`));
 
   // A partial MinIO config is treated as no object storage: recordings stay on
   // Strom and are never uploaded. Warn so a typo'd or forgotten var is visible.

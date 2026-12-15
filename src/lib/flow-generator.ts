@@ -22,6 +22,7 @@ import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reser
 import { listenerPortRequest } from '../services/listener-ports.js';
 import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
 import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
+import { storageEncodeBitrateKbps } from './storage-encode-bitrate.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
 import { mergeFeeds, recordsProgram } from './output-feeds.js';
 import { scrubbedErrorMessage, truncateText } from './secret-scrub.js';
@@ -425,6 +426,10 @@ export async function activateStromFlow(
   const multiviewBitrate = typeof production.values?.multiview_bitrate === 'number' ? production.values.multiview_bitrate : undefined;
   const viewerBitrate = typeof production.values?.viewer_bitrate === 'number' ? production.values.viewer_bitrate : undefined;
   const pgmFramerate = typeof production.values?.pgm_framerate === 'string' ? production.values.pgm_framerate : undefined;
+  // One bitrate for every storage re-encode (OL-93, issue #683): each recorded
+  // input and every TAMS capture encode, program and inputs, sized from program.
+  // Program streams and the S3 program recording keep the production `bitrate`.
+  const storageEncodeKbps = storageEncodeBitrateKbps(pgmResolution, pgmFramerate);
   const multiviewResolution = typeof production.values?.multiview_resolution === 'string' ? production.values.multiview_resolution : undefined;
   const multiviewFramerate = typeof production.values?.multiview_framerate === 'string' ? production.values.multiview_framerate : undefined;
   const numAuxBuses = (() => {
@@ -1579,7 +1584,7 @@ export async function activateStromFlow(
           name: `Record ${assignment.mixerInput} video encoder`,
           // A 60-frame GOP (2 s at the 30 fps browsers send): browser H.264 has
           // irregular keyframes and Strom's WHIP bridge cannot ask for one.
-          properties: { codec: 'h264', bitrate: config.recordingInputVideoBitrateKbps, keyframe_interval: 60 },
+          properties: { codec: 'h264', bitrate: storageEncodeKbps, keyframe_interval: 60 },
           position: { x: COL_INREC, y: tap.y },
         },
         {
@@ -1791,8 +1796,7 @@ export async function activateStromFlow(
             endpointSuffix,
             segmentMs: tamsSettings.segmentMs,
             retentionS: tamsSettings.retentionS,
-            container: tamsSettings.container,
-            videoBitrateKbps: tamsSettings.videoBitrateKbps,
+            videoBitrateKbps: storageEncodeKbps,
             connection: resolved.connection,
             ...(pgmFramerate !== undefined ? { pgmFramerate } : {}),
             program,

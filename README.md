@@ -141,14 +141,14 @@ and fill in the values:
 | `TRUSTED_TAMS_HOSTS` | Comma-separated private/loopback/link-local IP literals or CIDR ranges a `kind: 'tams'` storage connection's `gatewayUrl` may point at, for a self-hosted gateway on a private LAN (e.g. `192.168.1.0/24`); such a host may also use `http://`. Empty: such URLs are refused. Never add `169.254.0.0/16` or `0.0.0.0/0` | _(empty)_ |
 | `TAMS_SEGMENT_MS` | Default TAMS segment length in ms for replay capture (the replay latency lever; a `tams` output's own `tams.segmentMs` overrides it). Integer 200-10000 | `500` |
 | `TAMS_RETENTION_S` | Default rolling buffer of a replay capture in seconds. `0` keeps everything; otherwise an integer 30-2592000 (30 days) | `0` |
-| `TAMS_VIDEO_BITRATE_KBPS` | Default H.264 bitrate (kbit/s) of each replay-capture encode. Integer 500-50000 | `4000` |
+| `TAMS_VIDEO_BITRATE_KBPS` | **No longer read** (OL-93). Every replay-capture encode, program and inputs, runs at the storage encode bitrate (see below). When set, startup logs a warning naming it | _(unused)_ |
 | `TAMS_MAX_INPUTS` | Most inputs one production may capture to TAMS. Integer 0-16; `0` captures program only. Saving a `tams` output assignment with more `feeds.sources` than this returns 409 `tams-cap-reached` when the list adds a source not already stored; an assignment stored above it (e.g. after the limit was lowered) can still be re-sent or have sources removed, and is capped at activation. Each captured input adds one H.264 encode on Strom; a source that is also recorded to its own file (`RECORDING_MAX_INPUTS`) costs two encodes, since each TAMS capture has its own encoder | `8` |
 | `TAMS_PAT_RETAIN_S` | How long (s) a deactivated flow's OSC PAT stays registered on Strom so parked TAMS segments can drain. Integer 0-604800 | `86400` |
 | `TAMS_PAT_SWEEP_S` | Interval (s) of the TAMS PAT key sweep. Integer 30-3600 | `300` |
 | `RECORDING_SEGMENT_SECS` | Length in seconds of each recording part. Strom's recorder cuts a recording into consecutive `<productionId>_<timestamp>_0000N.mp4` files of this length (its `max_size_time_secs`); deactivate uploads every part as its own recording. `0` turns cutting off: one file per activation. Must be an integer from 0 to 86400; startup fails otherwise. See [`docs/specs/vod-recording-minio.md`](docs/specs/vod-recording-minio.md) | `600` |
 | `RECORDING_BLOCK` | Which Strom block records program. `auto`: Strom's Live Recorder (`builtin.liverecorder`, a live fragmented-MP4 muxer that does not stall when a track goes quiet) when the Strom has it, else `builtin.recorder`. `recorder`: always `builtin.recorder` — an escape hatch if Live Recorder misbehaves. Any other value fails startup. See [`docs/specs/iso-input-recording.md`](docs/specs/iso-input-recording.md) | `auto` |
 | `RECORDING_MAX_INPUTS` | Most inputs one production may record to their own files (ISO recording, `record: "transcode"` on a source assignment). Integer 0-16; `0` turns input recording off. Each recorded input adds one H.264 encode on Strom; a source that is also captured to TAMS (`TAMS_MAX_INPUTS`) costs two encodes, since each TAMS capture has its own encoder. Exposed to clients as `recording.maxInputs` on `GET /api/v1/server-info`. See [`docs/specs/iso-input-recording.md`](docs/specs/iso-input-recording.md) | `8` |
-| `RECORDING_INPUT_VIDEO_BITRATE_KBPS` | Video bitrate (kbit/s) of each recorded input's H.264 encode. Integer 500-50000 | `4000` |
+| `RECORDING_INPUT_VIDEO_BITRATE_KBPS` | **No longer read** (OL-93). Each recorded input's H.264 encode runs at the storage encode bitrate (see below). When set, startup logs a warning naming it | _(unused)_ |
 | `MINIO_ENDPOINT` | Object storage (MinIO/S3) endpoint for uploading recordings, as `host[:port]` or a full URL. `S3_ENDPOINT` is accepted as a fallback. A `recording` output needs a storage target: these vars or a storage connection (`connectionId`); with neither, creating it returns 400 unless `RECORDING_LOCAL_ONLY=true`. Recording itself does not need object storage: the output writes segments to Strom's media path (`recordings/<productionId>/`). When `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY` and `MINIO_BUCKET` are all set, deactivate uploads those segments to the bucket; otherwise (and with no storage connection on the output) the segments stay on Strom and deactivate skips the upload. A partial set logs a startup warning and is treated as unset | _(empty — recordings stay on Strom)_ |
 | `MINIO_ACCESS_KEY` | Object storage access key (see `MINIO_ENDPOINT`) | _(empty)_ |
 | `MINIO_SECRET_KEY` | Object storage secret key (see `MINIO_ENDPOINT`) | _(empty)_ |
@@ -158,6 +158,14 @@ and fill in the values:
 | `RECORDING_LOCAL_ONLY` | Set to `true` to accept a `recording` output with no storage target. Its segments stay on Strom's media path with no upload and **no retention**, so they accumulate until removed by hand | `false` |
 | `RECORDING_KEY_PREFIX` | Prefix prepended to every uploaded recording's object key | _(empty)_ |
 | `RECORDING_PRESIGN_TTL_S` | Lifetime in seconds of the presigned `playbackUrl` returned by the VOD endpoints | `3600` |
+
+**Storage encode bitrate (OL-93).** Every re-encode of a feed for storage — each recorded input
+(ISO recording) and every TAMS capture encode, program and inputs — runs at one bitrate derived from
+the production's program picture, with no setting: by `pgm_resolution` height, up to 720 → 4000 kbit/s,
+up to 1080 → 8000, up to 1440 → 12000, above → 20000; scaled by `pgm_framerate / 30` above 30 fps
+(unset = 30), rounded to 100 and clamped to 500-50000 (`src/lib/storage-encode-bitrate.ts`). So
+720p30 = 4000, 1080p50 = 13300, 2160p60 = 40000. Inputs are sized from program. Program streams and
+the S3 program recording keep following the production's `bitrate`. TAMS capture always writes MPEG-TS.
 
 > **Never commit `.env`** — it is gitignored. Use `.env.example` as the reference.
 

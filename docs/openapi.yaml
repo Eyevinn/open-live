@@ -749,6 +749,15 @@ components:
             PATCH of a `tams` output only. `next-activation` when an active or
             activating production has the output assigned (settings are read at
             activation), else `now`.
+        warnings:
+          type: array
+          items:
+            type: string
+          description: >-
+            POST/PATCH of a `tams` output only, and only when the request sent a
+            removed setting (OL-93): one entry per field, e.g.
+            `tams.container is no longer a setting and was ignored`,
+            `tams.videoBitrateKbps is no longer a setting and was ignored`.
         createdAt:
           type: string
           format: date-time
@@ -773,14 +782,21 @@ components:
           type: integer
           description: 0 (keep everything) or 30 to 2 592 000 s (default `TAMS_RETENTION_S`).
         container:
-          type: string
-          enum: [mpegts, mp4]
-          description: Default `mpegts`.
+          deprecated: true
+          description: >-
+            No longer a setting (OL-93): capture always writes MPEG-TS. Request
+            only, for one release: any value (including `null`) is accepted,
+            never stored or returned, and the response carries a `warnings`
+            entry. A later release refuses it with a 400.
         videoBitrateKbps:
-          type: integer
-          minimum: 500
-          maximum: 50000
-          description: Default `TAMS_VIDEO_BITRATE_KBPS`.
+          deprecated: true
+          description: >-
+            No longer a setting (OL-93): every capture encode, program and
+            inputs, runs at the storage encode rule's bitrate, derived from the
+            production's `pgm_resolution` and `pgm_framerate`. Request only, for
+            one release: any value (including `null`) is accepted, never stored
+            or returned, and the response carries a `warnings` entry. A later
+            release refuses it with a 400.
 
     TamsOutputSettingsPatch:
       type: object
@@ -798,27 +814,19 @@ components:
           type: integer
           nullable: true
         container:
-          type: string
-          nullable: true
-          enum: [mpegts, mp4]
+          deprecated: true
+          description: As in `TamsOutputSettings`; accepted, ignored, named in `warnings`.
         videoBitrateKbps:
-          type: integer
-          nullable: true
-          minimum: 500
-          maximum: 50000
+          deprecated: true
+          description: As in `TamsOutputSettings`; accepted, ignored, named in `warnings`.
 
     TamsOutputEffectiveSettings:
       type: object
-      required: [segmentMs, retentionS, container, videoBitrateKbps]
+      required: [segmentMs, retentionS]
       properties:
         segmentMs:
           type: integer
         retentionS:
-          type: integer
-        container:
-          type: string
-          enum: [mpegts, mp4]
-        videoBitrateKbps:
           type: integer
 
     TamsOutputDefaults:
@@ -827,16 +835,11 @@ components:
       properties:
         defaults:
           type: object
-          required: [segmentMs, retentionS, container, videoBitrateKbps, maxInputs]
+          required: [segmentMs, retentionS, maxInputs]
           properties:
             segmentMs:
               type: integer
             retentionS:
-              type: integer
-            container:
-              type: string
-              enum: [mpegts, mp4]
-            videoBitrateKbps:
               type: integer
             maxInputs:
               type: integer
@@ -848,7 +851,7 @@ components:
           type: object
           description: >-
             Inclusive `[min, max]`. `retentionS` also accepts 0 (keep everything).
-          required: [segmentMs, retentionS, videoBitrateKbps]
+          required: [segmentMs, retentionS]
           properties:
             segmentMs:
               type: array
@@ -857,12 +860,6 @@ components:
               minItems: 2
               maxItems: 2
             retentionS:
-              type: array
-              items:
-                type: integer
-              minItems: 2
-              maxItems: 2
-            videoBitrateKbps:
               type: array
               items:
                 type: integer
@@ -1455,7 +1452,11 @@ components:
             plans as `invalid`.
         tams:
           type: object
-          description: '`tams` outputs only (always written): the writing settings; an absent field is the instance default.'
+          description: >-
+            `tams` outputs only (always written): the writing settings; an absent
+            field is the instance default. `container` and `videoBitrateKbps` are
+            no longer settings (OL-93): a file exported before that may still
+            carry them, and import drops them without error.
           properties:
             segmentMs:
               type: integer
@@ -1464,13 +1465,6 @@ components:
             retentionS:
               type: integer
               description: 0 (keep everything) or 30 to 2592000.
-            container:
-              type: string
-              enum: [mpegts, mp4]
-            videoBitrateKbps:
-              type: integer
-              minimum: 500
-              maximum: 50000
 
     ConfigSourceTarget:
       type: object
@@ -4701,16 +4695,11 @@ paths:
                     type: object
                     nullable: true
                     description: The output's settings with every absent field filled from the instance defaults.
-                    required: [segmentMs, retentionS, container, videoBitrateKbps, connectionId]
+                    required: [segmentMs, retentionS, connectionId]
                     properties:
                       segmentMs:
                         type: integer
                       retentionS:
-                        type: integer
-                      container:
-                        type: string
-                        enum: [mpegts, mp4]
-                      videoBitrateKbps:
                         type: integer
                       connectionId:
                         type: string
@@ -4722,8 +4711,6 @@ paths:
                       segmentMs:
                         type: integer
                       retentionS:
-                        type: integer
-                      videoBitrateKbps:
                         type: integer
                       maxInputs:
                         type: integer

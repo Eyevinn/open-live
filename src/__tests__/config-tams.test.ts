@@ -101,7 +101,7 @@ describe('config export: TAMS in storage and outputs', () => {
     expect(file.storage!.filter((s) => s.kind === 's3').map((s) => s.ref)).toEqual(['stconn-clips', 'stconn-rec']);
     expect(file.outputs!.find((o) => o.ref === 'output-tams')).toEqual({
       ref: 'output-tams', name: 'Replay', outputType: 'tams', storageRef: 'stconn-tams-static',
-      tams: { segmentMs: 500, container: 'mpegts' },
+      tams: { segmentMs: 500 },
     });
     expect(file.recordings ?? []).toEqual([]);
     const body = JSON.stringify(file);
@@ -232,7 +232,7 @@ describe('config import plan: TAMS', () => {
   it('a changed tams setting is a conflict on that field', () => {
     const data = seeded();
     const file = buildIoConfigFile(data, ['storage', 'outputs']);
-    file.outputs!.find((o) => o.ref === 'output-tams')!.tams = { segmentMs: 1000, container: 'mpegts' };
+    file.outputs!.find((o) => o.ref === 'output-tams')!.tams = { segmentMs: 1000 };
     expect(plan(file, data).items.find((i) => i.ref === 'output-tams')).toMatchObject({
       status: 'conflict', existingId: 'output-tams', differingFields: ['tams.segmentMs'],
     });
@@ -326,13 +326,29 @@ describe('config import apply: TAMS', () => {
     expect(built.result.needsSecret).toEqual([{ kind: 'storage', id: 'stconn-tams-static', fields: ['token'] }]);
   });
 
+  it('imports a file exported before OL-93: tams.container and tams.videoBitrateKbps are dropped, not refused', () => {
+    const data = seeded();
+    const file = buildIoConfigFile(data, ['storage', 'outputs']);
+    (file.outputs!.find((o) => o.ref === 'output-tams')!.tams as Record<string, unknown>) = {
+      segmentMs: 1000, container: 'mp4', videoBitrateKbps: 8000,
+    };
+    // Planned as a change to segmentMs only: the removed fields are not compared.
+    expect(plan(file, data).items.find((i) => i.ref === 'output-tams')).toMatchObject({
+      status: 'conflict', existingId: 'output-tams', differingFields: ['tams.segmentMs'],
+    });
+    data.outputs = data.outputs.filter((o) => o._id !== 'output-tams');
+    const built = build({ file }, data);
+    const out = built.writes.find((w) => (w.doc as OutputDoc).outputType === 'tams')!.doc as OutputDoc;
+    expect(out.tams).toEqual({ segmentMs: 1000 });
+  });
+
   it('a tams output keeping an existing connection points at it', () => {
     const data = seeded();
     const file = buildIoConfigFile(data, ['storage', 'outputs']);
     data.outputs = data.outputs.filter((o) => o._id !== 'output-tams');
     const built = build({ file }, data);
     const out = built.writes.find((w) => (w.doc as OutputDoc).outputType === 'tams')!.doc as OutputDoc;
-    expect(out).toMatchObject({ outputType: 'tams', connectionId: 'stconn-tams-static', tams: { segmentMs: 500, container: 'mpegts' } });
+    expect(out).toMatchObject({ outputType: 'tams', connectionId: 'stconn-tams-static', tams: { segmentMs: 500 } });
   });
 
   it('writes the default feeds for a tams assignment without them, and only feeds of sources on a pad', () => {

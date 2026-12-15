@@ -13,7 +13,7 @@
  * id (`PUT /api/osc/pat/{flowId}`, pushed after create).
  */
 
-import type { ActivationWarning, ProductionSourceAssignment, TamsCaptureRun, TamsContainer } from '../db/types.js';
+import type { ActivationWarning, ProductionSourceAssignment, TamsCaptureRun } from '../db/types.js';
 import { storedPadIndex } from './input-recording.js';
 
 /** Tag names (ADR-015 D3 as amended by A12 and A14: no dot, so `GET /flows?tag.<name>=` filters work on the gateway). */
@@ -24,6 +24,9 @@ export const TAMS_TAG = {
   input: 'openlive-input',
   segmentMs: 'openlive-segment_ms',
 } as const;
+
+/** The container every TAMS Output writes (OL-93, issue #683): not a setting. */
+export const TAMS_CAPTURE_CONTAINER = 'mpegts' as const;
 
 /** Max `label` length (spec §4.5 rules). */
 export const TAMS_LABEL_MAX = 200;
@@ -178,7 +181,11 @@ export interface TamsBuildInput {
   endpointSuffix: string;
   segmentMs: number;
   retentionS: number;
-  container: TamsContainer;
+  /**
+   * H.264 bitrate (kbit/s) of every capture encode, program and inputs: the
+   * storage encode rule (`storageEncodeBitrateKbps`, OL-93), computed once per
+   * activation by the flow generator.
+   */
   videoBitrateKbps: number;
   connection: TamsBlockConnection;
   /** `pgm_framerate` as stored (string), for the GOP length. */
@@ -220,7 +227,8 @@ function outputProperties(
     ...(c.authMode === 'osc' ? { osc_service_id: c.oscServiceId } : {}),
     // Static only, and only when a token is set. NEVER for osc (consult req. 1).
     ...(c.authMode === 'static' && c.apiToken ? { api_token: c.apiToken } : {}),
-    container: input.container,
+    // Capture always writes MPEG-TS (OL-93): `container` is no longer a setting.
+    container: TAMS_CAPTURE_CONTAINER,
     segment_duration_ms: input.segmentMs,
     retention_s: input.retentionS,
     tams_key: t.key,
