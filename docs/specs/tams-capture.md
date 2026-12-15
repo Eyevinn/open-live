@@ -484,10 +484,20 @@ Rules:
   name is in `label` and may contain commas, which `audio_labels` also splits on). This includes a
   source that sets a one-entry `audioTracks` list: its flow is unchanged.
 - `audio_labels` for a multi-track input (OL-92, #682): one entry per track, in track order, joined
-  with `,`: the track label (`audioTrackLabels` entry, else `A<stream + 1>`, as on the mixer strip)
-  with every `,` removed and trimmed, else `A<stream + 1>` when nothing is left
-  (`tamsAudioLabel`, `tams-flow.ts`). Labels are only length-checked on save (≤ 64 chars), so
-  commas can occur and must not split one label into two.
+  with `,`, built in one place (`tamsAudioLabels`, `tams-flow.ts`; `buildTamsBlocks` is its only
+  caller) because Strom's `builtin.tams_output` refuses the whole block at build time, and the
+  flow-start fallback (§4.6) then drops TAMS capture for program and every input, when a label
+  holds a `,`, is used twice, or is reserved (`video`, `audio-<digits>`). Each entry is:
+  1. the track label (`audioTrackLabels` entry) with every `,` removed and trimmed, else
+     `A<stream + 1>` (as on the mixer strip) when it is unset or nothing is left (`tamsAudioLabel`);
+  2. `A<stream + 1>` instead, when that is `video` or `audio-<digits>` (case-insensitive);
+  3. with ` (2)`, ` (3)`, … appended while an earlier entry already holds it (compared
+     case-insensitively), so the first track keeps the plain label.
+
+  Examples: `["Commentary","Commentary"]` → `Commentary,Commentary (2)`; `["A,B","AB"]` →
+  `AB,AB (2)`; streams 0 and 1 with labels `["A2",""]` → `A2,A2 (2)`; `["video","audio-3"]` on
+  streams 0 and 1 → `A1,A2`. Labels are only length-checked on save (≤ 64 chars), so none of these
+  can be relied on to be absent from stored sources.
 - `api_token` appears only for `static` with a token. `safeFlowProjection` already redacts block
   properties in logs; `api_token` is added to the redaction key list explicitly.
 

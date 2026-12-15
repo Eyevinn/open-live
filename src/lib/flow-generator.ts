@@ -21,7 +21,7 @@ import { inputRecordingDir, inputRecordingPrefix, planInputRecordings } from './
 import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reservation.js';
 import { listenerPortRequest } from '../services/listener-ports.js';
 import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
-import { buildTamsBlocks, selectTamsInputs, tamsAudioLabel, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
+import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
 import { storageEncodeBitrateKbps } from './storage-encode-bitrate.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
 import { mergeFeeds, recordsProgram } from './output-feeds.js';
@@ -1812,7 +1812,8 @@ export async function activateStromFlow(
           const audioTracks = audioOffset && trackOffsets.length > 0 && tracks.length === trackOffsets.length + 1
             ? [audioOffset, ...trackOffsets].map((id, p) => ({
               pad: `${id}:out`,
-              label: tamsAudioLabel(audioTrackLabel(tracks[p]!), `A${tracks[p]!.track + 1}`),
+              stream: tracks[p]!.track,
+              ...(tracks[p]!.label !== undefined ? { label: tracks[p]!.label } : {}),
             }))
             : undefined;
           return {

@@ -252,6 +252,14 @@ describe('multi-track input recording (#682 scope 1, 2, 4)', () => {
 });
 
 describe('multi-track TAMS capture (#682 scope 3, ADR-015 D4)', () => {
+  it('duplicate, collide-after-strip and reserved track labels still give unique, non-reserved audio_labels', async () => {
+    const { flow } = await activate(
+      [makeSource('src-a', 'srt', { audioTracks: [0, 1, 2, 3], audioTrackLabels: ['A,B', 'AB', 'video', ''] })],
+      [{ sourceId: 'src-a', mixerInput: 'video_in_0' }],
+    );
+    expect(props(flow, 'b-tams-0-682')).toMatchObject({ num_audio_tracks: 4, audio_labels: 'AB,AB (2),A3,A4' });
+  });
+
   it('one AAC encoder per track, each after its own time_offset block, audio_labels from the track labels without commas', async () => {
     const { flow } = await activate(
       [makeSource('src-a', 'srt', { audioTracks: [0, 2, 3], audioTrackLabels: ['Main', '', 'Ref, clean'] })],

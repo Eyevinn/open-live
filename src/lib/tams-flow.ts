@@ -95,13 +95,38 @@ export function tamsLabel(productionName: string, name: string): string {
 }
 
 /**
- * One entry of an input's `audio_labels` (issue #682): the track label with
- * every `,` removed, because Strom splits `audio_labels` on `,` with no
- * escaping (spec §4.5 rules), and trimmed. `fallback` when nothing is left.
+ * One track label as Strom can carry it in `audio_labels` (issue #682): the
+ * operator label with every `,` removed, because Strom splits `audio_labels`
+ * on `,` with no escaping (spec §4.5 rules), and trimmed; `A<stream + 1>`
+ * (the mixer strip's fallback) when there is no label or nothing is left.
+ * Not unique on its own: {@link tamsAudioLabels} builds the list.
  */
-export function tamsAudioLabel(label: string, fallback: string): string {
-  const cleaned = label.replace(/,/g, '').trim();
-  return cleaned.length > 0 ? cleaned : fallback;
+export function tamsAudioLabel(label: string | undefined, stream: number): string {
+  const cleaned = (label ?? '').replace(/,/g, '').trim();
+  return cleaned.length > 0 ? cleaned : `A${stream + 1}`;
+}
+
+/** Strom `builtin.tams_output` reserves these labels for its own flows. */
+const TAMS_RESERVED_AUDIO_LABEL = /^(video|audio-\d+)$/i;
+
+/**
+ * The `audio_labels` entries of a multi-track input, in track order (issue
+ * #682, spec §4.5). Strom's `builtin.tams_output` refuses the whole block,
+ * and with it TAMS capture for the production, when a label is used twice or
+ * is `video` / `audio-<digits>`. So each entry is {@link tamsAudioLabel}, a
+ * reserved one becomes `A<stream + 1>`, and a label already taken (compared
+ * case-insensitively) gets ` (2)`, ` (3)`, … until it is free.
+ */
+export function tamsAudioLabels(tracks: ReadonlyArray<{ label?: string; stream: number }>): string[] {
+  const taken = new Set<string>();
+  return tracks.map(({ label, stream }) => {
+    let base = tamsAudioLabel(label, stream);
+    if (TAMS_RESERVED_AUDIO_LABEL.test(base)) base = `A${stream + 1}`;
+    let candidate = base;
+    for (let k = 2; taken.has(candidate.toLowerCase()); k++) candidate = `${base} (${k})`;
+    taken.add(candidate.toLowerCase());
+    return candidate;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -216,10 +241,12 @@ export interface TamsBuildInput {
     /**
      * Multi-track inputs only (issue #682): every audio track, in track
      * order, each AFTER its own time_offset block (ADR-015 D4), with its
-     * track label; the first entry's pad is `audioPad`. Absent, or one entry,
-     * for an input with one track: it is captured exactly as before.
+     * 0-based audio stream index and operator label (`audioTrackLabels`
+     * entry, raw; absent when unset); the first entry's pad is `audioPad`.
+     * Absent, or one entry, for an input with one track: it is captured
+     * exactly as before. `audio_labels` comes from {@link tamsAudioLabels}.
      */
-    audioTracks?: Array<{ pad: string; label: string }>;
+    audioTracks?: Array<{ pad: string; stream: number; label?: string }>;
   }>;
   /** Layout only. */
   position: { x: number; y: number; rowHeight: number };
@@ -399,9 +426,10 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
         audioTracks: multiTrack ? multiTrack.length : hasAudio ? 1 : 0,
         // One track: a fixed token, since the source name is in `label` and
         // may hold commas, which `audio_labels` splits on (spec §4.5 rules).
-        // Several (issue #682): each track's label with its commas removed.
+        // Several (issue #682): the track labels, comma-free, unique and not
+        // reserved, or Strom refuses the block (tamsAudioLabels).
         ...(multiTrack
-          ? { audioLabels: multiTrack.map((t, p) => tamsAudioLabel(t.label, `A${p + 1}`)).join(',') }
+          ? { audioLabels: tamsAudioLabels(multiTrack).join(',') }
           : hasAudio ? { audioLabels: 'SRC' } : {}),
       }),
       position: { x, y },

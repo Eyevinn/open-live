@@ -275,6 +275,12 @@ part is registered, never read from the source at upload time, so a later edit o
 tracks or labels does not change what an already recorded file says it holds. It is additive: no
 migration.
 
+A clamped track (`audio-stream-not-applied`, §4.3 multi-track inputs) keeps the label of the track
+the source **requested** (its `audioTrackLabels` entry, else `A<requested stream + 1>`, e.g. `A10`),
+while the file track carries the **applied** stream (stream 1), the same label/audio mismatch the
+mixer strip shows for that channel. `label` names the operator's intent, not the audio in the file;
+check the activation's `audio-stream-not-applied` warning before trusting it for such a track.
+
 `_id` stays `recordingDocId(bucket, key)` (#565). Input keys differ from program keys (§5.2), so
 there is no collision.
 
