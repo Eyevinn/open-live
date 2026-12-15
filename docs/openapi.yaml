@@ -621,8 +621,16 @@ components:
             first stream and reported as its own `audio-stream-not-applied`
             activation warning. Applied at the next activation. On PATCH,
             sending `audioStreamIndex` alone clears `audioTracks` and
-            `audioTrackLabels`, and sending `audioTracks` without
-            `audioTrackLabels` clears the labels.
+            `audioTrackLabels`, sending `audioTracks` without
+            `audioTrackLabels` clears the labels, and a `streamType` change to
+            anything but `srt`/`efp` clears both. A PATCH that changes the
+            source's effective track list (`audioTracks`, an `audioStreamIndex`
+            that clears a stored `audioTracks`, or a `streamType` change that
+            drops one) is a 409 while the source is assigned to an activating or
+            active production, because the running flow keeps its channel
+            numbering. Labels-only changes, resending the same list, and an
+            `audioStreamIndex` change on a source without `audioTracks` are
+            allowed while live.
         audioTrackLabels:
           type: array
           maxItems: 8
@@ -3502,7 +3510,9 @@ paths:
         '409':
           description: >-
             Hostless SRT listener port is already held by another source or output, or no
-            port is free in the range for a port-0 assignment request
+            port is free in the range for a port-0 assignment request; or the patch changes
+            the source's audio track list (see `SourcePatch.audioTracks`) while the source
+            is assigned to an activating or active production (issue #681)
           content:
             application/json:
               schema:

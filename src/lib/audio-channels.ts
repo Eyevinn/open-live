@@ -1,5 +1,6 @@
 import type { ProductionDoc, ProductionSourceAssignment, SourceDoc } from '../db/types.js';
 import { getSourcesDb } from '../db/index.js';
+import { isDocNotFoundError } from './db-errors.js';
 
 /** Source IDs that stand for built-in inputs and have no document in the sources DB. */
 export const VIRTUAL_SOURCES: Record<string, Pick<SourceDoc, 'streamType' | 'address' | 'name'>> = {
@@ -272,9 +273,16 @@ export function audioChannelRenumberMap<S>(
   return remap;
 }
 
-/** Looks up each assigned source (virtual or in the sources DB), then numbers the channels. */
+/**
+ * Looks up each assigned source (virtual or in the sources DB), then numbers the channels.
+ * A source that cannot be read gets no channel. With `strict`, only a missing
+ * source (404) is skipped and any other lookup failure (timeout, 5xx) is
+ * rethrown, for callers that must not mistake an unreachable source for a
+ * removed one (the persisted layout remap, issue #681 review W1).
+ */
 export async function loadAudioChannels(
   assignments: readonly ProductionSourceAssignment[],
+  opts: { strict?: boolean } = {},
 ): Promise<AudioChannel<AudioTrackSource & Pick<SourceDoc, 'name'>>[]> {
   const sourcesDb = getSourcesDb();
   const resolved = new Map<string, AudioTrackSource & Pick<SourceDoc, 'name'>>();
@@ -287,7 +295,10 @@ export async function loadAudioChannels(
     }
     try {
       resolved.set(sourceId, await sourcesDb.get(sourceId));
-    } catch { /* missing source — no audio channel */ }
+    } catch (err) {
+      // Missing source: no audio channel.
+      if (opts.strict && !isDocNotFoundError(err)) throw err;
+    }
   }
   return assignAudioChannels(assignments, (id) => resolved.get(id));
 }

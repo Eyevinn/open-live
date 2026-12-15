@@ -8,7 +8,7 @@ import { DEFAULT_CONNECTION_ID } from '../lib/storage-connection.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';
 import { withSourcesPruned } from '../lib/output-feeds.js';
 import { graphicUrl, srtUrl } from '../lib/url-validation.js';
-import { audioTracksError } from '../lib/audio-channels.js';
+import { audioTracksError, sourceAudioTracks } from '../lib/audio-channels.js';
 import { deserializeClipReference } from '../lib/clip-reference.js';
 import { encryptAddressPassphrase, decryptAddressPassphrase } from '../lib/srt-passphrase-crypto.js';
 import { encryptHtmlAuthValue } from '../lib/html-auth-crypto.js';
@@ -242,6 +242,19 @@ async function isSourceInActiveProduction(sourceId: string): Promise<string | nu
   });
   if (active.docs.length === 0) return null;
   return (active.docs[0] as unknown as Pick<ProductionDoc, 'name'>).name;
+}
+
+/**
+ * Whether a patch changes the audio track list a source brings into a
+ * production (issue #681): the resolved track indexes differ and the source
+ * sets `audioTracks` before or after. A legacy single-stream source changing
+ * only `audioStreamIndex` is not a track-list change (one channel either way).
+ */
+function audioTrackListChanged(before: SourceDoc, after: SourceDoc): boolean {
+  if (before.audioTracks === undefined && after.audioTracks === undefined) return false;
+  const a = sourceAudioTracks(before).tracks.map((t) => t.track);
+  const b = sourceAudioTracks(after).tracks.map((t) => t.track);
+  return a.length !== b.length || a.some((t, i) => t !== b[i]);
 }
 
 /**
@@ -592,6 +605,23 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
         // A single stream again: the track list and its labels no longer apply.
         delete updated.audioTracks;
         delete updated.audioTrackLabels;
+      }
+      if (updated.streamType !== 'srt' && updated.streamType !== 'efp') {
+        // Only srt/efp sources select audio streams: a type change away from
+        // them drops the track list, so an exported config re-imports cleanly.
+        delete updated.audioTracks;
+        delete updated.audioTrackLabels;
+      }
+      // Changing the track list changes how many mixer channels the source
+      // takes and so the channel numbering of every later input. A running
+      // flow keeps its numbering, so this is refused while the source is on
+      // air (issue #681 review C1). A single-stream audioStreamIndex change
+      // (no audioTracks before or after) keeps one channel and stays allowed.
+      if (audioTrackListChanged(doc, updated)) {
+        const activeName = await isSourceInActiveProduction(doc._id);
+        if (activeName !== null) {
+          return reply.status(409).send({ error: `Source audio tracks cannot be changed while in use by active production "${activeName}"; deactivate it first`, statusCode: 409 });
+        }
       }
       if (patchGatewayId === null) {
         delete updated.gatewayId;

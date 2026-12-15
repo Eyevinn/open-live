@@ -730,10 +730,37 @@ With no stored layout (the first activation after upgrade) nothing is remapped, 
 settings stay where they are. Adding a track to camera 1 therefore leaves camera 2's gain,
 processing and aux pre/post on camera 2.
 
+The layout is only rewritten when every assigned source could be read. A source that is missing
+(404) is treated as removed; any other lookup failure (timeout, 5xx) skips the layout write for
+that activation, so an unreachable source never loses its settings.
+
+**Caveat — first activation after upgrade.** A production activated before this change has no
+stored layout. If an operator sets `audioTracks` on a source *before* that production's first
+activation after the upgrade, the channels after that source move up by the added tracks and
+their persisted `ch{N}_aux{M}_pre` and `chN` processing stay on the old numbers, so they apply
+to the wrong strip. Seeding the missing layout from the legacy one-channel-per-source layout
+would avoid this, but settings written before the first activation of a production that never
+had the legacy numbering (a config import, or `PATCH .../audio/{elementId}/processing` on an
+inactive production, both already in the new numbering) would then be moved wrongly, so no
+layout is inferred. To avoid the window, activate each existing production once after the
+upgrade before adding tracks, or re-check its aux pre/post and processing after the first
+activation.
+
+### 9.4.1 Changing tracks while live
+
+Every runtime path (AFV, the cut-time audio follow, `GET .../audio`, aux writes) numbers channels
+from the current source documents, not from the running flow. A PATCH that changes a source's
+effective track list (`audioTracks`, an `audioStreamIndex` that clears a stored `audioTracks`, or
+a `streamType` change that drops one) is therefore refused with 409 while the source is assigned
+to an activating or active production. Labels-only changes, resending the same list, a rename,
+and an `audioStreamIndex` change on a source without `audioTracks` (one channel either way) are
+allowed. A `streamType` change to anything but `srt`/`efp` clears `audioTracks` and
+`audioTrackLabels`. A config import cannot reach this case: replacing a source that an active
+production uses is already a 409 (`buildConfigImport`).
+
 ### 9.5 Out of scope (v1)
 
 Channel-pair splitting inside one stream (§6 Q4), EFP multi-track, WHIP guests and the Ingest
-apps, a per-production track override, changing tracks while live (applies at the next
-activation), recording and TAMS (OL-92, #682: they carry the first track), multi-track program
+apps, a per-production track override, changing tracks while live (409, §9.4.1), recording and TAMS (OL-92, #682: they carry the first track), multi-track program
 outputs. Runtime detection of a selected stream that is missing from the feed still waits for
 the Strom audio-map event (Eyevinn/strom#1158, #591).

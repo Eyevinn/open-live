@@ -860,7 +860,15 @@ async function runActivationFlow(
     // last build (a track added to an earlier source, an input added or
     // removed), move the persisted per-channel settings with it in the same
     // write (issue #681), before the flow is built from them.
-    const layoutPatch = audioChannelLayoutPatch(doc, await loadAudioChannels(doc.sources ?? []));
+    // A source lookup that fails for any reason other than 404 skips the
+    // layout write for this activation: treating an unreachable source as
+    // removed would delete its settings for good (#681 review W1).
+    let layoutPatch: ReturnType<typeof audioChannelLayoutPatch> = null;
+    try {
+      layoutPatch = audioChannelLayoutPatch(doc, await loadAudioChannels(doc.sources ?? [], { strict: true }));
+    } catch (err) {
+      log.warn({ err, productionId }, 'Audio channel layout not updated: a source lookup failed; per-channel settings left as stored');
+    }
     if (layoutPatch) {
       await updateProductionDoc(productionId, layoutPatch);
       Object.assign(doc, layoutPatch);

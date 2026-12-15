@@ -4,12 +4,14 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../db/index.js', () => ({ getSourcesDb: () => ({ get: vi.fn() }) }));
+const sourcesGet = vi.hoisted(() => vi.fn());
+vi.mock('../db/index.js', () => ({ getSourcesDb: () => ({ get: sourcesGet }) }));
 
 import {
   assignAudioChannels,
   audioChannelLayoutPatch,
   audioTracksError,
+  loadAudioChannels,
   remapChannelSettings,
   sourceAudioTracks,
   type AudioTrackSource,
@@ -101,5 +103,25 @@ describe('audioTracksError', () => {
     expect(audioTracksError('srt', [], undefined)).toMatch(/at least one/);
     expect(audioTracksError('srt', [0, 1], ['only one'])).toMatch(/one entry per/);
     expect(audioTracksError('srt', undefined, ['x'])).toMatch(/requires audioTracks/);
+  });
+});
+
+describe('loadAudioChannels lookup failures (#681 review W1)', () => {
+  const assignments = [A('cam1', 'video_in_1'), A('cam2', 'video_in_2')];
+  const fail = (statusCode: number) => async (id: string) => {
+    if (id === 'cam1') throw Object.assign(new Error('x'), { statusCode });
+    return { streamType: 'srt', name: id };
+  };
+
+  it('skips a missing (404) source in both modes', async () => {
+    sourcesGet.mockImplementation(fail(404));
+    expect((await loadAudioChannels(assignments)).map((c) => c.assignment.sourceId)).toEqual(['cam2']);
+    expect((await loadAudioChannels(assignments, { strict: true })).map((c) => c.assignment.sourceId)).toEqual(['cam2']);
+  });
+
+  it('rethrows any other lookup failure in strict mode, and skips it otherwise', async () => {
+    sourcesGet.mockImplementation(fail(503));
+    await expect(loadAudioChannels(assignments, { strict: true })).rejects.toThrow('x');
+    expect((await loadAudioChannels(assignments)).map((c) => c.assignment.sourceId)).toEqual(['cam2']);
   });
 });

@@ -948,3 +948,7 @@ them by `ProductionDoc.audioChannelLayout` (`audioChannelLayoutPatch`). A new ch
 persisted setting must be added to `remapChannelSettings` or it will drift onto another strip
 when a track is added. Extra tracks' offset blocks are named `Offset A<pad>.<p>` so the
 `^Offset A(\d+)$` re-resolve in `productions.ts` keeps matching only the first track.
+Runtime paths number channels from the *current* source docs, not the running flow, so a source
+PATCH that changes the track list is a 409 while the source is on air (`audioTrackListChanged` in
+`routes/sources.ts`). The layout remap loads sources with `loadAudioChannels(..., { strict: true })`:
+only a 404 counts as a removed source; any other lookup error skips the remap for that activation.

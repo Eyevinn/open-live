@@ -336,3 +336,75 @@ describe('audioTracks / audioTrackLabels on POST and PATCH /api/v1/sources (#681
     expect(stored.audioTrackLabels).toBeUndefined();
   });
 });
+
+describe('track-list changes while the source is on air (#681 review C1)', () => {
+  const onAir = () => prodDb.findTrusted.mockResolvedValue({ docs: [{ _id: 'prod-1', name: 'Show' }] });
+  const seedTracks = (audioTracks: number[], streamType: SourceDoc['streamType'] = 'srt') => {
+    seed(streamType);
+    Object.assign(sourcesStore.get('src-1')!, { audioTracks, audioStreamIndex: audioTracks[0] });
+  };
+  const patch = (payload: Record<string, unknown>) =>
+    app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload });
+
+  it('returns 409 for audioTracks that change the track list, and stores nothing', async () => {
+    seed();
+    onAir();
+    const res = await patch({ audioTracks: [0, 1] });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatch(/active production "Show"/);
+    expect(sourcesStore.get('src-1')!.audioTracks).toBeUndefined();
+  });
+
+  it('returns 409 for an audioStreamIndex that clears a stored multi-track list', async () => {
+    seedTracks([0, 2]);
+    onAir();
+    expect((await patch({ audioStreamIndex: 0 })).statusCode).toBe(409);
+    expect(sourcesStore.get('src-1')!.audioTracks).toEqual([0, 2]);
+  });
+
+  it('returns 409 for a streamType change that drops a stored track list', async () => {
+    seedTracks([2]);
+    onAir();
+    expect((await patch({ streamType: 'whip' })).statusCode).toBe(409);
+    expect(sourcesStore.get('src-1')).toMatchObject({ streamType: 'srt', audioTracks: [2] });
+  });
+
+  it('allows labels-only, an unchanged list, a single-stream audioStreamIndex and a rename while on air', async () => {
+    seedTracks([0, 2]);
+    onAir();
+    expect((await patch({ audioTrackLabels: ['Prog', 'Comm'] })).statusCode).toBe(200);
+    expect((await patch({ audioTracks: [0, 2] })).statusCode).toBe(200);
+    expect((await patch({ name: 'renamed' })).statusCode).toBe(200);
+    seed('srt', 1);
+    expect((await patch({ audioStreamIndex: 2 })).statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')!.audioStreamIndex).toBe(2);
+  });
+
+  it('allows a track-list change when the source is in no active production', async () => {
+    seedTracks([0, 2]);
+    expect((await patch({ audioTracks: [0, 1, 2] })).statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')!.audioTracks).toEqual([0, 1, 2]);
+  });
+});
+
+describe('streamType change away from srt/efp (#681 review nit)', () => {
+  it('clears audioTracks and audioTrackLabels', async () => {
+    seed();
+    Object.assign(sourcesStore.get('src-1')!, { audioTracks: [1], audioTrackLabels: ['Eng'], audioStreamIndex: 1 });
+    const res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH,
+      payload: { streamType: 'whip', address: '' } });
+    expect(res.statusCode).toBe(200);
+    const stored = sourcesStore.get('src-1')!;
+    expect(stored.streamType).toBe('whip');
+    expect(stored.audioTracks).toBeUndefined();
+    expect(stored.audioTrackLabels).toBeUndefined();
+  });
+
+  it('keeps them on a change between srt and efp', async () => {
+    seed();
+    Object.assign(sourcesStore.get('src-1')!, { audioTracks: [1], audioTrackLabels: ['Eng'], audioStreamIndex: 1 });
+    const res = await app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload: { streamType: 'efp' } });
+    expect(res.statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')).toMatchObject({ streamType: 'efp', audioTracks: [1], audioTrackLabels: ['Eng'] });
+  });
+});
