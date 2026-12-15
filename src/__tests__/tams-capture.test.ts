@@ -116,8 +116,14 @@ describe('TAMS_* env vars (spec §9.1)', () => {
 
   it('defaults', async () => {
     const c = await loadConfig();
-    expect([c.tamsSegmentMs, c.tamsRetentionS, c.tamsVideoBitrateKbps, c.tamsMaxInputs, c.tamsPatRetainS, c.tamsPatSweepS])
-      .toEqual([500, 0, 4000, 8, 86_400, 300]);
+    expect([c.tamsSegmentMs, c.tamsRetentionS, c.tamsMaxInputs, c.tamsPatRetainS, c.tamsPatSweepS])
+      .toEqual([500, 0, 8, 86_400, 300]);
+  });
+
+  it('no longer reads TAMS_VIDEO_BITRATE_KBPS (OL-93): even an out-of-range value starts', async () => {
+    process.env['TAMS_VIDEO_BITRATE_KBPS'] = '499';
+    const c = await loadConfig();
+    expect(c).not.toHaveProperty('tamsVideoBitrateKbps');
   });
 
   it('reads values in range', async () => {
@@ -134,7 +140,6 @@ describe('TAMS_* env vars (spec §9.1)', () => {
     ['TAMS_RETENTION_S', '29'],
     ['TAMS_RETENTION_S', '2592001'],
     ['TAMS_RETENTION_S', '-1'],
-    ['TAMS_VIDEO_BITRATE_KBPS', '499'],
     ['TAMS_MAX_INPUTS', '17'],
     ['TAMS_PAT_RETAIN_S', '604801'],
     ['TAMS_PAT_SWEEP_S', '29'],

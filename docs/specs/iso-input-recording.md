@@ -374,7 +374,7 @@ one recorder holding **both** tracks of the input in **one** file (ADR-011 Decis
 // blocks
 { "id": "b-inrec-venc-<padIndex>-<suffix>", "block_definition_id": "builtin.videoenc",
   "name": "Record <mixerInput> video encoder",
-  "properties": { "codec": "h264", "bitrate": 4000, "keyframe_interval": 60 } }   // bitrate = RECORDING_INPUT_VIDEO_BITRATE_KBPS
+  "properties": { "codec": "h264", "bitrate": 4000, "keyframe_interval": 60 } }   // bitrate = storageEncodeBitrateKbps(pgm_resolution, pgm_framerate) (OL-93; 4000 at 720p30)
 { "id": "b-inrec-<padIndex>-<suffix>", "block_definition_id": "builtin.liverecorder",
   "name": "Record <mixerInput>",
   "properties": {
@@ -683,12 +683,20 @@ sequenceDiagram
 | Env var | Default | Range | Purpose |
 |---|---|---|---|
 | `RECORDING_MAX_INPUTS` | `8` (`4` before OL-89) | integer 0-16 | Max inputs with `record` on per production. `0` disables input recording (every enable returns 409 `record-cap-reached`). Provisional — revisited by the load-measurement ticket (Q3). |
-| `RECORDING_INPUT_VIDEO_BITRATE_KBPS` | `4000` | integer 500-50000 | `bitrate` of each input recorder's `builtin.videoenc` |
+| ~~`RECORDING_INPUT_VIDEO_BITRATE_KBPS`~~ | — | — | **Removed by OL-93** (Eyevinn/open-live#683). A set value only logs a warning at startup. See "Storage encode bitrate" below. |
 | `RECORDING_BLOCK` | `auto` | `auto` \| `recorder` | `auto`: Live Recorder when Strom has it, else `builtin.recorder`. `recorder`: always `builtin.recorder` for program and no input recording — an operator escape hatch if Live Recorder misbehaves in production, without a rollback. |
 | `RECORDING_SEGMENT_SECS` | `600` (unchanged) | 0-86400 | Now applies to input recorders too |
 | `RECORDING_KEY_PREFIX` | `""` (unchanged) | | Prefix for program and input keys |
 
 An invalid value fails startup with the existing config error, like the other recording vars.
+
+**Storage encode bitrate (OL-93).** The `bitrate` of each input recorder's `builtin.videoenc` is not
+a setting. It comes from one rule shared with every TAMS capture encode,
+`storageEncodeBitrateKbps(pgm_resolution, pgm_framerate)` in `src/lib/storage-encode-bitrate.ts`,
+computed once per activation: by program height H ≤ 720 → 4000, ≤ 1080 → 8000, ≤ 1440 → 12 000, above → 20 000 kbit/s at up to 30 fps, scaled by `fps / 30` above 30 (unset = 30), rounded to 100, clamped to 500-50 000. So 720p30 = 4000 (the old default),
+1080p30 = 8000, 1080p50 = 13 300, 2160p60 = 40 000. open-live does not know an input's own size, so
+every input is sized from program. Program streams and the S3 program recording are not covered:
+they keep following the production's `bitrate`.
 None of these is secret. Add them to the env table in `docs/specs/vod-recording-minio.md` and the
 README/OSC config docs.
 
@@ -699,7 +707,8 @@ README/OSC config docs.
   v0.7.0 and detection is by block list, so v0.7.0/v0.7.1 still activate and record program, but
   on a GPU Strom older than v0.7.2 the input files are audio-only. No runtime version gate.
 - Disk on the Strom host: each recorded input adds roughly
-  `RECORDING_INPUT_VIDEO_BITRATE_KBPS` + ~128 kbit/s of AAC ≈ 1.9 GB/h at the default, held until
+  the storage encode bitrate (above) + ~128 kbit/s of AAC ≈ 1.9 GB/h at 720p30 (4000 kbit/s),
+  ≈ 3.7 GB/h at 1080p30 (8000), ≈ 6.0 GB/h at 1080p50 (13 300), held until
   each part uploads (`RECORDING_SEGMENT_SECS` + stability wait, or until deactivate with
   `RECORDING_SEGMENT_SECS=0`).
 

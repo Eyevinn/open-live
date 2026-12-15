@@ -415,8 +415,6 @@ export const config = {
    * recording off. Each recorded input adds one H.264 encode on Strom.
    */
   recordingMaxInputs: parseIntRangeEnv('RECORDING_MAX_INPUTS', 8, 0, 16),
-  /** `bitrate` (kbit/s) of each input recorder's H.264 encode (OL-32). Integer 500-50000, default 4000. */
-  recordingInputVideoBitrateKbps: parseIntRangeEnv('RECORDING_INPUT_VIDEO_BITRATE_KBPS', 4000, 500, 50_000),
   // --- Storage connections (issue #520, OL-21, docs/specs/storage-connections.md, ADR-009) ---
   /**
    * SSRF allowlist for operator-supplied storage-connection endpoints (ADR-009
@@ -585,13 +583,12 @@ export const config = {
     .filter(Boolean),
   // --- TAMS capture defaults (OL-81, docs/specs/tams-capture.md §9.1) ---
   // An out-of-range value is a FatalStartupError. A `tams` output's settings
-  // (`OutputDoc.tams`, OL-82) override the first three.
+  // (`OutputDoc.tams`, OL-82) override the first two. The capture encode
+  // bitrate is the storage encode rule (`lib/storage-encode-bitrate.ts`, OL-93).
   /** Default TAMS segment length in ms (the latency lever for a reader at the live edge). 200-10 000, default 500. */
   tamsSegmentMs: parseIntRangeEnv('TAMS_SEGMENT_MS', 500, 200, 10_000),
   /** Default rolling buffer in s. 0 = keep everything (default), else 30-2 592 000. */
   tamsRetentionS: parseTamsRetentionEnv('TAMS_RETENTION_S'),
-  /** Default H.264 bitrate (kbit/s) of each capture encode. 500-50 000, default 4000. */
-  tamsVideoBitrateKbps: parseIntRangeEnv('TAMS_VIDEO_BITRATE_KBPS', 4000, 500, 50_000),
   /** Most inputs captured per production, refused on save above it (OL-89). 0-16, default 8; 0 = program only. */
   tamsMaxInputs: parseIntRangeEnv('TAMS_MAX_INPUTS', 8, 0, 16),
   /** How long (s) a deactivated flow's PAT stays on Strom for draining. 0-604 800, default 86 400. */

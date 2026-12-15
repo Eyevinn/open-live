@@ -162,3 +162,17 @@ recorded input's mixer branch keeps GPU memory. The tap point, leaky queues, H.2
 Consequence: ISO input recording requires Strom v0.7.2 or later; on an older GPU Strom the input
 files come out audio-only. No runtime Strom-version gate is added — Decision 1's block-list
 detection stands.
+
+## Amendment 3: the input encode bitrate is no longer a setting (2026-12-15)
+
+**Issue**: Eyevinn/open-live#683 (OL-93). Decision 2's `RECORDING_INPUT_VIDEO_BITRATE_KBPS` is removed.
+Each recorded input's `builtin.videoenc` now runs at `storageEncodeBitrateKbps(pgm_resolution,
+pgm_framerate)` (`src/lib/storage-encode-bitrate.ts`), the same rule every TAMS capture encode uses:
+by program height ≤ 720 → 4000, ≤ 1080 → 8000, ≤ 1440 → 12 000, above → 20 000 kbit/s, scaled by
+`fps / 30` above 30 fps, clamped to 500-50 000. Computed once per activation.
+
+Why: a fixed 4000 kbit/s ignored picture size, so a 720p and a 2160p production recorded their inputs
+at the same rate, and nobody should have to pick the number for a storage re-encode. The encode itself
+stays (the SRT input block decodes; passthrough is still reserved). At the default `1280x720`, 30 fps
+nothing changes. open-live does not know an input's own size, so v1 sizes every input from program.
+A set `RECORDING_INPUT_VIDEO_BITRATE_KBPS` only logs a warning at startup.
