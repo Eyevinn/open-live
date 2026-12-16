@@ -5,12 +5,13 @@
  *   production (`recording`), and deactivate uploads to that snapshot even when
  *   the output was removed from the production while it was live.
  * - Deactivate stores `lastRecordingUpload` (uploaded count, failed files, the
- *   connection used, and a reason when nothing or not everything was uploaded).
+ *   connection used, and a reason when nothing or not everything was uploaded)
+ *   — once the background upload has finished (OL-96 #690).
  *
  * No `MINIO_*` env is set: the instance stores recordings only in a storage
  * connection. CouchDB, Strom, the flow generator and the uploader are mocked.
  */
-import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import type { OutputDoc, ProductionDoc, RecordingDoc, StorageConnectionDoc } from '../db/types.js';
 
 delete process.env['MINIO_ENDPOINT'];
@@ -61,6 +62,10 @@ vi.mock('../db/index.js', () => ({
       return { ok: true, id: doc._id, rev: '1-x' };
     }),
   }),
+  getRecordingUploadJobsDb: () => ({
+    insert: vi.fn(async () => ({ ok: true, rev: `${++rev}-j` })),
+    destroy: vi.fn(async () => ({ ok: true })),
+  }),
   getStorageConnectionsDb: () => ({
     get: vi.fn(async (id: string) => {
       const doc = connections.get(id);
@@ -99,20 +104,47 @@ vi.mock('../lib/strom.js', async (importOriginal) => {
   return {
     ...actual,
     StromClient: class {
-      flows = { get: vi.fn().mockResolvedValue({ flow: { id: 'flow-1', running: true, blocks: [] } }) };
+      flows = { get: vi.fn().mockResolvedValue({ flow: { id: 'flow-1', running: true, blocks: [] } }), stop: vi.fn().mockResolvedValue({}) };
       mixer = { multiviewEndpoint: vi.fn().mockResolvedValue(null) };
       recorder = { splitNow: vi.fn().mockResolvedValue(undefined) };
+      media = {
+        list: vi.fn(async (dir: string) => ({
+          entries: (stromFiles.get(dir) ?? []).map((path) => ({ name: path.slice(path.lastIndexOf('/') + 1), path, is_dir: false })),
+        })),
+        deleteFile: vi.fn(async (path: string) => {
+          for (const files of stromFiles.values()) if (files.includes(path)) files.splice(files.indexOf(path), 1);
+          return {};
+        }),
+        deleteDirectory: vi.fn().mockResolvedValue({}),
+      };
     },
   };
 });
 
 vi.mock('../services/guest-sweep.js', () => ({ sweepGuestsOnProductionEnd: vi.fn().mockResolvedValue(undefined) }));
 
-const mockUploadRecordings = vi.fn();
+/** Recording files on Strom, by directory. */
+const stromFiles = new Map<string, string[]>();
+const mockUploadFile = vi.fn();
 vi.mock('../lib/recording-uploader.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/recording-uploader.js')>();
-  return { ...actual, uploadRecordings: (...args: unknown[]) => mockUploadRecordings(...args) };
+  return { ...actual, uploadRecordingFile: (...args: unknown[]) => mockUploadFile(...args) };
 });
+
+interface Seg { key: string; sizeBytes: number; stromPath: string; startedAt?: string; durationMs?: number }
+/** Puts the segments' files on Strom; uploading one returns its segment. */
+function serveUploads(segs: Seg[]): void {
+  for (const seg of segs) {
+    const dir = seg.stromPath.slice(0, seg.stromPath.lastIndexOf('/'));
+    stromFiles.set(dir, [...(stromFiles.get(dir) ?? []), seg.stromPath]);
+  }
+  mockUploadFile.mockImplementation(async (_args: unknown, entry: { path: string }) => {
+    const seg = segs.find((s) => s.stromPath === entry.path);
+    if (!seg) throw new Error(`unexpected upload of ${entry.path}`);
+    return seg;
+  });
+}
+const uploadTargets = () => mockUploadFile.mock.calls.map((c) => (c[0] as { target: { bucket: string; endpoint: string; accessKey: string } }).target);
 
 const broadcasts: Array<Record<string, unknown>> = [];
 vi.mock('../services/tally.service.js', async (importOriginal) => {
@@ -127,6 +159,8 @@ vi.mock('../services/tally.service.js', async (importOriginal) => {
 });
 
 const { buildServer } = await import('../server.js');
+const { waitForRecordingUploadJobs, resetRecordingUploadJobsForTests } = await import('../services/recording-upload-job.js');
+const { S3AuthError } = await import('../lib/recording-uploader.js');
 const { stopLiveRecordingUpload } = await import('../services/live-recording-upload.js');
 const { encryptStorageSecret } = await import('../lib/storage-connection-crypto.js');
 
@@ -174,7 +208,8 @@ beforeEach(() => {
   connections.clear();
   recordingInserts.length = 0;
   productionInserts.length = 0;
-  mockUploadRecordings.mockReset();
+  mockUploadFile.mockReset();
+  stromFiles.clear();
   mockActivateStromFlow.mockReset();
   outputs.set('output-rec', {
     _id: 'output-rec', type: 'output', name: 'VOD', outputType: 'recording',
@@ -187,21 +222,29 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => resetRecordingUploadJobsForTests());
+
 afterAll(() => {
   delete process.env['STORAGE_CONNECTION_KEY'];
 });
+
+/** Deactivates and waits for the background upload (OL-96 #690). */
+async function deactivate(app: Awaited<ReturnType<typeof buildServer>>) {
+  const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+  await waitForRecordingUploadJobs();
+  return res;
+}
 
 describe('recorderType on the production (OL-32a)', () => {
   it('persists the activation recorder type with the recorder block and clears it on deactivate', async () => {
     productions.set('prod-1', production());
     mockActivateStromFlow.mockResolvedValue({ ...activationResult(), recorderType: 'liverecorder' });
-    mockUploadRecordings.mockResolvedValue({ uploaded: [], failed: [] });
     const app = await buildServer();
     await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/activate' });
     await vi.waitFor(() => expect(productions.get('prod-1')?.status).toBe('active'));
     expect(productions.get('prod-1')).toMatchObject({ recorderBlockId: 'b-out-rec', recorderType: 'liverecorder' });
 
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    const res = await deactivate(app);
     expect(res.statusCode).toBe(200);
     expect(productions.get('prod-1')?.recorderType).toBeUndefined();
   });
@@ -295,28 +338,19 @@ describe('recording output with program off (OL-86, issue #671 AC 2)', () => {
       inputs: [{ mixerInput: 'video_in_2', sourceId: 'Whip' }],
     });
 
-    mockUploadRecordings.mockImplementation(async (args: { outputDir: string }) => (
-      args.outputDir === 'recordings/prod-1/video_in_2'
-        ? {
-            uploaded: [{
-              key: 'prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
-              sizeBytes: 1024,
-              stromPath: 'recordings/prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
-              startedAt: '2026-10-19T10:00:00.000Z',
-              durationMs: 30_000,
-            }],
-            failed: [],
-          }
-        : { uploaded: [], failed: [] }
-    ));
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    serveUploads([{
+      key: 'prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
+      sizeBytes: 1024,
+      stromPath: 'recordings/prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4',
+      startedAt: '2026-10-19T10:00:00.000Z',
+      durationMs: 30_000,
+    }]);
+    const res = await deactivate(app);
     expect(res.statusCode).toBe(200);
 
-    const dirs = mockUploadRecordings.mock.calls.map((c) => (c[0] as { outputDir: string }).outputDir);
-    expect(dirs).toContain('recordings/prod-1/video_in_2');
-    for (const c of mockUploadRecordings.mock.calls) {
-      expect((c[0] as { target: { bucket: string } }).target.bucket).toBe('tenant-vod');
-    }
+    const paths = mockUploadFile.mock.calls.map((c) => (c[1] as { path: string }).path);
+    expect(paths).toEqual(['recordings/prod-1/video_in_2/prod-1_video_in_2_20261019_100000_00000.mp4']);
+    for (const target of uploadTargets()) expect(target.bucket).toBe('tenant-vod');
     expect(recordingInserts).toHaveLength(1);
     expect(recordingInserts[0]).toMatchObject({
       productionId: 'prod-1',
@@ -343,9 +377,9 @@ describe('recording output with program off (OL-86, issue #671 AC 2)', () => {
     expect(productions.get('prod-1')?.recording).toBeUndefined();
     expect(productions.get('prod-1')?.recorderType).toBeUndefined();
     expect(await stopLiveRecordingUpload('prod-1')).toBeUndefined();
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    const res = await deactivate(app);
     expect(res.statusCode).toBe(200);
-    expect(mockUploadRecordings).not.toHaveBeenCalled();
+    expect(mockUploadFile).not.toHaveBeenCalled();
     await app.close();
   });
 });
@@ -354,16 +388,13 @@ describe('recording upload target snapshot (issue #534)', () => {
   it('uploads to the activation-time connection after the output is removed from the live production', async () => {
     productions.set('prod-1', production());
     mockActivateStromFlow.mockResolvedValue(activationResult());
-    mockUploadRecordings.mockResolvedValue({
-      uploaded: [{
-        key: 'prod-1/prod-1_20261019_100000_00000.mp4',
-        sizeBytes: 2048,
-        stromPath: 'recordings/prod-1/prod-1_20261019_100000_00000.mp4',
-        startedAt: '2026-10-19T10:00:00.000Z',
-        durationMs: 61_000,
-      }],
-      failed: [],
-    });
+    serveUploads([{
+      key: 'prod-1/prod-1_20261019_100000_00000.mp4',
+      sizeBytes: 2048,
+      stromPath: 'recordings/prod-1/prod-1_20261019_100000_00000.mp4',
+      startedAt: '2026-10-19T10:00:00.000Z',
+      durationMs: 61_000,
+    }]);
 
     const app = await buildServer();
     await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/activate' });
@@ -376,12 +407,11 @@ describe('recording upload target snapshot (issue #534)', () => {
     // The operator removes the recording output while the production is live.
     productions.set('prod-1', { ...live, outputAssignments: [] });
 
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    const res = await deactivate(app);
     expect(res.statusCode).toBe(200);
 
-    expect(mockUploadRecordings).toHaveBeenCalledTimes(1);
-    const args = mockUploadRecordings.mock.calls[0]![0] as { target: { bucket: string; endpoint: string; accessKey: string } };
-    expect(args.target).toMatchObject({ bucket: 'tenant-vod', endpoint: 's3.tenant.example.com', accessKey: 'AKTENANT' });
+    expect(mockUploadFile).toHaveBeenCalledTimes(1);
+    expect(uploadTargets()[0]).toMatchObject({ bucket: 'tenant-vod', endpoint: 's3.tenant.example.com', accessKey: 'AKTENANT' });
 
     expect(recordingInserts).toHaveLength(1);
     expect(recordingInserts[0]).toMatchObject({
@@ -424,9 +454,9 @@ describe('recording upload target snapshot (issue #534)', () => {
       durationMs,
     });
     // Listing order from Strom is not guaranteed; part 2 comes first here.
-    mockUploadRecordings.mockResolvedValue({ uploaded: [part(2, 15_000), part(0, 60_000), part(1, 60_000)], failed: [] });
+    serveUploads([part(2, 15_000), part(0, 60_000), part(1, 60_000)]);
     const app = await buildServer();
-    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    await deactivate(app);
     const byKey = new Map(recordingInserts.map((r) => [r.key, r]));
     const docs = [0, 1, 2].map((i) => byKey.get(`prod-1/prod-1_20261019_100000_0000${i}.mp4`)!);
     expect(docs.map((d) => [d.startedAt, d.endedAt])).toEqual([
@@ -442,12 +472,9 @@ describe('recording upload target snapshot (issue #534)', () => {
       status: 'active', stromFlowId: 'flow-1', recorderBlockId: 'b-out-rec',
       recording: { outputId: 'output-rec', connectionId: 'stconn-C', startedAt: '2026-10-19T09:59:58.000Z' },
     }));
-    mockUploadRecordings.mockResolvedValue({
-      uploaded: [{ key: 'prod-1/seg.mp4', sizeBytes: 1, stromPath: 'recordings/prod-1/seg.mp4' }],
-      failed: [],
-    });
+    serveUploads([{ key: 'prod-1/seg_00000.mp4', sizeBytes: 1, stromPath: 'recordings/prod-1/seg_00000.mp4' }]);
     const app = await buildServer();
-    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    await deactivate(app);
     expect(recordingInserts[0]!.startedAt).toBe('2026-10-19T09:59:58.000Z');
     expect(recordingInserts[0]!.durationMs).toBeUndefined();
     await app.close();
@@ -459,17 +486,16 @@ describe('recording upload target snapshot (issue #534)', () => {
       recording: { outputId: 'output-rec', connectionId: 'stconn-C', startedAt: NOW },
     }));
     const file = 'recordings/prod-1/prod-1_20261019_100000_00000.mp4';
-    mockUploadRecordings.mockResolvedValue({
-      uploaded: [],
-      failed: [{ file, error: 'S3 PutObject failed: 403 <Code>AccessDenied</Code>' }],
-      abortedOnAuthError: { file, code: 'AccessDenied' },
-    });
+    stromFiles.set('recordings/prod-1', [file, 'recordings/prod-1/prod-1_20261019_100000_00001.mp4']);
+    mockUploadFile.mockRejectedValue(new S3AuthError('AccessDenied', 'S3 PutObject failed: 403 <Code>AccessDenied</Code>'));
 
     const app = await buildServer();
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    const res = await deactivate(app);
     expect(res.statusCode).toBe(200);
     expect(mockDeactivateStromFlow).toHaveBeenCalled();
     expect(recordingInserts).toHaveLength(0);
+    // Stopped at the first rejection (#465).
+    expect(mockUploadFile).toHaveBeenCalledTimes(1);
 
     const summary = productions.get('prod-1')!.lastRecordingUpload!;
     expect(summary.uploaded).toBe(0);
@@ -487,8 +513,8 @@ describe('recording upload target snapshot (issue #534)', () => {
       recording: { outputId: 'output-rec', connectionId: 'stconn-C', startedAt: NOW },
     }));
     const app = await buildServer();
-    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
-    expect(mockUploadRecordings).not.toHaveBeenCalled();
+    await deactivate(app);
+    expect(mockUploadFile).not.toHaveBeenCalled();
     expect(productions.get('prod-1')!.lastRecordingUpload).toMatchObject({
       uploaded: 0, failed: [], reason: 'connection-not-found',
     });
@@ -501,8 +527,8 @@ describe('recording upload target snapshot (issue #534)', () => {
       recording: { outputId: 'output-rec', startedAt: NOW },
     }));
     const app = await buildServer();
-    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
-    expect(mockUploadRecordings).not.toHaveBeenCalled();
+    await deactivate(app);
+    expect(mockUploadFile).not.toHaveBeenCalled();
     const summary = productions.get('prod-1')!.lastRecordingUpload!;
     expect(summary.reason).toBe('no-storage-target');
     expect(summary.message).toContain('MINIO_*');
@@ -516,16 +542,12 @@ describe('recording upload target snapshot (issue #534)', () => {
       status: 'active', stromFlowId: 'flow-1', recorderBlockId: 'b-out-rec',
     }));
     expect(productions.get('prod-1')!.recording).toBeUndefined();
-    mockUploadRecordings.mockResolvedValue({
-      uploaded: [{ key: 'prod-1/seg.mp4', sizeBytes: 1, stromPath: 'recordings/prod-1/seg.mp4' }],
-      failed: [],
-    });
+    serveUploads([{ key: 'prod-1/seg_00000.mp4', sizeBytes: 1, stromPath: 'recordings/prod-1/seg_00000.mp4' }]);
     const app = await buildServer();
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    const res = await deactivate(app);
     expect(res.statusCode).toBe(200);
-    expect(mockUploadRecordings).toHaveBeenCalledTimes(1);
-    const args = mockUploadRecordings.mock.calls[0]![0] as { target: { bucket: string; endpoint: string; accessKey: string } };
-    expect(args.target).toMatchObject({ bucket: 'tenant-vod', endpoint: 's3.tenant.example.com', accessKey: 'AKTENANT' });
+    expect(mockUploadFile).toHaveBeenCalledTimes(1);
+    expect(uploadTargets()[0]).toMatchObject({ bucket: 'tenant-vod', endpoint: 's3.tenant.example.com', accessKey: 'AKTENANT' });
     expect(recordingInserts[0]).toMatchObject({ outputId: 'output-rec', connectionId: 'stconn-C', bucket: 'tenant-vod' });
     expect(productions.get('prod-1')!.lastRecordingUpload).toMatchObject({
       outputId: 'output-rec', connectionId: 'stconn-C', uploaded: 1,
@@ -533,36 +555,11 @@ describe('recording upload target snapshot (issue #534)', () => {
     await app.close();
   });
 
-  it('passes an isStillRecording guard that reports true once the stored _rev changes (#366)', async () => {
-    productions.set('prod-1', production({
-      status: 'active', stromFlowId: 'flow-1', recorderBlockId: 'b-out-rec',
-      recording: { outputId: 'output-rec', connectionId: 'stconn-C', startedAt: NOW },
-    }));
-    let guardBefore: boolean | undefined;
-    let guardAfter: boolean | undefined;
-    mockUploadRecordings.mockImplementation(async (opts: { isStillRecording: () => Promise<boolean> }) => {
-      // Unchanged _rev: the activation being torn down is not live any more.
-      guardBefore = await opts.isStillRecording();
-      // Something (e.g. a reactivation) writes the production mid-upload.
-      const current = productions.get('prod-1')!;
-      productions.set('prod-1', { ...current, _rev: `${++rev}-reactivated` });
-      guardAfter = await opts.isStillRecording();
-      return { uploaded: [], failed: [] };
-    });
-    const app = await buildServer();
-    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
-    expect(res.statusCode).toBe(200);
-    expect(mockUploadRecordings).toHaveBeenCalledTimes(1);
-    expect(guardBefore).toBe(false);
-    expect(guardAfter).toBe(true);
-    await app.close();
-  });
-
   it('keeps the previous summary when a deactivate has no recording', async () => {
     const previous = { finishedAt: NOW, uploaded: 2, failed: [] };
     productions.set('prod-1', production({ status: 'active', stromFlowId: 'flow-1', lastRecordingUpload: previous }));
     const app = await buildServer();
-    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-1/deactivate' });
+    await deactivate(app);
     expect(productions.get('prod-1')!.lastRecordingUpload).toEqual(previous);
     await app.close();
   });

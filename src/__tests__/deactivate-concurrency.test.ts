@@ -121,9 +121,12 @@ describe('overlapping deactivates of one production', () => {
 
   it('a failed run fails every request that joined it, and the next request starts fresh', async () => {
     mockGet.mockResolvedValue(makeProductionDoc());
-    let failTeardown!: (err: Error) => void;
-    mockDeactivateStromFlow.mockReturnValueOnce(new Promise<void>((_, reject) => { failTeardown = reject; }));
+    // The Strom teardown is best-effort (OL-96 #690); the final doc write is
+    // what fails the run here.
+    let finishTeardown!: () => void;
+    mockDeactivateStromFlow.mockReturnValueOnce(new Promise<void>((resolve) => { finishTeardown = resolve; }));
     mockDeactivateStromFlow.mockResolvedValue(undefined);
+    mockInsert.mockRejectedValueOnce(new Error('couchdb unreachable'));
     mockInsert.mockResolvedValue({ ok: true, id: 'prod-test-1', rev: '116-def' });
 
     const app = await buildServer();
@@ -131,7 +134,7 @@ describe('overlapping deactivates of one production', () => {
     await vi.waitFor(() => expect(mockDeactivateStromFlow).toHaveBeenCalled());
     const joined = app.inject({ method: 'POST', url });
     await settle();
-    failTeardown(new Error('strom unreachable'));
+    finishTeardown();
 
     expect((await first).statusCode).toBe(500);
     expect((await joined).statusCode).toBe(500);

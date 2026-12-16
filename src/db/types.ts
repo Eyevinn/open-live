@@ -638,6 +638,88 @@ export interface RecordingUploadSummary {
   message?: string;
 }
 
+/**
+ * What the live part upload knew about one recorder's files when deactivate
+ * stopped it (issue #556, spec §6), in a form CouchDB can store (OL-96 #690).
+ */
+export interface RecordingUploadJobSession {
+  /** Session stem of the activation's files, once one had been seen. */
+  stem?: string;
+  /** `[file base name, { openedAtMs, startUtcUs? }]` — when each file was seen opening. */
+  openedAt: Array<[string, { openedAtMs: number; startUtcUs?: number }]>;
+  /** `[partKey, { startedAtMs, durationMs?, anchor? }]` — parts whose start is known, for chaining. */
+  known: Array<[string, { startedAtMs: number; durationMs?: number; anchor?: RecordingStartSource }]>;
+}
+
+/** One recorder directory of a background upload job: the files it owns on Strom. */
+export interface RecordingUploadJobDir {
+  /** `recordings/<productionId>` (program) or `recordings/<productionId>/<mixerInput>`. */
+  outputDir: string;
+  /** Set for an input's own recording directory (OL-32). */
+  mixerInput?: string;
+  /** The snapshot taken after the flow stopped, in part order. Only these files are uploaded or deleted. */
+  files: Array<{ path: string; name: string; size?: number }>;
+  /** The live session of this directory's recorder, when one ran. */
+  session?: RecordingUploadJobSession;
+}
+
+/**
+ * A deactivate's recording upload, run in the background after the production
+ * has ended (OL-96 #690, spec vod-recording-minio.md "Background upload").
+ * Written before the production is marked ended and deleted once the upload
+ * finishes, so a restart resumes it. Holds no secrets: the storage target is
+ * resolved again from `connectionId` on every run.
+ */
+export interface RecordingUploadJobDoc {
+  /** `recupload:<productionId>:<activationId>`. */
+  _id: string;
+  _rev?: string;
+  type: 'recording-upload-job';
+  productionId: string;
+  /** The Strom flow id of the activation that recorded (`RecordingDoc.activationId`). */
+  activationId: string;
+  recorderType: RecorderType;
+  /** The recording output, when known. */
+  outputId?: string;
+  /** Storage connection; absent = the default (env) connection. */
+  connectionId?: string;
+  /** `ProductionDoc.recording.startedAt` of the activation — fallback part start. */
+  recordingStartedAt?: string;
+  /** `ProductionDoc.updatedAt` at deactivate — legacy fallback part start. */
+  productionUpdatedAt: string;
+  /** The activation's input recordings (OL-32), for each input part's metadata. */
+  inputRecordings?: ActiveInputRecording[];
+  /** Input directories first, then program (spec iso-input-recording.md §5.4). */
+  dirs: RecordingUploadJobDir[];
+  /** Set when the program directory could not be listed for the snapshot. */
+  snapshotError?: string;
+  progress: {
+    /** Files uploaded and registered (or already gone from Strom). */
+    uploaded: number;
+    /** Strom paths that are finished: uploaded, failed, or gone. */
+    done: string[];
+    failed: Array<{ file: string; error: string }>;
+  };
+  /** Runs started, across restarts; capped at 3. */
+  attempts: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * `recordingUpload` on a production (OL-96 #690): set while a background upload
+ * of an earlier activation's recordings is running. Read-only; derived, never stored.
+ */
+export interface RecordingUploadProgress {
+  state: 'uploading';
+  activationId: string;
+  /** ISO 8601 — when the deactivate queued the upload. */
+  startedAt: string;
+  total: number;
+  uploaded: number;
+  failed: number;
+}
+
 // --------------- Guest calling types (issue #299, epic #208) ---------------
 
 /**

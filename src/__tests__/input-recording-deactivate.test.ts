@@ -19,6 +19,7 @@ vi.mock('../db/index.js', () => ({
   getOutputsDb: () => ({ get: vi.fn().mockResolvedValue({ _id: 'output-rec', outputType: 'recording' }), insert: vi.fn(), find: vi.fn(), destroy: vi.fn() }),
   getSourcesDb: () => ({ get: vi.fn(), insert: vi.fn(), find: vi.fn().mockResolvedValue({ docs: [] }), destroy: vi.fn() }),
   getRecordingsDb: () => ({ insert: mockRecordingInsert }),
+  getRecordingUploadJobsDb: () => ({ insert: vi.fn().mockResolvedValue({ ok: true, rev: '1-j' }), destroy: vi.fn().mockResolvedValue({ ok: true }) }),
   getGuestInvitesDb: () => ({ find: vi.fn().mockResolvedValue({ docs: [] }), get: vi.fn(), destroy: vi.fn() }),
   getGuestSessionsDb: () => ({ find: vi.fn().mockResolvedValue({ docs: [] }), insert: vi.fn() }),
   connectDb: vi.fn().mockResolvedValue(undefined),
@@ -78,6 +79,8 @@ import { buildServer } from '../server.js';
 import { config } from '../config.js';
 import { setRecorderSocketFactory, resetRecorderEvents, type RecorderSocketHandlers } from '../services/strom-recorder-events.js';
 import { startLiveRecordingUpload, resetLiveRecordingUploads } from '../services/live-recording-upload.js';
+import { setSplitBeforeStopMaxMsForTests } from '../routes/productions.js';
+import { resetRecordingUploadJobsForTests, waitForRecordingUploadJobs } from '../services/recording-upload-job.js';
 
 const STORAGE = {
   minioEndpoint: 'http://minio.local:9000',
@@ -122,6 +125,7 @@ function prod(recorderType: 'liverecorder' | 'recorder' = 'liverecorder') {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSplitBeforeStopMaxMsForTests(0);
   calls.length = 0;
   broadcasts.length = 0;
   failNextList.clear();
@@ -145,6 +149,8 @@ beforeEach(() => {
   }));
 });
 afterEach(() => {
+  setSplitBeforeStopMaxMsForTests(undefined);
+  resetRecordingUploadJobsForTests();
   setStorage({});
   vi.unstubAllGlobals();
   resetLiveRecordingUploads();
@@ -155,14 +161,22 @@ afterEach(() => {
 async function deactivate(): Promise<number> {
   const app = await buildServer();
   const res = await app.inject({ method: 'POST', url: `/api/v1/productions/${PROD}/deactivate` });
+  await waitForRecordingUploadJobs();
   return res.statusCode;
+}
+
+/** The production docs written: the ended doc, then the upload outcome. */
+const writtenProductions = () => mockInsert.mock.calls.map((c) => c[0] as Record<string, unknown>).filter((d) => d['_id'] === PROD);
+/** Reads see the last write, so the background job sees the production ended. */
+function serve(doc: Record<string, unknown>): void {
+  mockGet.mockImplementation(async () => writtenProductions().at(-1) ?? doc);
 }
 
 const registered = () => mockRecordingInsert.mock.calls.map((c) => c[0] as Record<string, unknown>);
 
 describe('deactivate with input recordings (spec §5.4)', () => {
-  it('stops the flow, then sweeps every input directory by pad number, then program', async () => {
-    mockGet.mockResolvedValue(prod());
+  it('stops the flow, then snapshots every input directory by pad number, then program', async () => {
+    serve(prod());
     expect(await deactivate()).toBe(200);
     expect(calls).toEqual([
       'flows.stop',
@@ -171,6 +185,10 @@ describe('deactivate with input recordings (spec §5.4)', () => {
       `list recordings/${PROD}/video_in_3`,
       `list recordings/${PROD}`,
       'deactivateStromFlow',
+      // The background job checks each directory before it uploads (OL-96 #690).
+      `list recordings/${PROD}/video_in_1`,
+      `list recordings/${PROD}/video_in_3`,
+      `list recordings/${PROD}`,
     ]);
     expect(registered().map((d) => d['key'])).toEqual([
       `${PROD}/video_in_1/${IN1_FILE}`,
@@ -223,9 +241,10 @@ describe('deactivate with input recordings (spec §5.4)', () => {
   });
 
   it('sweeps leftover input directories on the builtin.recorder path too, after split-now', async () => {
-    mockGet.mockResolvedValue(prod('recorder'));
+    serve(prod('recorder'));
     expect(await deactivate()).toBe(200);
-    expect(calls[0]).toBe('splitNow');
+    expect(calls.indexOf('splitNow')).toBeGreaterThanOrEqual(0);
+    expect(calls.indexOf('splitNow')).toBeLessThan(calls.indexOf('flows.stop'));
     expect(registered().map((d) => d['key'])).toEqual([
       `${PROD}/video_in_1/${IN1_FILE}`,
       `${PROD}/video_in_3/${IN3_FILE}`,
@@ -234,11 +253,11 @@ describe('deactivate with input recordings (spec §5.4)', () => {
   });
 
   it('totals program and input files in lastRecordingUpload and clears inputRecordings', async () => {
-    mockGet.mockResolvedValue(prod());
+    serve(prod());
     await deactivate();
-    const written = mockInsert.mock.calls.map((c) => c[0] as Record<string, unknown>).find((d) => d['_id'] === PROD)!;
-    expect(written['inputRecordings']).toBeUndefined();
-    expect(written['lastRecordingUpload']).toMatchObject({ uploaded: 3, failed: [] });
+    const [ended, outcome] = writtenProductions();
+    expect(ended!['inputRecordings']).toBeUndefined();
+    expect(outcome!['lastRecordingUpload']).toMatchObject({ uploaded: 3, failed: [] });
   });
 
   it('broadcasts RECORDING_STATE with nothing recording before PRODUCTION_DEACTIVATED', async () => {
