@@ -2,7 +2,7 @@ import Nano from 'nano';
 import type { FastifyBaseLogger } from 'fastify';
 import { config, couchdbNameProblem } from '../config.js';
 import { FatalStartupError } from '../lib/fatal-startup-error.js';
-import type { ProductionDoc, SourceDoc, ProductionConfigDoc, GraphicDoc, OutputDoc, GatewayDoc, RecordingDoc, GuestInviteDoc, GuestSessionDoc, GuestSigningKeyDoc, CredentialEncryptionKeyDoc, RtmpCredentialKeyDoc, MigrationStateDoc, GpuUsageLedgerDoc, GpuMeteringStateDoc, StorageConnectionDoc, IntercomConnectionDoc } from './types.js';
+import type { ProductionDoc, SourceDoc, ProductionConfigDoc, GraphicDoc, OutputDoc, GatewayDoc, RecordingDoc, GuestInviteDoc, GuestSessionDoc, GuestSigningKeyDoc, CredentialEncryptionKeyDoc, RtmpCredentialKeyDoc, MigrationStateDoc, GpuUsageLedgerDoc, GpuMeteringStateDoc, StorageConnectionDoc, IntercomConnectionDoc, RecordingUploadJobDoc } from './types.js';
 
 
 let db: Nano.DocumentScope<ProductionDoc>;
@@ -188,6 +188,11 @@ export function getStorageConnectionsDb(): GuardedScope<StorageConnectionDoc> {
 
 export function getIntercomConnectionDb(): GuardedScope<IntercomConnectionDoc> {
   return withTypeGuard(db as unknown as Nano.DocumentScope<IntercomConnectionDoc>, 'intercom-connection');
+}
+
+/** Background recording upload jobs (OL-96 #690), one per deactivated activation. */
+export function getRecordingUploadJobsDb(): GuardedScope<RecordingUploadJobDoc> {
+  return withTypeGuard(db as unknown as Nano.DocumentScope<RecordingUploadJobDoc>, 'recording-upload-job');
 }
 
 /** The database every instance used before `COUCHDB_NAME` was honoured (OL-49). */

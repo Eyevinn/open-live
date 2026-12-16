@@ -4,7 +4,7 @@
  * Everything that must run once CouchDB is reachable: the key bootstraps
  * (guest signing key #391, credential encryption key #438, RTMP stream-key key
  * #447), legacy-fixture cleanup, the one-time migrations, status reconcile and
- * the live-recording upload resume.
+ * the live-recording upload and background recording upload resumes.
  *
  * This used to live only in `main.ts`'s startup DB-success branch, so an
  * instance whose first CouchDB connect failed (e.g. a 401 while the managed
@@ -34,6 +34,7 @@ import { migrateAudioChannelOrder } from '../services/migrate-audio-channel-orde
 import { migrateRecordingKind } from '../services/migrate-recording-kind.js';
 import { reconcileProductionStatuses } from '../services/reconcile.js';
 import { resumeLiveRecordingUploads } from '../services/live-recording-upload.js';
+import { resumeRecordingUploadJobs } from '../services/recording-upload-job.js';
 import { cleanupOl81TamsDocs } from '../services/cleanup-ol81-tams.js';
 import { resumeTamsCaptureTracking } from '../services/tams-capture-state.js';
 import { startTamsCredentialSweep } from '../services/tams-credential-sweep.js';
@@ -121,6 +122,10 @@ async function runOnceSteps(log: FastifyBaseLogger): Promise<void> {
   // the TAMS resume so it reads only OL-82 shapes. Delete once the first release
   // containing OL-82 has run once on openlivedev.
   await cleanupOl81TamsDocs(log);
+  // Background recording uploads a restart interrupted (OL-96 #690). First, so
+  // their files are claimed before the live part upload below lists the same
+  // directories.
+  await resumeRecordingUploadJobs(log);
   // Productions still live after a restart: upload the recording parts that
   // closed while open-live was down, and keep uploading (issue #556).
   await resumeLiveRecordingUploads(log);

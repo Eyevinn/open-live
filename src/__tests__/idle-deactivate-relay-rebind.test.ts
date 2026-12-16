@@ -35,7 +35,7 @@ vi.mock('../lib/flow-generator.js', () => ({ deactivateStromFlow: vi.fn() }));
 vi.mock('../routes/productions.js', () => ({
   activationAbortControllers: new Map(),
   emitProductionStatus: vi.fn(),
-  uploadRecordingBeforeTeardown: vi.fn().mockResolvedValue(undefined),
+  stopFlowForDeactivate: vi.fn().mockResolvedValue({}),
   teardownIntercomForProduction: vi.fn().mockResolvedValue(undefined),
   writeDeactivatedDoc: vi.fn(async (doc: { _id: string }) => ({ doc: { ...doc, status: 'ended' }, rev: '2-x' })),
 }));

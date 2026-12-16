@@ -962,3 +962,24 @@ a file: deactivate reported `recordings/<pid>/video_in_N` as a failed download (
 leftover input folders. Classify entries only through `isMediaDir()` in `src/lib/strom-media.ts`
 (kept out of `strom.ts` because many tests replace that module wholesale), and write listing
 fixtures in Strom's real wire shape.
+
+## Deactivate's recording upload runs after the response — tests must wait for it
+
+Since OL-96 (#690) deactivate (explicit and idle) stops Strom, snapshots the recorder files into
+a `recording-upload-job` doc and returns; the upload, the `RecordingDoc` upserts, the Strom
+deletes and `lastRecordingUpload` all happen afterwards in `services/recording-upload-job.ts`.
+A test that asserts any of those after `POST .../deactivate` or `deactivateProduction()` must
+`await waitForRecordingUploadJobs()` first, and call `resetRecordingUploadJobsForTests()` in
+`afterEach`. A test that mocks `../db/index.js` should also mock `getRecordingUploadJobsDb`
+(without it the job still runs, just unpersisted, and logs a warning). The ended doc no longer
+carries `lastRecordingUpload` (except a `no-storage-target`/`connection-*` outcome): it is the
+second production write.
+
+Two more non-obvious points from the same change:
+- Strom's `builtin.recorder` registers no stop drain, so `flows.stop` sets the pipeline to NULL
+  without an EOS through `splitmuxsink` and the open part is never finalised. Deactivate
+  therefore splits first and waits (≤ 2 s, `setSplitBeforeStopMaxMsForTests(0)` in tests) for the
+  next part to appear before stopping. The Live Recorder finalises inside the stop.
+- The #366 `_rev` guard (`isStillRecording`) cannot protect a background upload — ending the
+  production always changes `_rev`. Protection is the fixed snapshot plus in-memory claims
+  (`services/recording-file-claims.ts`) that the live part upload and the next snapshot skip.

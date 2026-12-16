@@ -4,8 +4,9 @@
  * Strom's recorder writes segments to its own media path; object storage only
  * adds the post-deactivate upload. So:
  *   - a `recording` output can be created with no MinIO vars set,
- *   - deactivate with no object storage tears down without splitNow/upload,
- *   - deactivate with object storage uploads as before,
+ *   - deactivate with no object storage tears down without an upload (the
+ *     builtin recorder's open part is still split off, so it is whole on Strom),
+ *   - deactivate with object storage uploads, in the background (OL-96 #690),
  *   - a partial MinIO config is reported (startup warns) and does not upload.
  *
  * Config is read at import time, so the tests flip the exported `config`
@@ -27,6 +28,7 @@ vi.mock('../db/index.js', () => ({
   getOutputsDb: () => ({ get: mockOutputGet, insert: mockOutputInsert, find: mockOutputFind, destroy: vi.fn() }),
   getSourcesDb: () => ({ get: vi.fn(), insert: vi.fn(), find: vi.fn().mockResolvedValue({ docs: [] }), destroy: vi.fn() }),
   getRecordingsDb: () => ({ insert: mockRecordingInsert }),
+  getRecordingUploadJobsDb: () => ({ insert: vi.fn().mockResolvedValue({ ok: true, rev: '1-j' }), destroy: vi.fn().mockResolvedValue({ ok: true }) }),
   getGuestInvitesDb: () => ({ find: vi.fn().mockResolvedValue({ docs: [] }), destroy: vi.fn() }),
   getGuestSessionsDb: () => ({ find: vi.fn().mockResolvedValue({ docs: [] }), insert: vi.fn() }),
   connectDb: vi.fn().mockResolvedValue(undefined),
@@ -49,11 +51,13 @@ vi.mock('../lib/flow-generator.js', () => ({
 }));
 
 const mockSplitNow = vi.fn();
+const mockMediaList = vi.fn();
 vi.mock('../lib/strom.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/strom.js')>();
   class MockStromClient {
     flows = { list: vi.fn(), get: vi.fn(), start: vi.fn(), stop: vi.fn(), delete: vi.fn() };
     recorder = { splitNow: mockSplitNow };
+    media = { list: mockMediaList, deleteFile: vi.fn().mockResolvedValue({}), deleteDirectory: vi.fn().mockResolvedValue({}) };
   }
   return { ...actual, StromClient: MockStromClient };
 });
@@ -62,13 +66,15 @@ vi.mock('../lib/strom-token.js', () => ({
   getStromToken: vi.fn().mockResolvedValue('test-token'),
 }));
 
-const mockUploadRecordings = vi.fn();
+const mockUploadFile = vi.fn();
 vi.mock('../lib/recording-uploader.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/recording-uploader.js')>();
-  return { ...actual, uploadRecordings: (...args: unknown[]) => mockUploadRecordings(...args) };
+  return { ...actual, uploadRecordingFile: (...args: unknown[]) => mockUploadFile(...args) };
 });
 
 import { buildServer } from '../server.js';
+import { setSplitBeforeStopMaxMsForTests } from '../routes/productions.js';
+import { resetRecordingUploadJobsForTests, waitForRecordingUploadJobs } from '../services/recording-upload-job.js';
 import { config, isObjectStorageConfigured, objectStorageMissingVars } from '../config.js';
 
 const STORAGE = {
@@ -114,10 +120,20 @@ beforeEach(() => {
   mockInsert.mockResolvedValue({ ok: true, id: 'prod-rec-1', rev: '4-def' });
   mockDeactivateStromFlow.mockResolvedValue(undefined);
   mockSplitNow.mockResolvedValue(undefined);
-  mockUploadRecordings.mockResolvedValue({ uploaded: [], failed: [] });
+  mockMediaList.mockImplementation(async (dir: string) => ({
+    entries: dir === 'recordings/prod-rec-1'
+      ? [{ name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false }]
+      : [],
+  }));
+  mockUploadFile.mockImplementation(async (args: { target: { bucket: string } }, entry: { name: string; path: string }) => ({
+    key: `prod-rec-1/${entry.name}`, sizeBytes: 1024, stromPath: entry.path, bucket: args.target.bucket,
+  }));
+  setSplitBeforeStopMaxMsForTests(0);
 });
 
 afterEach(() => {
+  setSplitBeforeStopMaxMsForTests(undefined);
+  resetRecordingUploadJobsForTests();
   (config as Record<string, unknown>)['recordingLocalOnly'] = false;
   setStorage({});
 });
@@ -157,16 +173,19 @@ describe('POST /api/v1/outputs — recording without object storage', () => {
 });
 
 describe('POST /api/v1/productions/:id/deactivate — recorder teardown', () => {
-  it('skips splitNow and upload and still tears down when object storage is not configured', async () => {
+  it('skips the upload and still tears down when object storage is not configured', async () => {
     mockGet.mockResolvedValue(makeRecordingProduction());
 
     const app = await buildServer();
     const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-rec-1/deactivate' });
+    await waitForRecordingUploadJobs();
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).status).toBe('ended');
-    expect(mockSplitNow).not.toHaveBeenCalled();
-    expect(mockUploadRecordings).not.toHaveBeenCalled();
+    // The open part is still split off before the stop, so it is whole on Strom (OL-96 #690).
+    expect(mockSplitNow).toHaveBeenCalledWith('flow-rec', 'recorder-1');
+    expect(mockUploadFile).not.toHaveBeenCalled();
+    expect(mockInsert.mock.calls[0][0].lastRecordingUpload).toMatchObject({ reason: 'no-storage-target', uploaded: 0 });
     expect(mockRecordingInsert).not.toHaveBeenCalled();
     expect(mockDeactivateStromFlow).toHaveBeenCalledWith('flow-rec', expect.anything());
     expect(mockInsert.mock.calls[0][0].recorderBlockId).toBeUndefined();
@@ -179,8 +198,9 @@ describe('POST /api/v1/productions/:id/deactivate — recorder teardown', () => 
     const app = await buildServer();
     const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-rec-1/deactivate' });
 
+    await waitForRecordingUploadJobs();
     expect(res.statusCode).toBe(200);
-    expect(mockUploadRecordings).not.toHaveBeenCalled();
+    expect(mockUploadFile).not.toHaveBeenCalled();
     expect(mockDeactivateStromFlow).toHaveBeenCalledOnce();
   });
 
@@ -188,19 +208,16 @@ describe('POST /api/v1/productions/:id/deactivate — recorder teardown', () => 
     setStorage(STORAGE);
     mockGet.mockResolvedValue(makeRecordingProduction());
     mockOutputGet.mockResolvedValue({ _id: 'output-rec', outputType: 'recording' });
-    mockUploadRecordings.mockResolvedValue({
-      uploaded: [{ key: 'prod-rec-1/seg_00001.mp4', sizeBytes: 1024 }],
-      failed: [],
-    });
 
     const app = await buildServer();
     const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-rec-1/deactivate' });
+    await waitForRecordingUploadJobs();
 
     expect(res.statusCode).toBe(200);
     expect(mockSplitNow).toHaveBeenCalledWith('flow-rec', 'recorder-1');
-    expect(mockUploadRecordings).toHaveBeenCalledOnce();
-    const uploadArgs = mockUploadRecordings.mock.calls[0][0] as { outputDir: string; target: { bucket: string } };
-    expect(uploadArgs.outputDir).toBe('recordings/prod-rec-1');
+    expect(mockUploadFile).toHaveBeenCalledOnce();
+    const [uploadArgs, entry] = mockUploadFile.mock.calls[0] as [{ target: { bucket: string } }, { path: string }];
+    expect(entry.path).toBe('recordings/prod-rec-1/seg_00001.mp4');
     expect(uploadArgs.target.bucket).toBe('openlive-vod');
     expect(mockRecordingInsert).toHaveBeenCalledOnce();
     expect(mockRecordingInsert.mock.calls[0][0]).toMatchObject({

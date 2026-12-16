@@ -1,12 +1,12 @@
 import type { FastifyBaseLogger, FastifyPluginAsync, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { getDb, getOutputsDb, getRecordingsDb, getSourcesDb } from '../db/index.js';
+import { getDb, getOutputsDb, getSourcesDb } from '../db/index.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES, audioChannelLayoutPatch, loadAudioChannels } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
 import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
-import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, RecordingDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun } from '../db/types.js';
+import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun, RecordingUploadJobDir, RecordingUploadProgress } from '../db/types.js';
 import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
 import { isMediaDir } from '../lib/strom-media.js';
@@ -24,16 +24,14 @@ import { clearPipState, clearAudioState, clearFxState, clearClipStateForProducti
 import { forceStopMeterRelay } from '../services/meter-relay.js';
 import { forceStopClipRelay } from '../services/clip-relay.js';
 import { config } from '../config.js';
-import { uploadRecordings, type MinioTarget } from '../lib/recording-uploader.js';
 import {
   MIXER_INPUT_RE, inputRecordingDir, isRecordableStreamType, publicInputRecordings, recordedAssignments,
   activationRecords, recordingStateMessage, storedPadIndex,
 } from '../lib/input-recording.js';
-import { inputRecordingFields } from '../lib/input-recording-metadata.js';
-import { parsePartName, resolvePartTimings } from '../lib/recording-parts.js';
-import { upsertRecordingDoc } from '../lib/recording-registry.js';
 import { resolveRecordingUploadTarget } from '../lib/recording-upload-target.js';
-import { startLiveRecordingUpload, stopLiveRecordingUpload, type LiveRecordingSession } from '../services/live-recording-upload.js';
+import { listParts, startLiveRecordingUpload, stopLiveRecordingUpload, stopLiveRecordingUploadNow } from '../services/live-recording-upload.js';
+import { createRecordingUploadJob, recordingUploadProgress, serialiseSession, type RecordingUploadJob } from '../services/recording-upload-job.js';
+import { isRecordingFileClaimed } from '../services/recording-file-claims.js';
 import { holdRecorderEvents, type RecorderEventsHold } from '../services/strom-recorder-events.js';
 import {
   IntercomManagerError,
@@ -229,14 +227,17 @@ export async function mutateProductionDoc(
  */
 export function toProductionView<T extends ProductionDoc>(
   doc: T,
-): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys'> & { tamsCaptureState: TamsCaptureState } {
+): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress } {
   const { activatedAt: _activatedAt, gpuHours: _gpuHours, tamsCredentialKeys: _tamsCredentialKeys, ...rest } = doc;
+  // A background upload of an earlier activation's recordings (OL-96 #690): derived, read-only.
+  const recordingUpload = recordingUploadProgress(doc._id);
   // TAMS capture (OL-81, spec tams-capture.md §3.4): the state is derived, the
   // Strom PAT keys are internal (stripped above) and so is each run flow's block id.
   const view = {
     ...rest,
     ...(rest.tamsCaptureRun ? { tamsCaptureRun: publicTamsCaptureRun(rest.tamsCaptureRun) as TamsCaptureRun } : {}),
     tamsCaptureState: tamsCaptureStatus(doc, tamsRuntimeLookup).state,
+    ...(recordingUpload ? { recordingUpload } : {}),
   };
   // Each input recorder's block id and Strom directory are internal (OL-32, spec §3.2).
   if (view.inputRecordings) {
@@ -441,26 +442,114 @@ async function firstRecordingOutput(
   return undefined;
 }
 
+/** Longest a builtin.recorder split may hold up the flow stop at deactivate (OL-96 #690). */
+export const SPLIT_BEFORE_STOP_MAX_MS = 2000;
+const SPLIT_POLL_MS = 200;
+let splitBeforeStopMaxMs = SPLIT_BEFORE_STOP_MAX_MS;
+
+/** Overrides {@link SPLIT_BEFORE_STOP_MAX_MS}. Tests only. */
+export function setSplitBeforeStopMaxMsForTests(ms: number | undefined): void {
+  splitBeforeStopMaxMs = ms ?? SPLIT_BEFORE_STOP_MAX_MS;
+}
+
+/** What {@link stopFlowForDeactivate} leaves for the caller. */
+export interface DeactivateFlowResult {
+  /** Set when the upload outcome is known at once (no storage target): store it with the ended doc. */
+  lastRecordingUpload?: RecordingUploadSummary;
+  /** The background upload: start it once the ended doc has been written (or the write failed). */
+  upload?: RecordingUploadJob;
+}
+
 /**
- * Uploads the recordings of the activation being torn down and summarises the
- * outcome for `ProductionDoc.lastRecordingUpload` (issue #534). Never throws.
- *
- * The target is the activation-time snapshot (`doc.recording`), so changing the
- * production's output assignments while it is live cannot change or drop the
- * upload. A production activated before the snapshot existed falls back to its
- * current assignments, as before.
+ * builtin.recorder only: Strom's flow stop sets the pipeline to NULL without an
+ * EOS through the recorder's splitmuxsink (it registers no stop drain), so the
+ * open part would never be finalised. Ask for a split and wait — at most
+ * {@link SPLIT_BEFORE_STOP_MAX_MS} in all — until the listing shows the next
+ * part, i.e. the previous one is closed. The Live Recorder finalises every open
+ * file inside the stop and needs none of this (spec iso-input-recording.md §5.4).
  */
-async function uploadProductionRecording(
+async function splitBeforeStop(strom: StromClient, doc: ProductionDoc, log: FastifyBaseLogger): Promise<void> {
+  const deadline = Date.now() + splitBeforeStopMaxMs;
+  const dir = `recordings/${doc._id}`;
+  // The newest part in the program directory, as a sortable key ('' when empty).
+  const newest = async (): Promise<{ key: string }> => {
+    const parts = listParts((await strom.media.list(dir)).entries);
+    const last = parts[parts.length - 1];
+    return { key: last ? `${last.part.stem}\u0000${String(last.part.index).padStart(10, '0')}` : '' };
+  };
+  const withinDeadline = <T>(p: Promise<T>): Promise<T | undefined> =>
+    Promise.race([p, new Promise<undefined>((resolve) => setTimeout(resolve, Math.max(0, deadline - Date.now())))]);
+  try {
+    // Undefined (listing failed or timed out): the split cannot be seen, so the cap is waited out.
+    const before = await withinDeadline(newest().catch(() => undefined));
+    await withinDeadline(strom.recorder.splitNow(doc.stromFlowId!, doc.recorderBlockId!));
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(SPLIT_POLL_MS, Math.max(0, deadline - Date.now()))));
+      if (!before) continue;
+      const now = await withinDeadline(newest().catch(() => undefined));
+      if (now && now.key > before.key) return;
+    }
+    log.warn({ productionId: doc._id }, 'recorder split did not show a new part in time — stopping the flow anyway');
+  } catch (err) {
+    log.warn({ err, productionId: doc._id }, 'recorder split before the flow stop failed — stopping the flow anyway');
+  }
+}
+
+/**
+ * The Strom side of ending an activation, shared by the explicit deactivate and
+ * the idle auto-deactivate (OL-96 #690). In this order:
+ *  1. the live part upload is told to stop, without waiting for a running pass;
+ *  2. the flow is stopped (after a capped split on builtin.recorder, see
+ *     {@link splitBeforeStop}), so Strom stops recording within seconds;
+ *  3. every recording file now on Strom is snapshotted, per directory;
+ *  4. the snapshot is persisted as a background upload job, then the flow is
+ *     deleted.
+ * The caller then tears down intercom and guests, writes the ended doc and
+ * starts the returned job; the job awaits the stopped live passes before its
+ * own sweep (#556). Never throws.
+ */
+export async function stopFlowForDeactivate(doc: ProductionDoc, log: FastifyBaseLogger): Promise<DeactivateFlowResult> {
+  const liveStop = stopLiveRecordingUploadNow(doc._id);
+  if (!doc.stromFlowId) return {};
+  let result: DeactivateFlowResult = {};
+  try {
+    const stromToken = await getStromToken(config.stromToken).catch((err) => {
+      log.error({ errMsg: err instanceof Error ? err.message : String(err) }, 'SAT exchange failed — proceeding without auth');
+      return undefined;
+    });
+    const strom = new StromClient({ baseUrl: config.stromUrl, token: stromToken });
+    if (activationRecords(doc)) {
+      // Absent on a production activated before OL-32a: that one runs builtin.recorder.
+      const recorderType: RecorderType = doc.recorderType ?? 'recorder';
+      if (recorderType === 'recorder' && doc.recorderBlockId) await splitBeforeStop(strom, doc, log);
+      try {
+        await strom.flows.stop(doc.stromFlowId);
+      } catch (err) {
+        log.warn({ err, productionId: doc._id }, 'Strom flow stop before the recording snapshot failed — snapshotting what is on Strom');
+      }
+      result = await queueRecordingUpload(doc, strom, recorderType, liveStop, log);
+    }
+    await deactivateStromFlow(doc.stromFlowId, strom);
+  } catch (err) {
+    log.warn({ err, productionId: doc._id }, 'Strom flow teardown failed — continuing');
+  }
+  return result;
+}
+
+/**
+ * Steps 3 and 4 of {@link stopFlowForDeactivate}: resolves the upload target
+ * (the activation-time snapshot `doc.recording`, so changing the output
+ * assignments while live cannot change or drop the upload; a production
+ * activated before the snapshot existed falls back to its current
+ * assignments), lists the files to upload and persists the job.
+ */
+async function queueRecordingUpload(
   doc: ProductionDoc,
-  stromFlowId: string,
-  /** The program recorder; undefined when the activation recorded only inputs (OL-86). */
-  recorderBlockId: string | undefined,
-  recorderType: RecorderType,
   strom: StromClient,
-  stromToken: string | undefined,
+  recorderType: RecorderType,
+  liveStop: ReturnType<typeof stopLiveRecordingUploadNow>,
   log: FastifyBaseLogger,
-  liveSession?: LiveRecordingSession,
-): Promise<RecordingUploadSummary> {
+): Promise<DeactivateFlowResult> {
   let outputId: string | undefined;
   let connectionId: string | undefined;
   if (doc.recording) {
@@ -470,167 +559,70 @@ async function uploadProductionRecording(
     outputId = output?._id;
     connectionId = output?.connectionId;
   }
-  const summarise = (fields: Partial<RecordingUploadSummary>): RecordingUploadSummary => ({
-    finishedAt: new Date().toISOString(),
-    ...(outputId ? { outputId } : {}),
-    ...(connectionId ? { connectionId } : {}),
-    uploaded: 0,
-    failed: [],
-    ...fields,
-  });
 
-  const nothingUploaded = (reason: RecordingUploadSummary['reason'], message: string): RecordingUploadSummary => {
-    log.warn({ productionId: doc._id, reason }, `VOD recording not uploaded — ${message}`);
-    return summarise({ reason, message: `${message} The recording stays on Strom.` });
-  };
-
-  // Resolve the target. Absent (or "default") connectionId = the env default (MINIO_*).
+  // Nothing to upload to: the outcome is known now (issue #534).
   const resolved = await resolveRecordingUploadTarget(connectionId);
   if ('reason' in resolved) {
     if (resolved.err !== undefined) {
       log.error({ err: resolved.err, productionId: doc._id }, 'could not resolve storage target for recording upload');
     }
-    return nothingUploaded(resolved.reason, resolved.message);
-  }
-  const { target } = resolved;
-
-  // Guard (issue #366): re-check the production doc immediately before each
-  // uploadRecordings' delete-after-upload pass. Nothing else in the deactivate
-  // handler writes to the production doc before its own final status update,
-  // which runs after this — so `doc._rev` cannot legitimately change between
-  // the read at the top of the handler and here. A different _rev means
-  // something else (most plausibly a reactivation) touched the doc while the
-  // upload was in flight; treat the activation as still live and skip deletion
-  // rather than risk deleting recordings it still needs.
-  const isStillRecording = async (): Promise<boolean> => {
-    try {
-      const current = await getDb().get(doc._id);
-      return current._rev !== doc._rev;
-    } catch {
-      // Doc gone entirely — nothing left to protect.
-      return false;
-    }
-  };
-
-  // builtin.recorder only: close the open part so it is uploaded too. On the
-  // Live Recorder path the caller has already stopped the flow, which
-  // finalises every open file, so there is nothing to split (spec §5.4).
-  if (recorderType === 'recorder' && recorderBlockId) {
-    await strom.recorder.splitNow(stromFlowId, recorderBlockId).catch(() => undefined);
+    log.warn({ productionId: doc._id, reason: resolved.reason }, `VOD recording not uploaded — ${resolved.message}`);
+    return {
+      lastRecordingUpload: {
+        finishedAt: new Date().toISOString(),
+        ...(outputId ? { outputId } : {}),
+        ...(connectionId ? { connectionId } : {}),
+        uploaded: 0,
+        failed: [],
+        reason: resolved.reason,
+        message: `${resolved.message} The recording stays on Strom.`,
+      },
+    };
   }
 
-  let uploaded = 0;
-  const failed: RecordingUploadSummary['failed'] = [];
-  let abortedOnAuthError: { file: string; code: string } | undefined;
-
-  // Input directories first (OL-32, spec §5.4): uploadRecordings deletes a
-  // directory only once it is empty, and the program directory holds the input
-  // directories. Every <mixerInput> directory that exists is swept — leftovers
-  // of earlier activations too — not only the ones this activation recorded.
+  // The snapshot: input directories first, then program (spec §5.4). Every
+  // file there is taken — leftovers of earlier activations too — except those
+  // another upload job still owns.
+  const session = liveStop?.session;
+  const dirs: RecordingUploadJobDir[] = [];
+  const failedDirs: RecordingUploadSummary['failed'] = [];
+  const snapshot = async (outputDir: string): Promise<RecordingUploadJobDir['files']> =>
+    listParts((await strom.media.list(outputDir)).entries)
+      .filter((p) => !isRecordingFileClaimed(doc._id, p.entry.path))
+      .map(({ entry }) => ({ path: entry.path, name: entry.name, ...(typeof entry.size === 'number' ? { size: entry.size } : {}) }));
   for (const mixerInput of await inputRecordingDirs(strom, doc, log)) {
-    const input = doc.inputRecordings?.find((r) => r.mixerInput === mixerInput);
+    const outputDir = inputRecordingDir(doc._id, mixerInput);
     try {
-      const res = await sweepRecordingDir({
-        doc, strom, stromToken, target, outputId, connectionId, recorderType, isStillRecording, log,
-        outputDir: inputRecordingDir(doc._id, mixerInput),
-        mixerInput,
-        ...(input ? { input } : {}),
-        ...(liveSession?.inputs?.get(mixerInput) ? { liveSession: liveSession.inputs.get(mixerInput) } : {}),
-      });
-      uploaded += res.uploaded;
-      failed.push(...res.failed);
-      if (res.abortedOnAuthError) {
-        abortedOnAuthError = res.abortedOnAuthError;
-        break;
-      }
+      const inputSession = serialiseSession(session?.inputs?.get(mixerInput));
+      dirs.push({ outputDir, mixerInput, files: await snapshot(outputDir), ...(inputSession ? { session: inputSession } : {}) });
     } catch (err) {
-      log.error({ err, productionId: doc._id, mixerInput }, 'Input recording upload failed — continuing with the next directory');
-      failed.push({ file: inputRecordingDir(doc._id, mixerInput), error: err instanceof Error ? err.message : String(err) });
+      log.error({ err, productionId: doc._id, mixerInput }, 'Input recording directory could not be listed — its files stay on Strom');
+      failedDirs.push({ file: outputDir, error: err instanceof Error ? err.message : String(err) });
     }
   }
-
-  if (!abortedOnAuthError) {
-    try {
-      const res = await sweepRecordingDir({
-        doc, strom, stromToken, target, outputId, connectionId, recorderType, isStillRecording, log,
-        outputDir: `recordings/${doc._id}`,
-        ...(liveSession ? { liveSession } : {}),
-      });
-      uploaded += res.uploaded;
-      failed.push(...res.failed);
-      abortedOnAuthError = res.abortedOnAuthError;
-    } catch (err) {
-      log.error({ err, productionId: doc._id }, 'VOD recording upload failed — continuing deactivation');
-      return summarise({
-        bucket: target.bucket,
-        uploaded,
-        failed,
-        reason: 'upload-error',
-        message: `The recording upload failed: ${err instanceof Error ? err.message : String(err)}. The recording stays on Strom.`,
-      });
-    }
+  let snapshotError: string | undefined;
+  const programDir = `recordings/${doc._id}`;
+  try {
+    const programSession = serialiseSession(session);
+    dirs.push({ outputDir: programDir, files: await snapshot(programDir), ...(programSession ? { session: programSession } : {}) });
+  } catch (err) {
+    log.error({ err, productionId: doc._id }, 'Recording directory could not be listed — the recording stays on Strom');
+    snapshotError = err instanceof Error ? err.message : String(err);
   }
 
-  let reason: RecordingUploadSummary['reason'];
-  let message: string | undefined;
-  if (abortedOnAuthError) {
-    // The store rejected our credentials, so the sweep stopped after the first
-    // rejection instead of grinding through every segment (#465).
-    reason = 'auth-error';
-    message =
-      `The object store rejected the credentials or permission (${abortedOnAuthError.code}); ` +
-      'the upload stopped and the remaining files stay on Strom.';
-    log.warn(
-      { productionId: doc._id, code: abortedOnAuthError.code, file: abortedOnAuthError.file },
-      'VOD recording upload sweep aborted on object-store auth/permission error — skipping remaining segments; deactivation continues',
-    );
-  }
-  log.info(
-    { productionId: doc._id, uploaded, failed: failed.length },
-    'VOD recordings uploaded to object storage',
-  );
-  return summarise({
-    bucket: target.bucket,
-    uploaded,
-    failed,
-    ...(reason ? { reason } : {}),
-    ...(message ? { message } : {}),
+  const upload = await createRecordingUploadJob({
+    doc,
+    activationId: doc.stromFlowId!,
+    recorderType,
+    ...(outputId ? { outputId } : {}),
+    ...(connectionId ? { connectionId } : {}),
+    dirs,
+    failed: failedDirs,
+    ...(snapshotError ? { snapshotError } : {}),
+    ...(liveStop ? { liveSettled: liveStop.settled } : {}),
+    log,
   });
-}
-
-/**
- * Uploads the recording of the activation `doc` describes, before its Strom
- * flow is torn down (issue #41, #534). Shared by the explicit deactivate and
- * the idle auto-deactivate (issue #596), so both stop paths upload the same
- * way. Returns undefined when the activation ran no recorder: neither a
- * program recorder nor an input recorder (OL-86: inputs may record without
- * program). Never throws.
- *
- * On the Live Recorder path the flow is stopped first: that finalises every
- * open file, so there is nothing to split (spec §5.4), and the caller's
- * `deactivateStromFlow` stop that follows is a no-op. Callers must not write
- * the production doc before this returns (the #366 `_rev` guard).
- */
-export async function uploadRecordingBeforeTeardown(
-  doc: ProductionDoc,
-  strom: StromClient,
-  stromToken: string | undefined,
-  log: FastifyBaseLogger,
-  liveSession?: LiveRecordingSession,
-): Promise<RecordingUploadSummary | undefined> {
-  if (!doc.stromFlowId || !activationRecords(doc)) return undefined;
-  // Absent on a production activated before OL-32a: that one runs builtin.recorder.
-  const recorderType: RecorderType = doc.recorderType ?? 'recorder';
-  if (recorderType === 'liverecorder') {
-    try {
-      await strom.flows.stop(doc.stromFlowId);
-    } catch (err) {
-      log.warn({ err, productionId: doc._id }, 'Strom flow stop before the recording upload failed — uploading what is on Strom');
-    }
-  }
-  return uploadProductionRecording(
-    doc, doc.stromFlowId, doc.recorderBlockId, recorderType, strom, stromToken, log, liveSession,
-  );
+  return { upload };
 }
 
 /**
@@ -653,111 +645,6 @@ async function inputRecordingDirs(
     log.warn({ err, productionId: doc._id }, 'Could not list input recording directories — sweeping the ones this activation recorded');
   }
   return [...dirs].sort((a, b) => storedPadIndex(a) - storedPadIndex(b));
-}
-
-/**
- * Uploads every file in one recorder directory and registers it (issue #41,
- * #554): program (`mixerInput` absent) or one input's own recording (OL-32).
- * Throws when the directory cannot be listed; per-file failures are returned.
- */
-async function sweepRecordingDir(args: {
-  doc: ProductionDoc;
-  strom: StromClient;
-  stromToken: string | undefined;
-  target: MinioTarget;
-  outputId: string | undefined;
-  connectionId: string | undefined;
-  recorderType: RecorderType;
-  isStillRecording: () => Promise<boolean>;
-  log: FastifyBaseLogger;
-  outputDir: string;
-  mixerInput?: string;
-  input?: ActiveInputRecording;
-  liveSession?: LiveRecordingSession;
-}): Promise<{ uploaded: number; failed: RecordingUploadSummary['failed']; abortedOnAuthError?: { file: string; code: string } }> {
-  const { doc, target, outputId, connectionId, recorderType, liveSession, mixerInput, log } = args;
-  const uploadRes = await uploadRecordings({
-    strom: args.strom,
-    stromUrl: config.stromUrl,
-    stromToken: args.stromToken,
-    outputDir: args.outputDir,
-    productionId: doc._id,
-    ...(mixerInput ? { mixerInput } : {}),
-    target,
-    isStillRecording: args.isStillRecording,
-  });
-
-  // Persist one RecordingDoc per uploaded object so #42's listing/playback
-  // endpoint can enumerate and presign recordings without round-tripping the
-  // bucket. Best-effort: a failed persist must not block teardown.
-  const finalizedAt = new Date().toISOString();
-  // Part start times by the precedence of spec §6 (OL-32a): Strom's own start,
-  // then when the live session saw the file open, then the previous part's
-  // start + duration, then the session stamp in the name offset by the
-  // predecessors' durations (issue #553).
-  const timings = resolvePartTimings(uploadRes.uploaded, {
-    segmentSecs: config.recordingSegmentSecs,
-    ...(liveSession ? { openedAt: liveSession.openedAt, known: liveSession.known } : {}),
-    // Live Recorder chains split parts ahead of rule 2 (issue #575). Only this
-    // activation's parts have open times, so leftovers resolve as before.
-    recorderType,
-  });
-  for (const [i, seg] of uploadRes.uploaded.entries()) {
-    const timing = timings[i];
-    const part = parsePartName(seg.key.slice(seg.key.lastIndexOf('/') + 1));
-    // Only parts of the session the live upload saw are this activation's
-    // (issue #556); leftovers of earlier activations get no activationId.
-    const activationId = liveSession?.stem !== undefined && part?.stem === liveSession.stem
-      ? liveSession.activationId
-      : undefined;
-    // The sweep also uploads segments earlier sessions left on Strom, so
-    // take the start from each segment's own name, offset by its part
-    // index (#553); otherwise this activation's start (issue #534), then
-    // the legacy doc.updatedAt. A part ends after its own duration when
-    // known, else at deactivate.
-    const startedAt = timing.startedAt ?? doc.recording?.startedAt ?? doc.updatedAt;
-    const endedAt = timing.endedAt ?? finalizedAt;
-    try {
-      // Program, or one input's own recording (OL-32). Only this activation's
-      // parts are known to hold this activation's source.
-      const kindFields = mixerInput
-        ? await inputRecordingFields(doc._id, mixerInput, activationId ? args.input : undefined, { startedAt, endedAt })
-        : { kind: 'program' as const };
-      // Keyed by bucket+key and upserted (issue #554): a file whose Strom
-      // delete failed is swept again by the next deactivate and must update
-      // its RecordingDoc, not add a second one.
-      await upsertRecordingDoc(getRecordingsDb(), {
-        type: 'recording',
-        productionId: doc._id,
-        ...(outputId ? { outputId } : {}),
-        // Record which connection wrote the asset (issue #520); absent = the
-        // default (env) connection — no backfill on old docs.
-        ...(connectionId ? { connectionId } : {}),
-        bucket: target.bucket,
-        key: seg.key,
-        sizeBytes: seg.sizeBytes,
-        ...(seg.durationMs !== undefined ? { durationMs: seg.durationMs } : {}),
-        startedAt,
-        ...(timing.startedAtSource ? { startedAtSource: timing.startedAtSource } : {}),
-        endedAt,
-        ...(activationId ? { activationId } : {}),
-        ...(part ? { partIndex: part.index } : {}),
-        ...kindFields,
-        // Only this activation's parts are known to come from this block; a
-        // leftover of an earlier activation may have been written by either.
-        ...(activationId ? { recorderType } : {}),
-        createdAt: finalizedAt,
-        updatedAt: finalizedAt,
-      });
-    } catch (persistErr) {
-      log.error({ persistErr, productionId: doc._id, key: seg.key }, 'RecordingDoc persist failed — object uploaded but unlisted');
-    }
-  }
-  return {
-    uploaded: uploadRes.uploaded.length,
-    failed: uploadRes.failed,
-    ...(uploadRes.abortedOnAuthError ? { abortedOnAuthError: uploadRes.abortedOnAuthError } : {}),
-  };
 }
 
 /**
@@ -1863,42 +1750,37 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
     // Nothing records any more (OL-32, spec §2.8), before PRODUCTION_DEACTIVATED.
     broadcast(doc._id, recordingStateMessage(undefined));
     broadcast(doc._id, { type: 'PRODUCTION_DEACTIVATED' });
-    // Stop the live part upload and wait for a running pass, so the sweep below
-    // only finds the last part and earlier failures, and never races it (#556).
-    const liveSession = await stopLiveRecordingUpload(doc._id);
     // Stop listening for TAMS capture events (OL-81 #648, spec tams-capture.md
     // §4.6); the doc write below retires the PAT key and clears the run.
     stopTamsCaptureTracking(doc._id);
-    let lastRecordingUpload: RecordingUploadSummary | undefined;
-    if (doc.stromFlowId) {
-      const stromToken = await getStromToken(config.stromToken).catch((err) => { log.error({ errMsg: err instanceof Error ? err.message : String(err) }, "SAT exchange failed — proceeding without auth"); return undefined; });
-      const strom = new StromClient({ baseUrl: config.stromUrl, token: stromToken });
+    // Stop the live part upload and the Strom flow first, snapshot the
+    // recording files and queue their upload, then delete the flow (OL-96
+    // #690). The upload runs in the background once the doc is written, so a
+    // slow object store never holds up the stop. Best-effort, never throws.
+    const { lastRecordingUpload, upload } = await stopFlowForDeactivate(doc, log);
+    try {
+      // Tear down the Open Intercom talkback grouping (issue #302, #600, #617).
+      await teardownIntercomForProduction(doc, log);
 
-      // VOD recording (issue #41): when a recorder block is active, finalise
-      // the current segment and upload Strom's local recordings to object
-      // storage. Best-effort: a failed upload must not block teardown. The
-      // outcome is stored on the production as `lastRecordingUpload` (#534).
-      lastRecordingUpload = await uploadRecordingBeforeTeardown(doc, strom, stromToken, log, liveSession);
+      // Revoke the production's outstanding guest invites and mark any live guest
+      // sessions `left` (issue #325). A guest invite token is the security
+      // boundary of guest calling; a still-TTL-valid token must not be able to
+      // join a deactivated production and provision a fresh intercom line. This
+      // mirrors the per-invite DELETE revoke (guests.ts) and the kick/leave
+      // session transition. Best-effort: a failed sweep must not block
+      // deactivation, matching the Strom/intercom teardown contract.
+      await sweepGuestsOnProductionEnd(doc._id, log);
 
-      await deactivateStromFlow(doc.stromFlowId, strom);
+      // `lastRecordingUpload` is set here only when the outcome was known at
+      // once (no storage target); the background job sets it otherwise.
+      const { doc: stored, rev } = await writeDeactivatedDoc(doc, log, lastRecordingUpload);
+      notifyProductionDeactivated(doc._id);
+      emitProductionStatus(stored);
+      return { id: stored._id, name: stored.name, status: stored.status, _rev: rev };
+    } finally {
+      // The files are uploaded even when the doc write failed.
+      upload?.start();
     }
-
-    // Tear down the Open Intercom talkback grouping (issue #302, #600, #617).
-    await teardownIntercomForProduction(doc, log);
-
-    // Revoke the production's outstanding guest invites and mark any live guest
-    // sessions `left` (issue #325). A guest invite token is the security
-    // boundary of guest calling; a still-TTL-valid token must not be able to
-    // join a deactivated production and provision a fresh intercom line. This
-    // mirrors the per-invite DELETE revoke (guests.ts) and the kick/leave
-    // session transition. Best-effort: a failed sweep must not block
-    // deactivation, matching the Strom/intercom teardown contract.
-    await sweepGuestsOnProductionEnd(doc._id, log);
-
-    const { doc: stored, rev } = await writeDeactivatedDoc(doc, log, lastRecordingUpload);
-    notifyProductionDeactivated(doc._id);
-    emitProductionStatus(stored);
-    return { id: stored._id, name: stored.name, status: stored.status, _rev: rev };
   }
 
   // Assign a source to a mixer input

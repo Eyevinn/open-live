@@ -1,13 +1,15 @@
 /**
  * Deactivate teardown must not be held hostage by the VOD upload sweep (#465).
  *
- * When object storage rejects our credentials, `uploadRecordings` short-circuits
- * (it returns `abortedOnAuthError` rather than grinding through — and re-failing —
- * every segment). This test pins the route contract around that: the deactivate
- * handler logs the abort, then still runs the Strom flow teardown and the guest
- * sweep, and returns 200. CouchDB, Strom and the uploader are mocked.
+ * When object storage rejects our credentials, the upload stops at the first
+ * rejection rather than grinding through — and re-failing — every segment.
+ * Since OL-96 (#690) the upload runs in the background after the production
+ * has ended; this pins that the deactivate still runs the Strom flow teardown
+ * and the guest sweep, returns 200, and that the background upload aborts on
+ * the first auth error with `reason: 'auth-error'`. CouchDB, Strom and the
+ * uploader are mocked.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockGet = vi.fn();
 const mockInsert = vi.fn();
@@ -16,6 +18,7 @@ vi.mock('../db/index.js', () => ({
   getDb: () => ({ get: mockGet, insert: mockInsert, find: vi.fn(), findTrusted: vi.fn() }),
   getOutputsDb: () => ({ get: vi.fn(), find: vi.fn(), insert: vi.fn(), destroy: vi.fn() }),
   getRecordingsDb: () => ({ get: vi.fn(), find: vi.fn(), insert: vi.fn() }),
+  getRecordingUploadJobsDb: () => ({ insert: vi.fn().mockResolvedValue({ ok: true, rev: '1-j' }), destroy: vi.fn().mockResolvedValue({ ok: true }) }),
   getSourcesDb: () => ({ get: mockGet }),
   getGuestInvitesDb: () => ({ find: vi.fn(async () => ({ docs: [] })), destroy: vi.fn() }),
   getGuestSessionsDb: () => ({ find: vi.fn(async () => ({ docs: [] })), insert: vi.fn() }),
@@ -43,9 +46,20 @@ vi.mock('../lib/strom-token.js', () => ({
 }));
 
 // Avoid a real StromClient (and the recorder.splitNow network call).
+const SEGMENTS = ['seg_00001.mp4', 'seg_00002.mp4', 'seg_00003.mp4'];
 vi.mock('../lib/strom.js', () => ({
   StromClient: class {
     recorder = { splitNow: vi.fn().mockResolvedValue(undefined) };
+    flows = { stop: vi.fn().mockResolvedValue({}) };
+    media = {
+      list: vi.fn(async (dir: string) => ({
+        entries: dir === 'recordings/prod-test-1'
+          ? SEGMENTS.map((name) => ({ name, path: `recordings/prod-test-1/${name}`, is_directory: false }))
+          : [],
+      })),
+      deleteFile: vi.fn().mockResolvedValue({}),
+      deleteDirectory: vi.fn().mockResolvedValue({}),
+    };
   },
   StromClientError: class extends Error {},
 }));
@@ -56,20 +70,24 @@ vi.mock('../config.js', async (orig) => {
   return { ...actual, isObjectStorageConfigured: () => true };
 });
 
-// The uploader reports an auth-aborted sweep (as it now does on a 401/403 or an
-// S3 InvalidAccessKeyId/AccessDenied/SignatureDoesNotMatch from the store).
-const mockUploadRecordings = vi.fn();
-vi.mock('../lib/recording-uploader.js', () => ({
-  minioTargetFromConfig: () => ({
-    endpoint: 'minio.local:9000',
-    useSsl: false,
-    region: 'us-east-1',
-    accessKey: 'AKIAEXAMPLE',
-    secretKey: 'secret',
-    bucket: 'vod',
-  }),
-  uploadRecordings: (...args: unknown[]) => mockUploadRecordings(...args),
-}));
+// The store rejects the key (a 401/403 or an S3 InvalidAccessKeyId /
+// AccessDenied / SignatureDoesNotMatch): every file upload throws S3AuthError.
+const mockUploadFile = vi.fn();
+vi.mock('../lib/recording-uploader.js', async (orig) => {
+  const actual = await orig<typeof import('../lib/recording-uploader.js')>();
+  return {
+    ...actual,
+    minioTargetFromConfig: () => ({
+      endpoint: 'minio.local:9000',
+      useSsl: false,
+      region: 'us-east-1',
+      accessKey: 'AKIAEXAMPLE',
+      secretKey: 'secret',
+      bucket: 'vod',
+    }),
+    uploadRecordingFile: (...args: unknown[]) => mockUploadFile(...args),
+  };
+});
 
 const mockSweepGuests = vi.fn();
 vi.mock('../services/guest-sweep.js', () => ({
@@ -77,6 +95,9 @@ vi.mock('../services/guest-sweep.js', () => ({
 }));
 
 import { buildServer } from '../server.js';
+import { S3AuthError } from '../lib/recording-uploader.js';
+import { setSplitBeforeStopMaxMsForTests } from '../routes/productions.js';
+import { resetRecordingUploadJobsForTests, waitForRecordingUploadJobs } from '../services/recording-upload-job.js';
 
 function makeProductionDoc(overrides: Record<string, unknown> = {}) {
   return {
@@ -106,7 +127,12 @@ beforeEach(() => {
   mockInsert.mockReset();
   mockDeactivateStromFlow.mockReset();
   mockSweepGuests.mockReset();
-  mockUploadRecordings.mockReset();
+  mockUploadFile.mockReset();
+  setSplitBeforeStopMaxMsForTests(0);
+});
+afterEach(() => {
+  setSplitBeforeStopMaxMsForTests(undefined);
+  resetRecordingUploadJobsForTests();
 });
 
 describe('deactivate with an auth-aborted upload sweep (#465)', () => {
@@ -115,20 +141,25 @@ describe('deactivate with an auth-aborted upload sweep (#465)', () => {
     mockInsert.mockResolvedValue({ ok: true, id: 'prod-test-1', rev: '116-def' });
     mockDeactivateStromFlow.mockResolvedValue(undefined);
     mockSweepGuests.mockResolvedValue(undefined);
-    mockUploadRecordings.mockResolvedValue({
-      uploaded: [],
-      failed: [{ file: 'recordings/prod-test-1/seg_00001.mp4', error: 'S3 PutObject failed: 403 AccessDenied' }],
-      abortedOnAuthError: { file: 'recordings/prod-test-1/seg_00001.mp4', code: 'AccessDenied' },
-    });
+    mockUploadFile.mockRejectedValue(new S3AuthError('AccessDenied', 'S3 PutObject failed: 403 AccessDenied'));
 
     const app = await buildServer();
     const res = await app.inject({ method: 'POST', url });
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ id: 'prod-test-1', status: 'ended' });
-    // The aborted sweep did not prevent teardown.
-    expect(mockUploadRecordings).toHaveBeenCalledTimes(1);
+    // The upload did not hold up teardown.
     expect(mockDeactivateStromFlow).toHaveBeenCalledTimes(1);
     expect(mockSweepGuests).toHaveBeenCalledTimes(1);
+
+    // The background upload stopped at the first rejection.
+    await waitForRecordingUploadJobs();
+    expect(mockUploadFile).toHaveBeenCalledTimes(1);
+    const outcome = mockInsert.mock.calls.map((c) => c[0] as Record<string, unknown>).at(-1)!;
+    expect(outcome['lastRecordingUpload']).toMatchObject({
+      reason: 'auth-error',
+      uploaded: 0,
+      failed: [{ file: 'recordings/prod-test-1/seg_00001.mp4', error: 'S3 PutObject failed: 403 AccessDenied' }],
+    });
   });
 });

@@ -1,9 +1,10 @@
 /**
- * OL-32a deactivate order (spec iso-input-recording.md §5.4):
+ * Deactivate order (spec iso-input-recording.md §5.4, OL-96 #690):
  *  - Live Recorder: stop the flow first (the block finalises every open file
- *    inside the stop), then upload the program directory — no split-now;
+ *    inside the stop), snapshot, delete the flow — no split-now;
  *  - builtin.recorder (fallback, and productions activated before OL-32a):
- *    unchanged — split-now, then upload, then the flow teardown.
+ *    a capped split-now, then the same stop, snapshot and teardown.
+ * The upload runs in the background after the flow is gone.
  * Every RecordingDoc carries `kind: 'program'`, and this activation's parts the
  * `recorderType` that wrote them.
  */
@@ -21,6 +22,7 @@ vi.mock('../db/index.js', () => ({
   getOutputsDb: () => ({ get: mockOutputGet, insert: vi.fn(), find: vi.fn(), destroy: vi.fn() }),
   getSourcesDb: () => ({ get: vi.fn(), insert: vi.fn(), find: vi.fn().mockResolvedValue({ docs: [] }), destroy: vi.fn() }),
   getRecordingsDb: () => ({ insert: mockRecordingInsert }),
+  getRecordingUploadJobsDb: () => ({ insert: vi.fn().mockResolvedValue({ ok: true, rev: '1-j' }), destroy: vi.fn().mockResolvedValue({ ok: true }), find: vi.fn().mockResolvedValue({ docs: [] }) }),
   getGuestInvitesDb: () => ({ find: vi.fn().mockResolvedValue({ docs: [] }), destroy: vi.fn() }),
   getGuestSessionsDb: () => ({ find: vi.fn().mockResolvedValue({ docs: [] }), insert: vi.fn() }),
   connectDb: vi.fn().mockResolvedValue(undefined),
@@ -66,6 +68,8 @@ import { config } from '../config.js';
 import { setRecorderSocketFactory, resetRecorderEvents, type RecorderSocketHandlers } from '../services/strom-recorder-events.js';
 import { startLiveRecordingUpload, resetLiveRecordingUploads } from '../services/live-recording-upload.js';
 import { deactivateProduction } from '../services/idle-watchdog.js';
+import { setSplitBeforeStopMaxMsForTests } from '../routes/productions.js';
+import { resetRecordingUploadJobsForTests, waitForRecordingUploadJobs } from '../services/recording-upload-job.js';
 
 const STORAGE = {
   minioEndpoint: 'http://minio.local:9000',
@@ -95,6 +99,7 @@ function prod(recorderType?: 'liverecorder' | 'recorder') {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSplitBeforeStopMaxMsForTests(0);
   calls.length = 0;
   setStorage(STORAGE);
   mockFind.mockResolvedValue({ docs: [] });
@@ -115,6 +120,8 @@ beforeEach(() => {
   }));
 });
 afterEach(() => {
+  setSplitBeforeStopMaxMsForTests(undefined);
+  resetRecordingUploadJobsForTests();
   setStorage({});
   vi.unstubAllGlobals();
   resetLiveRecordingUploads();
@@ -125,17 +132,19 @@ afterEach(() => {
 async function deactivate(): Promise<number> {
   const app = await buildServer();
   const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-lr-1/deactivate' });
+  await waitForRecordingUploadJobs();
   return res.statusCode;
 }
 
 describe('deactivate — Live Recorder path (OL-32a, spec §5.4)', () => {
-  it('stops the flow before uploading and never calls split-now', async () => {
+  it('stops the flow before the snapshot and never calls split-now', async () => {
     mockGet.mockResolvedValue(prod('liverecorder'));
     expect(await deactivate()).toBe(200);
     expect(mockSplitNow).not.toHaveBeenCalled();
     expect(mockFlowStop).toHaveBeenCalledWith('flow-lr');
-    // The first listing looks for input recording directories (OL-32), the second sweeps program.
-    expect(calls).toEqual(['flows.stop', 'media.list', 'media.list', 'deactivateStromFlow']);
+    // Input directories (OL-32), then the program snapshot, then the flow
+    // goes; the background job re-lists the directory before it uploads.
+    expect(calls).toEqual(['flows.stop', 'media.list', 'media.list', 'deactivateStromFlow', 'media.list']);
   });
 
   it('registers a leftover part (no live session) as program, from its file-name stamp', async () => {
@@ -194,16 +203,17 @@ describe('deactivate — Live Recorder path (OL-32a, spec §5.4)', () => {
   });
 });
 
-describe('deactivate — builtin.recorder path is unchanged (OL-32a, AC 8)', () => {
+describe('deactivate — builtin.recorder path (OL-32a, OL-96 #690)', () => {
   it.each([
     ['recorder', 'recorder' as const],
     ['absent (activated before OL-32a)', undefined],
-  ])('recorderType %s: split-now, then upload, then teardown; no early stop', async (_label, type) => {
+  ])('recorderType %s: split-now, then stop, snapshot and teardown; upload after', async (_label, type) => {
     mockGet.mockResolvedValue(prod(type));
     expect(await deactivate()).toBe(200);
     expect(mockSplitNow).toHaveBeenCalledWith('flow-lr', 'b-out-rec-1');
-    expect(mockFlowStop).not.toHaveBeenCalled();
-    expect(calls).toEqual(['splitNow', 'media.list', 'media.list', 'deactivateStromFlow']);
+    expect(mockFlowStop).toHaveBeenCalledWith('flow-lr');
+    // The newest part before the split, the split, the stop, then as on the Live Recorder path.
+    expect(calls).toEqual(['media.list', 'splitNow', 'flows.stop', 'media.list', 'media.list', 'deactivateStromFlow', 'media.list']);
     expect(mockRecordingInsert).toHaveBeenCalledWith(expect.objectContaining({ kind: 'program' }));
   });
 
@@ -224,47 +234,55 @@ describe('idle auto-deactivate uploads the recording (issue #596)', () => {
     debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
   } as unknown as import('fastify').FastifyBaseLogger;
 
-  function writtenProduction(): Record<string, unknown> {
+  function writtenProduction(n = 1): Array<Record<string, unknown>> {
     const docs = mockInsert.mock.calls.map((c) => c[0] as Record<string, unknown>).filter((d) => d['_id'] === 'prod-lr-1');
-    expect(docs).toHaveLength(1);
-    return docs[0]!;
+    expect(docs).toHaveLength(n);
+    return docs;
+  }
+  /** The production as the stop wrote it: what the background job reads back. */
+  function endedDoc(): Record<string, unknown> {
+    return mockInsert.mock.calls.map((c) => c[0] as Record<string, unknown>).filter((d) => d['_id'] === 'prod-lr-1')[0]!;
   }
 
   it.each([
     ['recorder', 'recorder' as const],
     ['absent (activated before OL-32a)', undefined],
-  ])('builtin.recorder (recorderType %s): split-now, upload, then teardown; lastRecordingUpload written', async (_label, type) => {
-    mockGet.mockResolvedValue(prod(type));
+  ])('builtin.recorder (recorderType %s): split-now, stop, teardown, then upload; lastRecordingUpload written', async (_label, type) => {
+    mockGet.mockImplementation(async () => (mockInsert.mock.calls.length > 0 ? endedDoc() : prod(type)));
     await deactivateProduction('prod-lr-1', silentLog);
+    await waitForRecordingUploadJobs();
     expect(mockSplitNow).toHaveBeenCalledWith('flow-lr', 'b-out-rec-1');
-    expect(mockFlowStop).not.toHaveBeenCalled();
-    expect(calls).toEqual(['splitNow', 'media.list', 'media.list', 'deactivateStromFlow']);
+    expect(calls).toEqual(['media.list', 'splitNow', 'flows.stop', 'media.list', 'media.list', 'deactivateStromFlow', 'media.list']);
     expect(mockRecordingInsert).toHaveBeenCalledWith(expect.objectContaining({ key: `prod-lr-1/${FILE}`, kind: 'program' }));
-    const written = writtenProduction();
-    expect(written).toMatchObject({ status: 'ended', endedReason: 'idle', autoDeactivated: true });
-    expect(written['stromFlowId']).toBeUndefined();
-    expect(written['lastRecordingUpload']).toMatchObject({ outputId: 'output-rec', bucket: 'openlive-vod', uploaded: 1, failed: [] });
+    const [ended, outcome] = writtenProduction(2);
+    expect(ended).toMatchObject({ status: 'ended', endedReason: 'idle', autoDeactivated: true });
+    expect(ended!['stromFlowId']).toBeUndefined();
+    expect(ended!['lastRecordingUpload']).toBeUndefined();
+    expect(outcome!['lastRecordingUpload']).toMatchObject({ outputId: 'output-rec', bucket: 'openlive-vod', uploaded: 1, failed: [] });
   });
 
-  it('Live Recorder: stops the flow before the upload and never calls split-now', async () => {
-    mockGet.mockResolvedValue(prod('liverecorder'));
+  it('Live Recorder: stops the flow before the snapshot and never calls split-now', async () => {
+    mockGet.mockImplementation(async () => (mockInsert.mock.calls.length > 0 ? endedDoc() : prod('liverecorder')));
     await deactivateProduction('prod-lr-1', silentLog);
+    await waitForRecordingUploadJobs();
     expect(mockSplitNow).not.toHaveBeenCalled();
     expect(mockFlowStop).toHaveBeenCalledWith('flow-lr');
-    expect(calls).toEqual(['flows.stop', 'media.list', 'media.list', 'deactivateStromFlow']);
-    expect(writtenProduction()['lastRecordingUpload']).toMatchObject({ uploaded: 1, failed: [] });
+    expect(calls).toEqual(['flows.stop', 'media.list', 'media.list', 'deactivateStromFlow', 'media.list']);
+    expect(writtenProduction(2)[1]!['lastRecordingUpload']).toMatchObject({ uploaded: 1, failed: [] });
   });
 
-  it('writes no production doc before the upload (#366 _rev guard)', async () => {
-    mockGet.mockResolvedValue(prod('recorder'));
-    mockMediaList.mockImplementation(async () => {
-      calls.push('media.list');
-      expect(mockInsert).not.toHaveBeenCalled();
-      return { entries: [{ name: FILE, path: `recordings/prod-lr-1/${FILE}`, is_directory: false }] };
+  it('ends the production before the upload starts (OL-96 #690)', async () => {
+    mockGet.mockImplementation(async () => (mockInsert.mock.calls.length > 0 ? endedDoc() : prod('recorder')));
+    const fetchMock = vi.fn(async (_url: string, init?: { method?: string }) => {
+      expect(mockInsert).toHaveBeenCalled();
+      if (init?.method === 'PUT') return new Response('', { status: 200 });
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
     });
+    vi.stubGlobal('fetch', fetchMock);
     await deactivateProduction('prod-lr-1', silentLog);
-    expect(mockMediaList).toHaveBeenCalled();
-    expect(mockInsert).toHaveBeenCalled();
+    await waitForRecordingUploadJobs();
+    expect(fetchMock).toHaveBeenCalled();
+    expect(mockRecordingInsert).toHaveBeenCalledTimes(1);
   });
 
   it('without a recorder block: no split-now, no upload, no lastRecordingUpload', async () => {
@@ -276,6 +294,6 @@ describe('idle auto-deactivate uploads the recording (issue #596)', () => {
     expect(mockMediaList).not.toHaveBeenCalled();
     expect(mockRecordingInsert).not.toHaveBeenCalled();
     expect(calls).toEqual(['deactivateStromFlow']);
-    expect(writtenProduction()['lastRecordingUpload']).toBeUndefined();
+    expect(writtenProduction()[0]!['lastRecordingUpload']).toBeUndefined();
   });
 });

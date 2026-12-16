@@ -43,10 +43,12 @@
  * `<productionId>/<mixerInput>/<file>` and registered with `kind: 'input'` and
  * the input's metadata.
  *
- * Passes run one at a time per recorder. Deactivate and production delete
- * call {@link stopLiveRecordingUpload} before their own teardown, which stops
- * every session of the production and waits for their running passes, so the
- * deactivate sweep never races them.
+ * Passes run one at a time per recorder. Production delete calls
+ * {@link stopLiveRecordingUpload}, which stops every session of the production
+ * and waits for their running passes. Deactivate calls
+ * {@link stopLiveRecordingUploadNow}, which stops them without waiting, and its
+ * background upload job awaits the running passes before its own sweep, so
+ * the two never race (OL-96 #690). Files such a job owns are skipped here.
  */
 import { config } from '../config.js';
 import { getDb, getRecordingsDb } from '../db/index.js';
@@ -64,6 +66,7 @@ import { StromClient, type MediaEntry } from '../lib/strom.js';
 import { isMediaDir } from '../lib/strom-media.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { subscribeRecorderEvents, type RecorderFileEvent } from './strom-recorder-events.js';
+import { isRecordingFileClaimed } from './recording-file-claims.js';
 
 /** How long a closed part's listed size must stay unchanged before it is uploaded. */
 export const PART_STABLE_MS = 5000;
@@ -232,6 +235,42 @@ export async function stopLiveRecordingUpload(productionId: string): Promise<Liv
   return stopProduction(productionId, sessions);
 }
 
+/**
+ * Stops the production's live part upload without waiting for a running pass
+ * (OL-96 #690): deactivate must reach Strom's stop call within seconds, even
+ * while a part upload is still streaming. Returns what the sessions know right
+ * now, and `settled`, which resolves with the final view once every running
+ * pass has finished. The background upload job awaits `settled` before its own
+ * sweep, so the two never race (#556). Undefined when no session was running.
+ */
+export function stopLiveRecordingUploadNow(
+  productionId: string,
+): { session: LiveRecordingSession; settled: Promise<LiveRecordingSession> } | undefined {
+  const sessions = live.get(productionId);
+  if (!sessions) return undefined;
+  // stopProduction marks every session stopped synchronously, before its first await.
+  const settled = stopProduction(productionId, sessions);
+  return { session: productionView(sessions), settled };
+}
+
+/** The program session's view with its inputs', as it is now. */
+function productionView(sessions: ProductionSessions): LiveRecordingSession {
+  const base: LiveRecordingSession = sessions.program
+    ? sessionView(sessions.program)
+    : { activationId: sessions.inputs[0]!.flowId, openedAt: new Map(), known: new Map() };
+  if (sessions.inputs.length === 0) return base;
+  return { ...base, inputs: new Map(sessions.inputs.map((r) => [r.input!.mixerInput, sessionView(r)])) };
+}
+
+function sessionView(rec: LiveRecording): LiveRecordingSession {
+  return {
+    activationId: rec.flowId,
+    ...(rec.openFile ? { stem: rec.openFile.stem } : {}),
+    openedAt: rec.openedAt,
+    known: rec.known,
+  };
+}
+
 /** The program session (when there is one), then the inputs'. */
 function allSessions(sessions: ProductionSessions): LiveRecording[] {
   return sessions.program ? [sessions.program, ...sessions.inputs] : sessions.inputs;
@@ -266,12 +305,7 @@ async function stopSession(rec: LiveRecording): Promise<LiveRecordingSession> {
   rec.unsubscribe();
   rec.wake?.();
   await rec.running?.catch(() => undefined);
-  return {
-    activationId: rec.flowId,
-    ...(rec.openFile ? { stem: rec.openFile.stem } : {}),
-    openedAt: rec.openedAt,
-    known: rec.known,
-  };
+  return sessionView(rec);
 }
 
 /** True while a live part upload runs for the production. */
@@ -384,7 +418,9 @@ export function closedParts(parts: ListedPart[], openFile: PartName | undefined)
 async function runPass(rec: LiveRecording): Promise<void> {
   const { strom, token } = await stromClient();
   const listed = listParts((await strom.media.list(rec.outputDir)).entries);
-  const first = closedParts(listed, rec.openFile);
+  // A file a background upload job owns (an earlier activation's, OL-96 #690)
+  // is the job's to upload and delete, never this pass's.
+  const first = closedParts(listed, rec.openFile).filter((p) => !isRecordingFileClaimed(rec.productionId, p.entry.path));
   // The newest listed file counts as open too (after a restart no event has
   // been seen yet); its stem is this activation's session.
   rec.openFile = openPart(listed, rec.openFile);
