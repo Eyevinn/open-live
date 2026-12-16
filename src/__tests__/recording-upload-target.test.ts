@@ -109,7 +109,7 @@ vi.mock('../lib/strom.js', async (importOriginal) => {
       recorder = { splitNow: vi.fn().mockResolvedValue(undefined) };
       media = {
         list: vi.fn(async (dir: string) => ({
-          entries: (stromFiles.get(dir) ?? []).map((path) => ({ name: path.slice(path.lastIndexOf('/') + 1), path, is_dir: false })),
+          entries: (stromFiles.get(dir) ?? []).map((path) => ({ name: path.slice(path.lastIndexOf('/') + 1), path, is_directory: false })),
         })),
         deleteFile: vi.fn(async (path: string) => {
           for (const files of stromFiles.values()) if (files.includes(path)) files.splice(files.indexOf(path), 1);

@@ -122,7 +122,7 @@ beforeEach(() => {
   mockSplitNow.mockResolvedValue(undefined);
   mockMediaList.mockImplementation(async (dir: string) => ({
     entries: dir === 'recordings/prod-rec-1'
-      ? [{ name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false }]
+      ? [{ name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false }]
       : [],
   }));
   mockUploadFile.mockImplementation(async (args: { target: { bucket: string } }, entry: { name: string; path: string }) => ({

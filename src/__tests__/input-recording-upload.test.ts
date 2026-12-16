@@ -82,12 +82,12 @@ const doc = {
 };
 
 /** Strom's listing by directory. */
-let listings: Record<string, Array<{ name: string; path: string; is_dir: boolean; size: number }>>;
+let listings: Record<string, Array<{ name: string; path: string; is_directory: boolean; size: number }>>;
 let socket: RecorderSocketHandlers | undefined;
 let segmentSecs: number;
 
 function put(dir: string, stem: string, i: number, size = 2000 + i) {
-  (listings[dir] ??= []).push({ name: fileName(stem, i), path: `${dir}/${fileName(stem, i)}`, is_dir: false, size });
+  (listings[dir] ??= []).push({ name: fileName(stem, i), path: `${dir}/${fileName(stem, i)}`, is_directory: false, size });
 }
 
 function fileChanged(blockId: string, dir: string, stem: string, i: number) {

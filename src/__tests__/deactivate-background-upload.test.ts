@@ -113,7 +113,7 @@ vi.mock('../services/tally.service.js', async (orig) => {
 
 // ---- Strom -----------------------------------------------------------------
 /** Files on Strom's media volume. */
-let stromFiles: Array<{ name: string; path: string; is_dir: boolean; size: number }> = [];
+let stromFiles: Array<{ name: string; path: string; is_directory: boolean; size: number }> = [];
 let flowStopAt: number | undefined;
 vi.mock('../lib/strom.js', async (orig) => {
   const actual = await orig<typeof import('../lib/strom.js')>();
@@ -189,7 +189,7 @@ function prod(over: Record<string, unknown> = {}): Record<string, unknown> {
 }
 
 function putOnStrom(...paths: string[]): void {
-  for (const p of paths) stromFiles.push({ name: p.slice(p.lastIndexOf('/') + 1), path: p, is_dir: false, size: 1000 });
+  for (const p of paths) stromFiles.push({ name: p.slice(p.lastIndexOf('/') + 1), path: p, is_directory: false, size: 1000 });
 }
 
 /** Holds the upload of `p` until the returned function is called. */

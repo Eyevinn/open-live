@@ -72,7 +72,7 @@ const PROD = 'prod-1';
 const DIR = `recordings/${PROD}`;
 const STEM = `${PROD}_20261022_080000`;
 const name = (i: number, stem = STEM) => `${stem}_${String(i).padStart(5, '0')}.mp4`;
-const entry = (i: number, size = 1000 + i, stem = STEM) => ({ name: name(i, stem), path: `${DIR}/${name(i, stem)}`, is_dir: false, size });
+const entry = (i: number, size = 1000 + i, stem = STEM) => ({ name: name(i, stem), path: `${DIR}/${name(i, stem)}`, is_directory: false, size });
 
 const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 const doc = {

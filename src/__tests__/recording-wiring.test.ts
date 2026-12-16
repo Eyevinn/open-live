@@ -253,9 +253,9 @@ describe('recording-uploader — SigV4 PutObject + upload-from-local (#41)', () 
     stubDownloadAndPutFetch('seg_00002');
 
     const strom = makeStromMediaClient([
-      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false, size: 4 },
-      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_dir: false, size: 4 },
-      { name: 'sub', path: 'recordings/prod-rec-1/sub', is_dir: true },
+      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false, size: 4 },
+      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_directory: false, size: 4 },
+      { name: 'sub', path: 'recordings/prod-rec-1/sub', is_directory: true },
     ]);
 
     const { uploadRecordings } = await import('../lib/recording-uploader.js');
@@ -280,7 +280,7 @@ describe('recording-uploader — SigV4 PutObject + upload-from-local (#41)', () 
     stubDownloadAndPutFetch();
 
     const strom = makeStromMediaClient([
-      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false, size: 4 },
+      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false, size: 4 },
     ]);
 
     const { uploadRecordings } = await import('../lib/recording-uploader.js');
@@ -304,8 +304,8 @@ describe('recording-uploader — SigV4 PutObject + upload-from-local (#41)', () 
     stubDownloadAndPutFetch('seg_00002');
 
     const strom = makeStromMediaClient([
-      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false, size: 4 },
-      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_dir: false, size: 4 },
+      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false, size: 4 },
+      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_directory: false, size: 4 },
     ]);
 
     const { uploadRecordings } = await import('../lib/recording-uploader.js');
@@ -333,7 +333,7 @@ describe('recording-uploader — SigV4 PutObject + upload-from-local (#41)', () 
     stubDownloadAndPutFetch();
 
     const strom = makeStromMediaClient([
-      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false, size: 4 },
+      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false, size: 4 },
     ]);
 
     const { uploadRecordings } = await import('../lib/recording-uploader.js');
@@ -371,9 +371,9 @@ describe('recording-uploader — SigV4 PutObject + upload-from-local (#41)', () 
     vi.stubGlobal('fetch', fetchMock);
 
     const strom = makeStromMediaClient([
-      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false, size: 4 },
-      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_dir: false, size: 4 },
-      { name: 'seg_00003.mp4', path: 'recordings/prod-rec-1/seg_00003.mp4', is_dir: false, size: 4 },
+      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false, size: 4 },
+      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_directory: false, size: 4 },
+      { name: 'seg_00003.mp4', path: 'recordings/prod-rec-1/seg_00003.mp4', is_directory: false, size: 4 },
     ]);
 
     const { uploadRecordings } = await import('../lib/recording-uploader.js');
@@ -420,8 +420,8 @@ describe('recording-uploader — SigV4 PutObject + upload-from-local (#41)', () 
     vi.stubGlobal('fetch', fetchMock);
 
     const strom = makeStromMediaClient([
-      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_dir: false, size: 4 },
-      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_dir: false, size: 4 },
+      { name: 'seg_00001.mp4', path: 'recordings/prod-rec-1/seg_00001.mp4', is_directory: false, size: 4 },
+      { name: 'seg_00002.mp4', path: 'recordings/prod-rec-1/seg_00002.mp4', is_directory: false, size: 4 },
     ]);
 
     const { uploadRecordings } = await import('../lib/recording-uploader.js');
