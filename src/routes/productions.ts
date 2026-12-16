@@ -9,6 +9,7 @@ import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.
 import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, RecordingDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun } from '../db/types.js';
 import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
+import { isMediaDir } from '../lib/strom-media.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { stromBrowserBaseUrl } from '../lib/strom-public-url.js';
 import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js';
@@ -646,7 +647,7 @@ async function inputRecordingDirs(
   try {
     const listing = await strom.media.list(`recordings/${doc._id}`);
     for (const e of listing.entries ?? []) {
-      if (e.is_dir && MIXER_INPUT_RE.test(e.name)) dirs.add(e.name);
+      if (isMediaDir(e) && MIXER_INPUT_RE.test(e.name)) dirs.add(e.name);
     }
   } catch (err) {
     log.warn({ err, productionId: doc._id }, 'Could not list input recording directories — sweeping the ones this activation recorded');

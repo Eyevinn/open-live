@@ -952,3 +952,13 @@ Runtime paths number channels from the *current* source docs, not the running fl
 PATCH that changes the track list is a 409 while the source is on air (`audioTrackListChanged` in
 `routes/sources.ts`). The layout remap loads sources with `loadAudioChannels(..., { strict: true })`:
 only a 404 counts as a removed source; any other lookup error skips the remap for that activation.
+
+## Strom media listings flag folders with `is_directory` — read it via `isMediaDir`
+
+Strom's `GET /api/media` entries (`MediaFileEntry` in Strom's `types/src/api.rs`, v0.8.4) carry
+`is_directory`, numeric `size` (0 for folders) and numeric `modified` (epoch seconds). Until OL-97
+(#691) open-live's `MediaEntry` read `is_dir`, which Strom never sends, so every folder looked like
+a file: deactivate reported `recordings/<pid>/video_in_N` as a failed download (404) and never swept
+leftover input folders. Classify entries only through `isMediaDir()` in `src/lib/strom-media.ts`
+(kept out of `strom.ts` because many tests replace that module wholesale), and write listing
+fixtures in Strom's real wire shape.

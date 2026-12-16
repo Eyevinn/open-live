@@ -591,12 +591,20 @@ export interface ExportGstLaunchResponse {
 
 // --- Media ---
 
+/**
+ * One entry of a Strom media listing — Strom's `MediaFileEntry`
+ * (`types/src/api.rs`, v0.8.4): `is_directory`, with `size` (0 for
+ * directories) and `modified` (UNIX epoch seconds) as numbers.
+ */
 export interface MediaEntry {
   name: string
   path: string
-  is_dir: boolean
+  is_directory: boolean
+  /** Never sent by Strom; accepted only so older fixtures/forks still classify. */
+  is_dir?: boolean
   size?: number
-  modified?: string
+  modified?: number
+  mime_type?: string
 }
 
 export interface ListMediaResponse {

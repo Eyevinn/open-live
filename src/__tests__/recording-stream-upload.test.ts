@@ -139,7 +139,7 @@ function stromClient(name: string, size: number) {
   return {
     media: {
       list: vi.fn().mockResolvedValue({
-        entries: [{ name, path: `recordings/prod-1/${name}`, is_dir: false, size }],
+        entries: [{ name, path: `recordings/prod-1/${name}`, is_directory: false, size }],
       }),
       deleteFile: vi.fn().mockResolvedValue({ success: true }),
       deleteDirectory: vi.fn().mockResolvedValue({ success: true }),

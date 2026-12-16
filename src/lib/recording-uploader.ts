@@ -37,6 +37,7 @@
 import { createHash, createHmac } from 'crypto';
 import { config } from '../config.js';
 import type { MediaEntry, StromClient } from './strom.js';
+import { isMediaDir } from './strom-media.js';
 import { Mp4DurationScanner } from './mp4-duration.js';
 
 export interface MinioTarget {
@@ -791,7 +792,7 @@ export async function uploadRecordings(args: UploadRecordingsArgs): Promise<Uplo
   const result: UploadResult = { uploaded: [], failed: [] };
 
   const listing = await strom.media.list(outputDir);
-  const files = (listing.entries ?? []).filter((e) => !e.is_dir);
+  const files = (listing.entries ?? []).filter((e) => !isMediaDir(e));
 
   for (const entry of files) {
     try {

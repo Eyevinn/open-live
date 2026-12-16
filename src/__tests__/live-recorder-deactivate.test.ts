@@ -107,7 +107,7 @@ beforeEach(() => {
   mockRecordingInsert.mockResolvedValue({ ok: true });
   mockMediaList.mockImplementation(async () => {
     calls.push('media.list');
-    return { entries: [{ name: FILE, path: `recordings/prod-lr-1/${FILE}`, is_dir: false }] };
+    return { entries: [{ name: FILE, path: `recordings/prod-lr-1/${FILE}`, is_directory: false }] };
   });
   vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: { method?: string }) => {
     if (init?.method === 'PUT') return new Response('', { status: 200 });
@@ -260,7 +260,7 @@ describe('idle auto-deactivate uploads the recording (issue #596)', () => {
     mockMediaList.mockImplementation(async () => {
       calls.push('media.list');
       expect(mockInsert).not.toHaveBeenCalled();
-      return { entries: [{ name: FILE, path: `recordings/prod-lr-1/${FILE}`, is_dir: false }] };
+      return { entries: [{ name: FILE, path: `recordings/prod-lr-1/${FILE}`, is_directory: false }] };
     });
     await deactivateProduction('prod-lr-1', silentLog);
     expect(mockMediaList).toHaveBeenCalled();
