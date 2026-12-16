@@ -10,22 +10,18 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { config } from '../config.js';
 import { isDbConnected, getDb } from '../db/index.js';
-import { StromClient } from '../lib/strom.js';
-import { getStromToken } from '../lib/strom-token.js';
-import { deactivateStromFlow } from '../lib/flow-generator.js';
 import { recordingStateMessage } from '../lib/input-recording.js';
 import { getSubscriberCount } from './tally.service.js';
 import { clearProductionPflState } from './pfl-state.js';
 import { clearAudioState, clearPipState, clearFxState, clearClipStateForProduction } from '../ws/controller.js';
 import { forceStopMeterRelay } from './meter-relay.js';
-import { stopLiveRecordingUpload } from './live-recording-upload.js';
 import { forceStopClipRelay } from './clip-relay.js';
 import { stopTamsCaptureTracking } from './tams-capture-state.js';
 import { broadcast } from './tally.service.js';
 import {
   activationAbortControllers,
   emitProductionStatus,
-  uploadRecordingBeforeTeardown,
+  stopFlowForDeactivate,
   teardownIntercomForProduction,
   writeDeactivatedDoc,
 } from '../routes/productions.js';
@@ -263,27 +259,26 @@ export async function deactivateProduction(productionId: string, log: FastifyBas
   forceStopMeterRelay(doc._id, doc.stromFlowId);
   forceStopClipRelay(doc._id, doc.stromFlowId);
   broadcast(doc._id, { type: 'GRP_STATE_RESET' });
-  // Stop the live recording part upload with the flow (issue #556), and wait
-  // for a running pass so the sweep below never races it.
-  const liveSession = await stopLiveRecordingUpload(doc._id);
   // Stop listening for TAMS capture events, same as the explicit deactivate
   // (OL-81 #648); `writeDeactivatedDoc` retires the PAT key and clears the run.
   stopTamsCaptureTracking(doc._id);
-  let lastRecordingUpload: RecordingUploadSummary | undefined;
-
-  if (doc.stromFlowId) {
-    try {
-      const stromToken = await getStromToken(config.stromToken).catch(() => undefined);
-      const strom = new StromClient({ baseUrl: config.stromUrl, token: stromToken });
-      // Upload the recording before the flow is torn down, same as the explicit
-      // deactivate (issue #596). No doc write may precede it (#366 _rev guard).
-      lastRecordingUpload = await uploadRecordingBeforeTeardown(doc, strom, stromToken, log, liveSession);
-      await deactivateStromFlow(doc.stromFlowId, strom);
-    } catch (err) {
-      log.warn({ err, productionId: doc._id }, '[idle-watchdog] Strom flow teardown failed — continuing');
-    }
+  // The same Strom stop as the explicit deactivate (OL-96 #690): the live part
+  // upload and the flow stop first, the recording files are snapshotted into a
+  // background upload job, the flow is deleted. Never throws.
+  const { lastRecordingUpload, upload } = await stopFlowForDeactivate(doc, log);
+  try {
+    await finishIdleStop(doc, log, lastRecordingUpload);
+  } finally {
+    // The files are uploaded even when the stop could not be written.
+    upload?.start();
   }
+}
 
+async function finishIdleStop(
+  doc: ProductionDoc,
+  log: FastifyBaseLogger,
+  lastRecordingUpload: RecordingUploadSummary | undefined,
+): Promise<void> {
   // End the talkback sessions and delete the Open Intercom grouping, same as
   // the explicit deactivate (issue #625). Never throws; a repointed or cleared
   // connection skips the teardown with a log (#617).

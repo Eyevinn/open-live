@@ -2683,12 +2683,88 @@ components:
                     type: string
                   label:
                     type: string
+        recordingUpload:
+          $ref: '#/components/schemas/RecordingUploadProgress'
+        lastRecordingUpload:
+          $ref: '#/components/schemas/RecordingUploadSummary'
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+
+    RecordingUploadProgress:
+      type: object
+      readOnly: true
+      required: [state, activationId, startedAt, total, uploaded, failed]
+      description: >-
+        Present while recordings of an ended activation are still being
+        uploaded in the background (OL-96, issue #690); absent otherwise.
+        Read-only and derived, never stored. When more than one ended
+        activation is still uploading, the oldest one is shown. The production
+        can be activated again while this is present. The outcome lands in
+        `lastRecordingUpload` when the upload ends.
+      properties:
+        state:
+          type: string
+          enum: [uploading]
+        activationId:
+          type: string
+          description: The Strom flow id of the activation whose files are uploading (`Recording.activationId`).
+        startedAt:
+          type: string
+          format: date-time
+          description: When the deactivate queued the upload.
+        total:
+          type: integer
+          description: Files in the upload.
+        uploaded:
+          type: integer
+          description: Files uploaded and listed as recordings so far.
+        failed:
+          type: integer
+          description: Files that failed so far; they stay on Strom.
+
+    RecordingUploadSummary:
+      type: object
+      readOnly: true
+      required: [finishedAt, uploaded, failed]
+      description: >-
+        Outcome of the last deactivate's recording upload (issue #534). Since
+        OL-96 (#690) the upload runs after the production has ended, so this is
+        set when the background upload finishes, not by the deactivate itself
+        (except when there is no storage target: then it is set at once).
+      properties:
+        finishedAt:
+          type: string
+          format: date-time
+        outputId:
+          type: string
+        connectionId:
+          type: string
+          description: Storage connection used; absent = the default (env) connection.
+        bucket:
+          type: string
+        uploaded:
+          type: integer
+          description: Files uploaded and listed as recordings.
+        failed:
+          type: array
+          description: Files that failed to upload or register; they stay on Strom for the next deactivate.
+          items:
+            type: object
+            required: [file, error]
+            properties:
+              file:
+                type: string
+              error:
+                type: string
+        reason:
+          type: string
+          enum: [no-storage-target, connection-not-found, connection-no-bucket, auth-error, upload-error]
+        message:
+          type: string
 
     TamsCaptureState:
       type: string
@@ -4461,7 +4537,12 @@ paths:
           type: string
     post:
       summary: Deactivate production
-      description: Stops the Strom flow and tears down the pipeline.
+      description: >-
+        Stops the Strom flow and tears down the pipeline. Strom is stopped
+        first, and the call returns once the flow, talkback and guest sessions
+        are torn down: recordings are uploaded in the background afterwards
+        (OL-96, issue #690). While they upload, the production carries
+        `recordingUpload`; the outcome is stored as `lastRecordingUpload`.
       operationId: deactivateProduction
       tags: [Productions]
       responses:
