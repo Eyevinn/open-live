@@ -63,6 +63,7 @@ import { upsertRecordingDoc } from '../lib/recording-registry.js';
 import { resolveRecordingUploadTarget } from '../lib/recording-upload-target.js';
 import { S3AuthError, uploadRecordingFile, type UploadedSegment } from '../lib/recording-uploader.js';
 import { StromClient, type MediaEntry } from '../lib/strom.js';
+import { isMediaDir } from '../lib/strom-media.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { subscribeRecorderEvents, type RecorderFileEvent } from './strom-recorder-events.js';
 import { isRecordingFileClaimed } from './recording-file-claims.js';
@@ -390,7 +391,7 @@ export interface ListedPart {
 export function listParts(entries: MediaEntry[] | undefined): ListedPart[] {
   const parts: ListedPart[] = [];
   for (const entry of entries ?? []) {
-    if (entry.is_dir) continue;
+    if (isMediaDir(entry)) continue;
     const part = parsePartName(entry.name);
     if (part) parts.push({ entry, part });
   }

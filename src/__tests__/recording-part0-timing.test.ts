@@ -154,11 +154,11 @@ const inputRecorder = {
 };
 
 let socket: Handlers | undefined;
-let listings: Record<string, Array<{ name: string; path: string; is_dir: boolean; size: number }>>;
+let listings: Record<string, Array<{ name: string; path: string; is_directory: boolean; size: number }>>;
 let segmentSecs: number;
 
 function put(dir: string, stem: string, i: number): void {
-  (listings[dir] ??= []).push({ name: fileName(stem, i), path: `${dir}/${fileName(stem, i)}`, is_dir: false, size: 4000 + i });
+  (listings[dir] ??= []).push({ name: fileName(stem, i), path: `${dir}/${fileName(stem, i)}`, is_directory: false, size: 4000 + i });
 }
 
 function fileChanged(blockId: string, dir: string, stem: string, i: number, atMs?: number): void {

@@ -54,7 +54,7 @@ vi.mock('../lib/strom.js', () => ({
     media = {
       list: vi.fn(async (dir: string) => ({
         entries: dir === 'recordings/prod-test-1'
-          ? SEGMENTS.map((name) => ({ name, path: `recordings/prod-test-1/${name}`, is_dir: false }))
+          ? SEGMENTS.map((name) => ({ name, path: `recordings/prod-test-1/${name}`, is_directory: false }))
           : [],
       })),
       deleteFile: vi.fn().mockResolvedValue({}),

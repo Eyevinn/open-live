@@ -108,7 +108,7 @@ beforeEach(() => {
   mockDeleteFile.mockResolvedValue({});
   mockDeleteDir.mockResolvedValue({});
   mockMediaList.mockResolvedValue({
-    entries: FILES.map((name) => ({ name, path: `recordings/prod-rec-1/${name}`, is_dir: false })),
+    entries: FILES.map((name) => ({ name, path: `recordings/prod-rec-1/${name}`, is_directory: false })),
   });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: { method?: string }) => {
     if (init?.method === 'PUT') return new Response('', { status: 200 });

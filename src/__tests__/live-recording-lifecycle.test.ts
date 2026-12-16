@@ -140,7 +140,7 @@ beforeEach(() => {
   const files = [`${STEM}_00004.mp4`, 'prod-test-1_20261021_200000_00002.mp4'];
   listing.mockImplementation(async (dir: string) => ({
     entries: dir === 'recordings/prod-test-1'
-      ? files.map((name) => ({ name, path: `recordings/prod-test-1/${name}`, is_dir: false, size: 10 }))
+      ? files.map((name) => ({ name, path: `recordings/prod-test-1/${name}`, is_directory: false, size: 10 }))
       : [],
   }));
   mockUploadFile.mockImplementation(async (_args: unknown, entry: { name: string; path: string }) => {
