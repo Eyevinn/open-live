@@ -57,7 +57,7 @@ describe('strom-recorder-events', () => {
 
     sockets[0]!.handlers.onOpen();
     sockets[0]!.handlers.onEvent(fileEvent('recordings/p/p_20261022_080000_00001.mp4'));
-    sockets[0]!.handlers.onEvent({ type: 'flow_started', flow_id: 'flow-1' });
+    sockets[0]!.handlers.onEvent({ type: 'FlowStarted', data: { flow_id: 'flow-1' } });
 
     const expected = {
       flowId: 'flow-1',

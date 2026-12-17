@@ -31,6 +31,11 @@
  * It also carries `MpegTsSrtAudioMap` (issue #591, strom#1397), passed to
  * subscribers' `onAudioMap`. Only the newest one per (flow, block) matters, so
  * that is all its replay buffer keeps.
+ *
+ * And the flow lifecycle events `FlowStopped`, `FlowStateChanged` and
+ * `PipelineError` (issue #697), passed to subscribers' `onFlowEvent` for the
+ * flow-health service. These are live-only: nothing is buffered or replayed
+ * (a subscriber catches up with its own `onConnected`).
  */
 import { config } from '../config.js';
 import { StromClient, type FlowEvent } from '../lib/strom.js';
@@ -84,12 +89,35 @@ export interface AudioMapEvent {
   receivedAtMs: number;
 }
 
+/**
+ * A Strom flow lifecycle event (Strom `types/src/events.rs`, issue #697): the
+ * flow was stopped, its pipeline changed state, or a pipeline element failed.
+ */
+export type FlowLifecycleEvent =
+  | { kind: 'stopped'; flowId: string }
+  | {
+      kind: 'state';
+      flowId: string;
+      /** Strom's `PipelineState` name: "Null" | "Ready" | "Paused" | "Playing". */
+      state: string;
+    }
+  | {
+      kind: 'error';
+      flowId: string;
+      /** GStreamer's human-readable message (upstream-controlled text). */
+      error: string;
+      /** The failing element, when GStreamer named one. */
+      source?: string;
+    };
+
 export interface RecorderEventSubscriber {
   onFileChanged?(event: RecorderFileEvent): void;
   /** `TamsSegmentRegistered` / `TamsError` (spec tams-capture.md §4.6 step 4). */
   onTamsEvent?(event: TamsOutputEvent): void;
   /** `MpegTsSrtAudioMap` (issue #591). */
   onAudioMap?(event: AudioMapEvent): void;
+  /** `FlowStopped` / `FlowStateChanged` / `PipelineError` (issue #697). Never replayed. */
+  onFlowEvent?(event: FlowLifecycleEvent): void;
   /**
    * Runs after every (re)connect of the shared socket, and at subscribe time
    * when the socket is already open. Events sent while it was down are lost.
@@ -245,7 +273,42 @@ function dispatchTams(tamsEvent: TamsOutputEvent): void {
   }
 }
 
+/** A well-formed flow lifecycle frame as a {@link FlowLifecycleEvent}, else null. */
+function toFlowLifecycleEvent(event: FlowEvent): FlowLifecycleEvent | null {
+  if (event.type === 'FlowStopped') {
+    const { flow_id } = event.data ?? ({} as Partial<typeof event.data>);
+    return typeof flow_id === 'string' ? { kind: 'stopped', flowId: flow_id } : null;
+  }
+  if (event.type === 'FlowStateChanged') {
+    const { flow_id, state } = event.data ?? ({} as Partial<typeof event.data>);
+    if (typeof flow_id !== 'string' || typeof state !== 'string') return null;
+    return { kind: 'state', flowId: flow_id, state };
+  }
+  if (event.type === 'PipelineError') {
+    const { flow_id, error, source } = event.data ?? ({} as Partial<typeof event.data>);
+    if (typeof flow_id !== 'string' || typeof error !== 'string') return null;
+    return { kind: 'error', flowId: flow_id, error, ...(typeof source === 'string' ? { source } : {}) };
+  }
+  return null;
+}
+
+function dispatchFlowEvent(flowEvent: FlowLifecycleEvent): void {
+  for (const sub of [...subscribers]) {
+    if (!sub.onFlowEvent) continue;
+    try {
+      sub.onFlowEvent(flowEvent);
+    } catch (err) {
+      console.error('[strom-recorder-events] subscriber failed on a flow lifecycle event', err);
+    }
+  }
+}
+
 function dispatch(event: FlowEvent): void {
+  if (event.type === 'FlowStopped' || event.type === 'FlowStateChanged' || event.type === 'PipelineError') {
+    const flowEvent = toFlowLifecycleEvent(event);
+    if (flowEvent) dispatchFlowEvent(flowEvent);
+    return;
+  }
   if (event.type === 'MpegTsSrtAudioMap') {
     const audioMap = toAudioMapEvent(event, Date.now());
     if (audioMap) dispatchAudioMap(audioMap);

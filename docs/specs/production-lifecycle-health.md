@@ -69,6 +69,7 @@ four places today:
 | Idle-watchdog auto-deactivate (`src/services/idle-watchdog.ts`, sets `autoDeactivated: true`) | `inactive` | **`ended`** |
 | Activation failure / abort cleanup (`src/routes/productions.ts:371,507`) | `inactive` | unchanged (`inactive`) |
 | Startup reconcile: live flow gone while doc was `active`/`activating` (`src/main.ts`) | `inactive` | **`ended`** |
+| Flow health: the Strom flow stopped on its own while the doc was `active` (`src/services/flow-health.ts`, issue #697) | stayed `active` | **`ended`** (`endedReason: 'flow-error'`) |
 
 Proposed rule, stated precisely:
 
@@ -85,6 +86,33 @@ Proposed rule, stated precisely:
 
 This keeps `inactive` meaning "clean idle / never-ran-this-cycle" and gives consumers a reliable
 "the broadcast you were following has finished" signal.
+
+**A flow that stops on an error (issue #697).** Strom keeps a flow that stopped on a pipeline
+error in its flow list (with `running: false`), so the "flow gone" reconcile rule above never saw
+it and the production stayed `active` with nothing on air. `src/services/flow-health.ts` watches
+every `active` production's flow over the shared Strom event socket:
+
+- `PipelineError` for the flow: its text is kept (secrets scrubbed by value, truncated to 500
+  characters). It ends nothing on its own — a clip-branch error is shown per clip (#360) while
+  program keeps running.
+- `FlowStopped`, or `FlowStateChanged` to anything but `Playing`: confirmed with
+  `GET /api/flows/{id}` (`running !== true`, a 404 counts), then the production is ended.
+- Fallback for a dropped socket: `GET /api/flows` every 5 s (and after each socket reconnect); a
+  tracked flow with `running: false` is treated the same way. Every open client hears about it
+  within 10 s.
+
+Ending reuses the explicit deactivate's teardown (dead flow, recording upload, TAMS capture,
+intercom, guests) with `endedReason: 'flow-error'` and `endedError` (the kept `PipelineError`
+text, or "Media pipeline stopped unexpectedly"). `PRODUCTION_DEACTIVATED` carries
+`{ endedReason: 'flow-error', error }`, followed by `PRODUCTION_STATUS` (outputs `down`).
+
+Our own stops also make Strom emit `FlowStopped`, so every stop path (explicit deactivate, idle
+watchdog, production delete) stops watching the flow before it stops it, and the flow-error path
+re-checks that no deactivation is in flight and that the doc is still `active` on that flow.
+
+Startup reconcile follows the same rule: a production whose flow is listed but not running is
+never restored to `active`; one that was `active` is ended with `flow-error` through the same
+teardown.
 
 **REST surface change.** No new endpoints. The existing production GET/list and the `deactivate`
 response (`src/routes/productions.ts:726`) simply return `status: "ended"` in the cases above.
@@ -189,6 +217,9 @@ CouchDB docs via `nano`. Two doc types change, both additively.
   existing `autoDeactivated?: boolean` pattern; optionally add `endedReason?: 'deactivated' |
   'idle' | 'flow-lost'` (optional, defaulted-absent) if maintainers want a machine-readable reason
   on the doc. Marked minor; not required for the status transition itself.
+  Implemented as `endedReason?: 'deactivated' | 'idle' | 'flow-lost' | 'flow-error'`;
+  `flow-error` (issue #697) comes with `endedError?: string`, the reason shown to the operator.
+  Both are cleared on the next activation and returned on `GET /productions/:id`.
 
 **`OutputDoc`**:
 - Add optional `status?: 'healthy' | 'degraded' | 'down' | 'unknown'`. Output health is derived

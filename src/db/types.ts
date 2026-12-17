@@ -1189,8 +1189,12 @@ export interface Tally {
  */
 export type ProductionStatus = 'active' | 'inactive' | 'activating' | 'ended';
 
-/** Machine-readable reason a production reached `ended` (issue #255, optional). */
-export type EndedReason = 'deactivated' | 'idle' | 'flow-lost';
+/**
+ * Machine-readable reason a production reached `ended` (issue #255, optional).
+ * `flow-error`: the Strom flow stopped on its own (a pipeline error) while the
+ * production was `active` (issue #697); `endedError` carries the reason.
+ */
+export type EndedReason = 'deactivated' | 'idle' | 'flow-lost' | 'flow-error';
 
 /**
  * Why a source's selected audio stream (`SourceDoc.audioStreamIndex`) was not
@@ -1494,6 +1498,13 @@ export interface ProductionDoc {
    * status value. Cleared on next activation.
    */
   endedReason?: EndedReason;
+  /**
+   * Set with `endedReason: 'flow-error'` (issue #697): the last Strom
+   * `PipelineError` text for the flow (secrets scrubbed, at most 500
+   * characters), or a generic "Media pipeline stopped unexpectedly". Cleared
+   * on next activation.
+   */
+  endedError?: string;
   /**
    * Shared-GPU usage accrual (issue #500, `docs/specs/shared-gpu-usage-metering.md`,
    * ADR-005). Both fields are additive, optional and defaulted-absent — existing

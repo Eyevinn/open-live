@@ -13,6 +13,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import type { OutputDoc, ProductionDoc, RecordingDoc, StorageConnectionDoc } from '../db/types.js';
+import { __resetFlowHealthForTests } from '../services/flow-health.js';
 
 delete process.env['MINIO_ENDPOINT'];
 delete process.env['MINIO_ACCESS_KEY'];
@@ -222,7 +223,12 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => resetRecordingUploadJobsForTests());
+afterEach(() => {
+  resetRecordingUploadJobsForTests();
+  // A test that leaves prod-1 active would keep a flow-health subscription
+  // (issue #697) reconnecting into the next test's activation.
+  __resetFlowHealthForTests();
+});
 
 afterAll(() => {
   delete process.env['STORAGE_CONNECTION_KEY'];

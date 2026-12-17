@@ -1,5 +1,6 @@
 import { config, objectStorageMissingVars } from './config.js';
 import { startIdleWatchdog } from './services/idle-watchdog.js';
+import { startFlowHealth } from './services/flow-health.js';
 import { startGpuUsageSweep, stopGpuUsageSweep } from './services/gpu-usage.js';
 import { stopTamsCredentialSweep } from './services/tams-credential-sweep.js';
 import { startPortReservation, stopPortReservation } from './services/port-reservation.js';
@@ -122,6 +123,8 @@ async function main() {
   }
 
   startIdleWatchdog(app.log);
+  // End a production whose Strom flow stops on an error (issue #697).
+  startFlowHealth(app.log);
   // Shared-GPU usage settle sweep (issue #500). No-op unless metering is enabled
   // (`isGpuMeteringEnabled()`: explicit GPU_POOL, or the platform default for a
   // managed shared-Strom instance, issues #537/#547, always on), so self-hosted / BYO-Strom

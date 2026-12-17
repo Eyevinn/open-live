@@ -2590,6 +2590,23 @@ components:
             $ref: '#/components/schemas/ProductionGraphicAssignment'
         stromFlowId:
           type: string
+        endedReason:
+          type: string
+          enum: [deactivated, idle, flow-lost, flow-error]
+          description: >-
+            Why the production reached `ended` (issue #255): an explicit
+            deactivate, the idle watchdog, the startup reconcile finding its
+            Strom flow gone, or its Strom flow stopping on its own while it was
+            `active` (`flow-error`, issue #697). Absent otherwise; cleared on
+            the next activation. Clients must ignore unknown values.
+        endedError:
+          type: string
+          maxLength: 500
+          description: >-
+            Set with `endedReason: flow-error` (issue #697): the last Strom
+            pipeline error for the flow (secrets scrubbed), or
+            "Media pipeline stopped unexpectedly". Cleared on the next
+            activation.
         whepEndpoint:
           type: string
           description: Multiview WHEP endpoint URL

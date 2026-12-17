@@ -759,11 +759,18 @@ export interface WhepStreamsResponse {
 // --- WebSocket events ---
 
 export type FlowEvent =
-  | { type: 'flow_created'; flow: Flow }
-  | { type: 'flow_updated'; flow: Flow }
-  | { type: 'flow_deleted'; flow_id: string }
-  | { type: 'flow_started'; flow_id: string }
-  | { type: 'flow_stopped'; flow_id: string }
+  // Flow lifecycle events. Strom's `StromEvent` (`types/src/events.rs`) is
+  // `#[serde(tag = "type", content = "data")]`, so every frame is
+  // `{ "type": "<Variant>", "data": { ... } }` (issue #697). `FlowStopped` is
+  // sent by `stop_flow` (also when open-live itself stops the flow);
+  // `FlowStateChanged.state` is the `Debug` name of Strom's `PipelineState`:
+  // "Null" | "Ready" | "Paused" | "Playing" (`backend/src/gst/pipeline/bus.rs`).
+  | { type: 'FlowCreated'; data: { flow_id: string } }
+  | { type: 'FlowUpdated'; data: { flow_id: string } }
+  | { type: 'FlowDeleted'; data: { flow_id: string } }
+  | { type: 'FlowStarted'; data: { flow_id: string } }
+  | { type: 'FlowStopped'; data: { flow_id: string } }
+  | { type: 'FlowStateChanged'; data: { flow_id: string; state: string } }
   | { type: 'MeterData'; data: { flow_id: string; element_id: string; rms: number[]; peak: number[]; decay: number[] } }
   | { type: 'LoudnessData'; data: { flow_id: string; element_id: string; momentary: number; shortterm: number | null; integrated: number | null; loudness_range: number | null; true_peak: number[] } }
   // Strom's media_player block pushes player-state transitions and playhead
@@ -794,11 +801,11 @@ export type FlowEvent =
   // the failing element, qualified by its pad (e.g.
   // `b-clip-0-<suffix>:appsrc_video`), which the clip-relay matches back to a
   // clip player block id; `error` is the human-readable GStreamer message.
-  // `flow_id` is filtered when present but not required to route (the source id
-  // is already flow-unique). Shape per issue #360 — the Strom companion change
-  // that emits it is not yet merged, so field names follow the issue, not a
-  // verified `events.rs` variant.
-  | { type: 'PipelineError'; data: { flow_id?: string; source: string; error: string } }
+  // Shape verified against Strom `types/src/events.rs` (issue #697): `flow_id`
+  // is always sent, `source` is `Option<String>` (null when GStreamer named no
+  // element). The flow-health service (`services/flow-health.ts`) keeps the
+  // last one per production flow as the reason shown if the flow then stops.
+  | { type: 'PipelineError'; data: { flow_id: string; source?: string | null; error: string } }
   // Emitted by Strom's block health scan only when a block's status changes
   // (Eyevinn/strom#786). Same `{ type, data }` envelope.
   | { type: 'BlockHealthChanged'; data: BlockHealthReport & { flow_id: string } }
