@@ -12,7 +12,19 @@
  * which this service holds open while it tracks at least one production:
  *  - `PipelineError` for a tracked flow: its text (secrets scrubbed, at most
  *    {@link MAX_ERROR_LENGTH} characters) is remembered as the reason shown if
- *    the flow then stops. On its own it ends nothing: a clip-branch error is
+ *    the flow then stops. It is also classified by its source block (the
+ *    `source` prefix before the first `:`, as in `clip-relay.ts`). Strom can
+ *    keep a dead flow `running` and report only PipelineErrors (strom#1413,
+ *    issue #699), so the flow counts as failed when the error comes from the
+ *    vision mixer block (`ProductionDoc.mixerBlockId`), or when the flow has
+ *    at least two live `b-input-*` blocks and every one of them errored within
+ *    {@link INPUT_ERROR_WINDOW_MS}. A flow with a single live input relies on
+ *    the mixer rule alone. An error from any element inside the mixer block
+ *    counts as fatal — a known trade-off should a future mixer sub-element
+ *    (multiview, stinger) post a non-fatal error.
+ *    The production is then ended {@link PIPELINE_ERROR_DEBOUNCE_MS} later,
+ *    without the `running` confirmation. An error from one input, a clip, a
+ *    recorder/TAMS block or an output ends nothing: a clip-branch error is
  *    shown per clip (#360) while the program keeps running.
  *  - `FlowStopped`, or `FlowStateChanged` to anything but "Playing": confirmed
  *    with `flows.get` (`running !== true`) before the production is ended.
@@ -43,6 +55,18 @@ import { GENERIC_FLOW_ERROR, isDeactivationInFlight, runDeactivation } from '../
 export const POLL_INTERVAL_MS = 5000;
 /** Longest `endedError` kept from a PipelineError. */
 export const MAX_ERROR_LENGTH = 500;
+/** Every live input block must error within this window for the flow to count as failed. */
+export const INPUT_ERROR_WINDOW_MS = 2000;
+/** Delay between a fatal PipelineError and ending the production. */
+export const PIPELINE_ERROR_DEBOUNCE_MS = 2500;
+
+/** The flow's blocks that decide whether a PipelineError is fatal. */
+interface FlowBlocks {
+  /** The vision mixer block (`ProductionDoc.mixerBlockId`), when known. */
+  mixerBlockId?: string;
+  /** The flow's live input blocks (`b-input-*`), as Strom lists them. */
+  inputBlockIds: string[];
+}
 
 interface Tracked {
   flowId: string;
@@ -50,6 +74,14 @@ interface Tracked {
   lastError?: string;
   /** Set while a check or the stop for this flow is running. */
   checking?: boolean;
+  /** Latest PipelineError per input block id: time (ms) and text. */
+  inputErrors?: Map<string, { at: number; error: string }>;
+  /** Mixer/input block ids, loaded once on the first PipelineError. */
+  blocks?: Promise<FlowBlocks | undefined>;
+  /** The error that made the flow count as failed: shown as `endedError`. */
+  fatalError?: string;
+  /** Pending end of the production after a fatal PipelineError. */
+  fatalTimer?: ReturnType<typeof setTimeout>;
 }
 
 const tracked = new Map<string, Tracked>();
@@ -70,14 +102,23 @@ function logger(): Pick<FastifyBaseLogger, 'info' | 'warn' | 'error' | 'debug'> 
 export function trackProductionFlow(productionId: string, stromFlowId: string): void {
   const current = tracked.get(productionId);
   if (current?.flowId === stromFlowId) return;
+  if (current) clearFatalTimer(current);
   tracked.set(productionId, { flowId: stromFlowId });
   ensureSubscribed();
 }
 
 /** Stop watching the production's flow. Idempotent, never throws. */
 export function untrackProductionFlow(productionId: string): void {
-  if (!tracked.delete(productionId)) return;
+  const current = tracked.get(productionId);
+  if (!current) return;
+  clearFatalTimer(current);
+  tracked.delete(productionId);
   if (tracked.size === 0) releaseSubscription();
+}
+
+function clearFatalTimer(t: Tracked): void {
+  if (t.fatalTimer) clearTimeout(t.fatalTimer);
+  t.fatalTimer = undefined;
 }
 
 /** The flow tracked for `productionId`, if any (tests and diagnostics). */
@@ -115,11 +156,85 @@ function handleFlowEvent(event: FlowLifecycleEvent): void {
   if (!productionId) return;
   const t = tracked.get(productionId)!;
   if (event.kind === 'error') {
-    t.lastError = truncateText(scrubSecrets(event.error), MAX_ERROR_LENGTH);
+    const error = truncateText(scrubSecrets(event.error), MAX_ERROR_LENGTH);
+    t.lastError = error;
+    const block = event.source?.split(':')[0];
+    if (block) void classifyPipelineError(productionId, t, block, error, Date.now());
     return;
   }
   if (event.kind === 'state' && event.state.toLowerCase() === 'playing') return;
   void checkFlow(productionId, event.flowId, 'event');
+}
+
+/**
+ * The flow's mixer and live input block ids: the mixer from the production
+ * doc, the inputs from Strom's view of the flow. A failed read is not cached,
+ * so the next PipelineError tries again. Never throws.
+ */
+async function loadFlowBlocks(productionId: string, flowId: string): Promise<FlowBlocks | undefined> {
+  try {
+    if (!isDbConnected()) return undefined;
+    const [doc, { flow }] = await Promise.all([
+      getDb().get(productionId) as Promise<ProductionDoc>,
+      (await stromFlows()).get(flowId),
+    ]);
+    const inputBlockIds = (flow.blocks ?? []).map((b) => b.id).filter((id) => id.startsWith('b-input-'));
+    return { ...(doc.mixerBlockId ? { mixerBlockId: doc.mixerBlockId } : {}), inputBlockIds };
+  } catch (err) {
+    logger().debug({ errMsg: err instanceof Error ? err.message : String(err), productionId, flowId }, '[flow-health] cannot read the flow\'s blocks — will retry on the next PipelineError');
+    return undefined;
+  }
+}
+
+/**
+ * Record a PipelineError from `block` and, when it shows the whole flow failed
+ * (the vision mixer, or every live input within {@link INPUT_ERROR_WINDOW_MS}
+ * when the flow has at least two),
+ * schedule the end of the production. Never throws.
+ */
+async function classifyPipelineError(productionId: string, t: Tracked, block: string, error: string, at: number): Promise<void> {
+  if (block.startsWith('b-input-')) {
+    t.inputErrors ??= new Map();
+    t.inputErrors.set(block, { at, error });
+  }
+  if (t.fatalError) return;
+  if (!t.blocks) {
+    const load = loadFlowBlocks(productionId, t.flowId);
+    t.blocks = load;
+    void load.then((b) => { if (!b && t.blocks === load) t.blocks = undefined; });
+  }
+  const blocks = await t.blocks;
+  if (!blocks || tracked.get(productionId) !== t || t.fatalError) return;
+
+  let fatalError: string | undefined;
+  if (blocks.mixerBlockId && block === blocks.mixerBlockId) {
+    fatalError = error;
+  } else if (blocks.inputBlockIds.length >= 2) {
+    // With one live input "every input errored" is just one input error: the
+    // mixer may still put clips, HTML and graphics on air, so rely on the mixer rule.
+    const since = Date.now() - INPUT_ERROR_WINDOW_MS;
+    const recent = blocks.inputBlockIds.map((id) => t.inputErrors?.get(id));
+    if (recent.every((e) => e !== undefined && e.at >= since)) {
+      fatalError = recent.reduce((first, e) => (e!.at < first!.at ? e : first))!.error;
+    }
+  }
+  if (!fatalError) return;
+  t.fatalError = fatalError;
+  logger().warn({ productionId, stromFlowId: t.flowId, block, endedError: fatalError }, '[flow-health] PipelineError shows the Strom flow failed — ending the production shortly');
+  scheduleFatalCheck(productionId, t, PIPELINE_ERROR_DEBOUNCE_MS);
+}
+
+/** End the production `delayMs` from now through {@link checkFlow} (`pipeline-error`). */
+function scheduleFatalCheck(productionId: string, t: Tracked, delayMs: number): void {
+  if (t.fatalTimer) return;
+  t.fatalTimer = setTimeout(() => {
+    t.fatalTimer = undefined;
+    if (tracked.get(productionId) !== t) return;
+    // Another check of this flow is running (it returns early on `running: true`): try again after it.
+    if (t.checking) return scheduleFatalCheck(productionId, t, 500);
+    void checkFlow(productionId, t.flowId, 'pipeline-error');
+  }, delayMs);
+  t.fatalTimer.unref?.();
 }
 
 /** True when Strom confirms the flow is not running (a 404 counts: it cannot run). */
@@ -142,15 +257,16 @@ function stillOurs(productionId: string, flowId: string): boolean {
 /**
  * Confirm that the production's flow stopped and end the production with
  * `flow-error`. `confirmed` skips the Strom read (the poll already saw
- * `running: false`). Never throws.
+ * `running: false`); so does `via: 'pipeline-error'`, where Strom may still
+ * list the dead flow as running (issue #699). Never throws.
  */
-async function checkFlow(productionId: string, flowId: string, via: 'event' | 'poll', confirmed = false): Promise<void> {
+async function checkFlow(productionId: string, flowId: string, via: 'event' | 'poll' | 'pipeline-error', confirmed = false): Promise<void> {
   const t = tracked.get(productionId);
   if (!t || t.flowId !== flowId || t.checking) return;
   t.checking = true;
   try {
     if (!stillOurs(productionId, flowId)) return;
-    if (!confirmed && !(await flowStopped(flowId))) return;
+    if (via !== 'pipeline-error' && !confirmed && !(await flowStopped(flowId))) return;
     if (!stillOurs(productionId, flowId)) return;
     if (!isDbConnected()) return;
     const doc = await getDb().get(productionId) as ProductionDoc;
@@ -160,8 +276,10 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
       untrackProductionFlow(productionId);
       return;
     }
-    const endedError = t.lastError ?? GENERIC_FLOW_ERROR;
-    logger().warn({ productionId, stromFlowId: flowId, via, endedError }, '[flow-health] Strom flow stopped on its own — ending the production');
+    const endedError = t.fatalError ?? t.lastError ?? GENERIC_FLOW_ERROR;
+    logger().warn({ productionId, stromFlowId: flowId, via, endedError }, via === 'pipeline-error'
+      ? '[flow-health] Strom flow failed (PipelineError) — ending the production'
+      : '[flow-health] Strom flow stopped on its own — ending the production');
     // runDeactivation untracks the production before it stops the flow.
     try {
       await runDeactivation(productionId, (log ?? console) as FastifyBaseLogger, { trigger: 'flow-error', endedError });
@@ -169,8 +287,11 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
       // The doc may still say `active`: watch it again so the next poll retries.
       logger().error({ err, productionId }, '[flow-health] Failed to end the production — will retry');
       if (!tracked.has(productionId)) {
-        tracked.set(productionId, { flowId, lastError: t.lastError });
+        const retry: Tracked = { flowId, lastError: t.lastError, fatalError: t.fatalError };
+        tracked.set(productionId, retry);
         ensureSubscribed();
+        // Strom may keep listing the failed flow as running: the poll would not retry it.
+        if (retry.fatalError) scheduleFatalCheck(productionId, retry, POLL_INTERVAL_MS);
       }
     }
   } catch (err) {
@@ -234,6 +355,7 @@ export function startFlowHealth(appLog: FastifyBaseLogger): void {
 export function stopFlowHealth(): void {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = undefined;
+  for (const t of tracked.values()) clearFatalTimer(t);
   tracked.clear();
   releaseSubscription();
 }

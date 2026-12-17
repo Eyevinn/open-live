@@ -57,13 +57,16 @@ vi.mock('../lib/flow-generator.js', () => ({
 
 /** Flow id → whether Strom reports it running. Absent: 404. */
 const stromFlows = new Map<string, boolean>();
+/** Flow id → the block ids Strom lists for it. */
+const stromBlocks = new Map<string, string[]>();
 const mockFlowsStop = vi.fn();
 vi.mock('../lib/strom.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/strom.js')>();
   const flows = {
     get: vi.fn(async (id: string) => {
       if (!stromFlows.has(id)) throw new actual.StromClientError(404, 'not found');
-      return { flow: { id, name: id, running: stromFlows.get(id) } };
+      const blocks = (stromBlocks.get(id) ?? []).map((bid) => ({ id: bid, block_definition_id: 'x', properties: {}, position: { x: 0, y: 0 } }));
+      return { flow: { id, name: id, running: stromFlows.get(id), blocks } };
     }),
     list: vi.fn(async () => ({ flows: [...stromFlows].map(([id, running]) => ({ id, name: id, running })) })),
     stop: (...args: unknown[]) => mockFlowsStop(...args),
@@ -92,6 +95,7 @@ import {
   pollOnce,
   __resetFlowHealthForTests,
   MAX_ERROR_LENGTH,
+  INPUT_ERROR_WINDOW_MS,
 } from '../services/flow-health.js';
 import {
   setRecorderSocketFactory,
@@ -148,6 +152,7 @@ beforeEach(() => {
   productions.clear();
   inserts.length = 0;
   stromFlows.clear();
+  stromBlocks.clear();
   mockFlowsStop.mockReset().mockResolvedValue({});
   mockDeactivateStromFlow.mockReset().mockResolvedValue(undefined);
   mockActivateStromFlow.mockReset();
@@ -162,6 +167,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   unsubscribe(PROD, ws as unknown as WebSocket);
   __resetFlowHealthForTests();
   resetRecorderEvents();
@@ -391,5 +397,145 @@ describe('re-activation clears the flow-error markers', () => {
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ endedReason: 'flow-error', endedError: 'Could not read from resource.' });
+  });
+});
+
+describe('flow-health: PipelineErrors alone can end the production (issue #699)', () => {
+  const MIXER = 'b-mixer-7f3a';
+  const IN0 = 'b-input-0-1';
+  const IN1 = 'b-input-1-1';
+  const IN2 = 'b-input-2-1';
+
+  /** An active production on a flow Strom keeps listing as running, with two SRT inputs and side branches. */
+  async function watchRunningFlow(): Promise<void> {
+    stromBlocks.set(FLOW, [MIXER, IN0, IN1, 'b-offset-0-1', 'b-clip-3-1', 'b-rec-aenc-pgm-1', 'b-tams-pgm-1', 'b-out-srt-1']);
+    await watchActive({ mixerBlockId: MIXER } as Partial<ProductionDoc>);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+  }
+
+  function pipelineError(source: string, error: string): void {
+    emit({ type: 'PipelineError', data: { flow_id: FLOW, source, error } });
+  }
+
+  it('AC1: a mixer error then srtsrc errors from every input end it with flow-error while the flow stays running', async () => {
+    await watchRunningFlow();
+    pipelineError(`${MIXER}:queue_post_dist`, 'Internal data stream error.');
+    await vi.advanceTimersByTimeAsync(100);
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
+    pipelineError(`${IN1}:srtsrc`, 'Could not read from resource.');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(stromFlows.get(FLOW)).toBe(true);
+    const stored = productions.get(PROD)!;
+    expect(stored).toMatchObject({ status: 'ended', endedReason: 'flow-error', endedError: 'Internal data stream error.' });
+    expect(stored.stromFlowId).toBeUndefined();
+    expect(mockDeactivateStromFlow).toHaveBeenCalledWith(FLOW, expect.anything());
+    expect(messages('PRODUCTION_DEACTIVATED')).toEqual([
+      expect.objectContaining({ endedReason: 'flow-error', error: 'Internal data stream error.' }),
+    ]);
+    expect(inserts.filter((d) => d.status === 'ended')).toHaveLength(1);
+    expect(trackedProductionFlow(PROD)).toBeUndefined();
+  });
+
+  it('a mixer error alone ends it after the debounce, not before', async () => {
+    await watchRunningFlow();
+    pipelineError(`${MIXER}:queue_post_dist`, 'Internal data stream error.');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(productions.get(PROD)?.status).toBe('active');
+
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(productions.get(PROD)).toMatchObject({ status: 'ended', endedReason: 'flow-error', endedError: 'Internal data stream error.' });
+  });
+
+  it('every live input erroring within the window ends it, with the first input error as the reason', async () => {
+    await watchRunningFlow();
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource (input 0).');
+    await vi.advanceTimersByTimeAsync(INPUT_ERROR_WINDOW_MS / 2);
+    pipelineError(`${IN1}:srtsrc`, 'Could not read from resource (input 1).');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(productions.get(PROD)).toMatchObject({
+      status: 'ended',
+      endedReason: 'flow-error',
+      endedError: 'Could not read from resource (input 0).',
+    });
+  });
+
+  it('AC2: an error from a single input, a clip, a recorder, a TAMS block or an output does not end it', async () => {
+    await watchRunningFlow();
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
+    pipelineError('b-clip-3-1:appsrc_video', 'not-negotiated');
+    pipelineError('b-rec-aenc-pgm-1:avenc_aac', 'Internal data stream error.');
+    pipelineError('b-tams-pgm-1:sink', 'Upload failed.');
+    pipelineError('b-out-srt-1:srtsink', 'Could not write to resource.');
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(inserts).toHaveLength(0);
+    expect(messages('PRODUCTION_DEACTIVATED')).toHaveLength(0);
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+  });
+
+  it('AC2: one srtsrc error on a single-input flow does not end it', async () => {
+    stromBlocks.set(FLOW, [MIXER, IN0, 'b-offset-0-1', 'b-clip-3-1']);
+    await watchActive({ mixerBlockId: MIXER } as Partial<ProductionDoc>);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(inserts).toHaveLength(0);
+    expect(messages('PRODUCTION_DEACTIVATED')).toHaveLength(0);
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+  });
+
+  it('input errors spread wider than the window do not end it', async () => {
+    await watchRunningFlow();
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
+    await vi.advanceTimersByTimeAsync(INPUT_ERROR_WINDOW_MS + 500);
+    pipelineError(`${IN1}:srtsrc`, 'Could not read from resource.');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(productions.get(PROD)?.status).toBe('active');
+  });
+
+  it('errors from only some of three inputs do not end it', async () => {
+    stromBlocks.set(FLOW, [MIXER, IN0, IN1, IN2]);
+    await watchActive({ mixerBlockId: MIXER } as Partial<ProductionDoc>);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
+    pipelineError(`${IN2}:srtsrc`, 'Could not read from resource.');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(productions.get(PROD)?.status).toBe('active');
+  });
+
+  it('an idle auto-deactivate during the debounce stays endedReason idle', async () => {
+    await watchRunningFlow();
+    pipelineError(`${MIXER}:queue_post_dist`, 'Internal data stream error.');
+    await vi.advanceTimersByTimeAsync(100);
+
+    await deactivateProduction(PROD, silentLog);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(productions.get(PROD)).toMatchObject({ status: 'ended', endedReason: 'idle' });
+    expect(inserts).toHaveLength(1);
+    expect(messages('PRODUCTION_DEACTIVATED')).toEqual([expect.objectContaining({ endedReason: 'idle' })]);
+  });
+
+  it('re-tracking the production on a new flow drops the pending end and the old errors', async () => {
+    await watchRunningFlow();
+    pipelineError(`${MIXER}:queue_post_dist`, 'Internal data stream error.');
+    await vi.advanceTimersByTimeAsync(100);
+
+    productions.set(PROD, production({ stromFlowId: 'flow-2', mixerBlockId: MIXER } as Partial<ProductionDoc>));
+    stromFlows.set('flow-2', true);
+    trackProductionFlow(PROD, 'flow-2');
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(trackedProductionFlow(PROD)).toBe('flow-2');
   });
 });
