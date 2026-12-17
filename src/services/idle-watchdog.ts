@@ -27,6 +27,7 @@ import {
   writeDeactivatedDoc,
 } from '../routes/productions.js';
 import { sweepGuestsOnProductionEnd } from './guest-sweep.js';
+import { untrackProductionFlow } from './flow-health.js';
 import type { ProductionDoc, RecordingUploadSummary } from '../db/types.js';
 
 // Idle deadline is config-driven (issue #290, env IDLE_TIMEOUT_SEC, default 300s
@@ -238,6 +239,10 @@ export async function deactivateProduction(productionId: string, log: FastifyBas
     return;
   }
 
+  // Stop watching the flow for a stop on error: this stop emits FlowStopped
+  // itself and must end as `idle`, not `flow-error` (issue #697).
+  untrackProductionFlow(doc._id);
+
   // Cancel any in-progress activation loop
   const abortController = activationAbortControllers.get(doc._id);
   if (abortController) {
@@ -302,7 +307,7 @@ async function finishIdleStop(
   if (!stored) return;
   // Nothing records any more (OL-32, spec §2.8), before PRODUCTION_DEACTIVATED.
   broadcast(doc._id, recordingStateMessage(undefined));
-  broadcast(doc._id, { type: 'PRODUCTION_DEACTIVATED' });
+  broadcast(doc._id, { type: 'PRODUCTION_DEACTIVATED', endedReason: 'idle' });
   // Emit the typed lifecycle event (spec §3). Flow is torn down, so all assigned
   // outputs derive as down.
   emitProductionStatus(stored);

@@ -996,3 +996,18 @@ TAMS tracking must also call `stopAudioMapTracking` (deactivate, idle watchdog, 
 activation failure/abort). Runtime `stream-not-present` warnings are appended to and removed from
 `activationWarnings` with `mutateProductionDoc`, guarded on `stromFlowId` + live status, so a late
 event cannot bring a warning back after a stop.
+
+## A new stop path must untrack the flow from flow-health before it stops the flow
+
+`src/services/flow-health.ts` (issue #697) ends an `active` production with
+`endedReason: 'flow-error'` when Strom reports its flow stopped (`FlowStopped`, a
+non-`Playing` `FlowStateChanged`, or `running: false` on the 5 s flow-list poll). Strom
+sends `FlowStopped` for **our own** stops too, and the doc stays `active` on that flow
+until the stop's final write. So every stop path calls `untrackProductionFlow(id)`
+before it stops or deletes the flow — the explicit deactivate (`runDeactivation`), the
+idle watchdog and production delete all do. A new stop path that skips it races into a
+second, `flow-error` deactivation. The explicit deactivate is additionally covered by
+`isDeactivationInFlight`. The flow-health watch is also one more subscriber on the
+shared Strom event socket while any production is active, so a test that asserts
+`recorderEventSubscriberCount()` or leaves a production active across tests must
+account for it (`__resetFlowHealthForTests()`).

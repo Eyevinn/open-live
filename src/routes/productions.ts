@@ -42,6 +42,7 @@ import {
 } from '../lib/intercom-manager.js';
 import { activeIntercomConnection, intercomRecordMatches } from '../lib/intercom-connection.js';
 import { getIdleSince, getIdleExpiresAt, notifyProductionActivated, notifyProductionDeactivated } from '../services/idle-watchdog.js';
+import { trackProductionFlow, untrackProductionFlow } from '../services/flow-health.js';
 import { buildProductionStatusEvent, deriveOutputSnapshot, stoppedStatus, type OutputStatusEntry } from '../lib/production-health.js';
 import { settleOnStop, preserveGpuUsageOnDelete } from '../services/gpu-usage.js';
 import { checkProductionStartAllowed } from '../services/production-gate.js';
@@ -258,12 +259,22 @@ export interface DeactivateResult {
 /** Deactivations currently running, keyed by production ID. */
 const inFlightDeactivations = new Map<string, Promise<DeactivateResult>>();
 
+/** True while a deactivation of `productionId` (explicit or flow-error) is running. */
+export function isDeactivationInFlight(productionId: string): boolean {
+  return inFlightDeactivations.has(productionId);
+}
+
 /**
- * Which stop path is ending the production: an explicit Deactivate, or the
- * idle watchdog (issue #625). Only the recorded `endedReason` and the
- * `autoDeactivated` flag differ; the cleared live-session fields are the same.
+ * Which stop path is ending the production: an explicit Deactivate, the idle
+ * watchdog (issue #625), or the flow-health service finding the Strom flow
+ * stopped on an error (issue #697). Only the recorded `endedReason` /
+ * `endedError` and the `autoDeactivated` flag differ; the cleared live-session
+ * fields are the same.
  */
-export type StopTrigger = 'deactivated' | 'idle';
+export type StopTrigger = 'deactivated' | 'idle' | 'flow-error';
+
+/** The text recorded as `endedError` when a flow stopped without a PipelineError (issue #697). */
+export const GENERIC_FLOW_ERROR = 'Media pipeline stopped unexpectedly';
 
 /**
  * `doc` with every live-session field cleared. Unless `stopped` carries the
@@ -274,9 +285,10 @@ export type StopTrigger = 'deactivated' | 'idle';
  */
 function deactivatedDoc(
   doc: ProductionDoc,
-  stopped?: Pick<ProductionDoc, 'status' | 'endedReason'>,
+  stopped?: Pick<ProductionDoc, 'status' | 'endedReason' | 'endedError'>,
   lastRecordingUpload?: RecordingUploadSummary,
   trigger: StopTrigger = 'deactivated',
+  endedError?: string,
 ): ProductionDoc {
   const status = stopped?.status ?? stoppedStatus(doc.status);
   // Settle shared-GPU usage up to now (including the final partial hour) and
@@ -287,6 +299,10 @@ function deactivatedDoc(
     ...doc,
     status,
     endedReason: stopped ? stopped.endedReason : status === 'ended' ? trigger : undefined,
+    // Only a flow-error stop records why (issue #697); every other stop clears it.
+    endedError: stopped
+      ? stopped.endedError
+      : status === 'ended' && trigger === 'flow-error' ? (endedError ?? GENERIC_FLOW_ERROR) : undefined,
     // Only this run's own idle stop marks the production auto-deactivated; when
     // another stop path got there first its record is kept as it is.
     autoDeactivated: !stopped && trigger === 'idle' ? true : doc.autoDeactivated,
@@ -325,6 +341,116 @@ function deactivatedDoc(
     tally: { pgm: null, pvw: null },
     updatedAt: new Date().toISOString(),
   };
+}
+
+/** How {@link runDeactivation} ends the production. */
+export interface DeactivateOptions {
+  /** Defaults to an explicit `'deactivated'`. */
+  trigger?: Extract<StopTrigger, 'deactivated' | 'flow-error'>;
+  /** With `'flow-error'`: the text stored as `endedError`. */
+  endedError?: string;
+}
+
+/**
+ * Stop a production: the explicit Deactivate and the flow-health service's
+ * flow-error stop (issue #697) share this teardown.
+ *
+ * Idempotent: a call that arrives while another deactivation of the same
+ * production is still running (the VOD upload alone can take tens of seconds)
+ * joins that run and gets its result, instead of repeating the teardown
+ * against the same stale revision and failing the final write.
+ */
+export function runDeactivation(
+  productionId: string,
+  log: FastifyBaseLogger,
+  opts: DeactivateOptions = {},
+): Promise<DeactivateResult> {
+  let run = inFlightDeactivations.get(productionId);
+  if (run) {
+    log.info({ productionId }, 'Deactivation already in progress — waiting for it');
+    return run;
+  }
+  run = (async () => {
+    try {
+      return await deactivate(productionId, log, opts);
+    } finally {
+      inFlightDeactivations.delete(productionId);
+    }
+  })();
+  inFlightDeactivations.set(productionId, run);
+  return run;
+}
+
+async function deactivate(productionId: string, log: FastifyBaseLogger, opts: DeactivateOptions): Promise<DeactivateResult> {
+  const trigger = opts.trigger ?? 'deactivated';
+  // Stop watching the flow first: our own stop emits FlowStopped (issue #697).
+  untrackProductionFlow(productionId);
+  const doc = await getDb().get(productionId);
+
+  // Cancel any in-progress activation loop
+  const abortController = activationAbortControllers.get(doc._id);
+  if (abortController) {
+    abortController.abort();
+    activationAbortControllers.delete(doc._id);
+  }
+
+  clearProductionPflState(doc._id);
+  clearAudioState(doc._id);
+  clearPipState(doc._id);
+  clearFxState(doc._id);
+  // Force-stop the meter and clip relays regardless of refCount (issue #416):
+  // they are bound to this flow. A controller connecting before the final doc
+  // write below can still start one on this flow; the next start with the new
+  // flow rebinds it.
+  forceStopMeterRelay(doc._id, doc.stromFlowId);
+  forceStopClipRelay(doc._id, doc.stromFlowId);
+  // Stop any clip completion-poll timers and wipe the in-memory clip-state
+  // registry — live-only clip state must not survive deactivation (#278).
+  clearClipStateForProduction(doc._id);
+  // Broadcast group-state reset so all connected clients clear their ephemeral
+  // group assignments — these are live-only and must not survive deactivation.
+  broadcast(doc._id, { type: 'GRP_STATE_RESET' });
+  // Nothing records any more (OL-32, spec §2.8), before PRODUCTION_DEACTIVATED.
+  broadcast(doc._id, recordingStateMessage(undefined));
+  // Why the production stopped (issue #697); `error` only for a flow error.
+  broadcast(doc._id, {
+    type: 'PRODUCTION_DEACTIVATED',
+    endedReason: trigger,
+    ...(trigger === 'flow-error' ? { error: opts.endedError ?? GENERIC_FLOW_ERROR } : {}),
+  });
+  // Stop listening for TAMS capture events (OL-81 #648, spec tams-capture.md
+  // §4.6); the doc write below retires the PAT key and clears the run.
+  stopTamsCaptureTracking(doc._id);
+  // And for audio maps (issue #591).
+  stopAudioMapTracking(doc._id);
+  // Stop the live part upload and the Strom flow first, snapshot the
+  // recording files and queue their upload, then delete the flow (OL-96
+  // #690). The upload runs in the background once the doc is written, so a
+  // slow object store never holds up the stop. Best-effort, never throws.
+  const { lastRecordingUpload, upload } = await stopFlowForDeactivate(doc, log);
+  try {
+    // Tear down the Open Intercom talkback grouping (issue #302, #600, #617).
+    await teardownIntercomForProduction(doc, log);
+
+    // Revoke the production's outstanding guest invites and mark any live guest
+    // sessions `left` (issue #325). A guest invite token is the security
+    // boundary of guest calling; a still-TTL-valid token must not be able to
+    // join a deactivated production and provision a fresh intercom line. This
+    // mirrors the per-invite DELETE revoke (guests.ts) and the kick/leave
+    // session transition. Best-effort: a failed sweep must not block
+    // deactivation, matching the Strom/intercom teardown contract.
+    await sweepGuestsOnProductionEnd(doc._id, log);
+
+    // `lastRecordingUpload` is set here only when the outcome was known at
+    // once (no storage target); the background job sets it otherwise.
+    const { doc: stored, rev } = await writeDeactivatedDoc(doc, log, lastRecordingUpload, trigger, opts.endedError);
+    notifyProductionDeactivated(doc._id);
+    emitProductionStatus(stored);
+    return { id: stored._id, name: stored.name, status: stored.status, _rev: rev };
+  } finally {
+    // The files are uploaded even when the doc write failed.
+    upload?.start();
+  }
 }
 
 /**
@@ -394,8 +520,9 @@ export async function writeDeactivatedDoc(
   log: FastifyBaseLogger,
   lastRecordingUpload?: RecordingUploadSummary,
   trigger: StopTrigger = 'deactivated',
+  endedError?: string,
 ): Promise<{ doc: ProductionDoc; rev: string }> {
-  let updated = deactivatedDoc(doc, undefined, lastRecordingUpload, trigger);
+  let updated = deactivatedDoc(doc, undefined, lastRecordingUpload, trigger, endedError);
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await getDb().insert(updated);
@@ -410,10 +537,10 @@ export async function writeDeactivatedDoc(
             current.intercomManagerOrigin === doc.intercomManagerOrigin));
       if (!tornDown) throw err;
       if (current.status === doc.status && current.stromFlowId === doc.stromFlowId) {
-        updated = deactivatedDoc(current, undefined, lastRecordingUpload, trigger);
+        updated = deactivatedDoc(current, undefined, lastRecordingUpload, trigger, endedError);
       } else if ((current.status === 'inactive' || current.status === 'ended') && !current.stromFlowId) {
         log.info({ productionId: doc._id, status: current.status }, 'Production already stopped by another writer — keeping its status');
-        updated = deactivatedDoc(current, current, lastRecordingUpload, trigger);
+        updated = deactivatedDoc(current, current, lastRecordingUpload, trigger, endedError);
       } else {
         throw err;
       }
@@ -1107,6 +1234,8 @@ async function runActivationFlow(
         });
 
         notifyProductionActivated(productionId);
+        // Watch the flow for a stop on error from now on (issue #697).
+        trackProductionFlow(productionId, stromFlowId);
         // Upload closed recording parts while live (issue #556). Checked and
         // started in the same tick, so a deactivate that aborts this run either
         // stops it or prevents it.
@@ -1606,6 +1735,8 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
         activationAbortControllers.delete(doc._id);
       }
 
+      // Its flow is being deleted: stop watching it (issue #697).
+      untrackProductionFlow(doc._id);
       // Stop the live recording part upload with the production (issue #556).
       await stopLiveRecordingUpload(doc._id);
       // Stop listening for its TAMS capture events (OL-81 #648) and audio maps (#591).
@@ -1714,6 +1845,7 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
         activationWarnings: undefined,
         autoDeactivated: undefined,
         endedReason: undefined,
+        endedError: undefined,
         updatedAt: new Date().toISOString(),
       };
       const insertResponse = await getDb().insert(activatingDoc);
@@ -1756,91 +1888,13 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
   // seconds) joins that run and gets its result, instead of repeating the
   // teardown against the same stale revision and failing the final write.
   fastify.post<{ Params: { id: string } }>('/api/v1/productions/:id/deactivate', async (req, reply) => {
-    const productionId = req.params.id;
-    let run = inFlightDeactivations.get(productionId);
-    if (run) {
-      req.log.info({ productionId }, 'Deactivation already in progress — waiting for it');
-    } else {
-      run = (async () => {
-        try {
-          return await deactivate(productionId, req.log);
-        } finally {
-          inFlightDeactivations.delete(productionId);
-        }
-      })();
-      inFlightDeactivations.set(productionId, run);
-    }
     try {
-      return reply.send(await run);
+      return reply.send(await runDeactivation(req.params.id, req.log));
     } catch (err) {
       req.log.error({ err }, 'Deactivation failed');
       return reply.status(500).send({ error: 'Deactivation failed — check server logs', statusCode: 500 });
     }
   });
-
-  async function deactivate(productionId: string, log: FastifyBaseLogger): Promise<DeactivateResult> {
-    const doc = await getDb().get(productionId);
-
-    // Cancel any in-progress activation loop
-    const abortController = activationAbortControllers.get(doc._id);
-    if (abortController) {
-      abortController.abort();
-      activationAbortControllers.delete(doc._id);
-    }
-
-    clearProductionPflState(doc._id);
-    clearAudioState(doc._id);
-    clearPipState(doc._id);
-    clearFxState(doc._id);
-    // Force-stop the meter and clip relays regardless of refCount (issue #416):
-    // they are bound to this flow. A controller connecting before the final doc
-    // write below can still start one on this flow; the next start with the new
-    // flow rebinds it.
-    forceStopMeterRelay(doc._id, doc.stromFlowId);
-    forceStopClipRelay(doc._id, doc.stromFlowId);
-    // Stop any clip completion-poll timers and wipe the in-memory clip-state
-    // registry — live-only clip state must not survive deactivation (#278).
-    clearClipStateForProduction(doc._id);
-    // Broadcast group-state reset so all connected clients clear their ephemeral
-    // group assignments — these are live-only and must not survive deactivation.
-    broadcast(doc._id, { type: 'GRP_STATE_RESET' });
-    // Nothing records any more (OL-32, spec §2.8), before PRODUCTION_DEACTIVATED.
-    broadcast(doc._id, recordingStateMessage(undefined));
-    broadcast(doc._id, { type: 'PRODUCTION_DEACTIVATED' });
-    // Stop listening for TAMS capture events (OL-81 #648, spec tams-capture.md
-    // §4.6); the doc write below retires the PAT key and clears the run.
-    stopTamsCaptureTracking(doc._id);
-    // And for audio maps (issue #591).
-    stopAudioMapTracking(doc._id);
-    // Stop the live part upload and the Strom flow first, snapshot the
-    // recording files and queue their upload, then delete the flow (OL-96
-    // #690). The upload runs in the background once the doc is written, so a
-    // slow object store never holds up the stop. Best-effort, never throws.
-    const { lastRecordingUpload, upload } = await stopFlowForDeactivate(doc, log);
-    try {
-      // Tear down the Open Intercom talkback grouping (issue #302, #600, #617).
-      await teardownIntercomForProduction(doc, log);
-
-      // Revoke the production's outstanding guest invites and mark any live guest
-      // sessions `left` (issue #325). A guest invite token is the security
-      // boundary of guest calling; a still-TTL-valid token must not be able to
-      // join a deactivated production and provision a fresh intercom line. This
-      // mirrors the per-invite DELETE revoke (guests.ts) and the kick/leave
-      // session transition. Best-effort: a failed sweep must not block
-      // deactivation, matching the Strom/intercom teardown contract.
-      await sweepGuestsOnProductionEnd(doc._id, log);
-
-      // `lastRecordingUpload` is set here only when the outcome was known at
-      // once (no storage target); the background job sets it otherwise.
-      const { doc: stored, rev } = await writeDeactivatedDoc(doc, log, lastRecordingUpload);
-      notifyProductionDeactivated(doc._id);
-      emitProductionStatus(stored);
-      return { id: stored._id, name: stored.name, status: stored.status, _rev: rev };
-    } finally {
-      // The files are uploaded even when the doc write failed.
-      upload?.start();
-    }
-  }
 
   // Assign a source to a mixer input
   fastify.post<{ Params: { id: string } }>('/api/v1/productions/:id/sources', async (req, reply) => {
