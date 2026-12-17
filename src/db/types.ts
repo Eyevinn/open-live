@@ -284,6 +284,14 @@ export interface GraphicDoc {
 
 export type OutputType = 'mpegtssrt' | 'efpsrt' | 'whep' | 'recording' | 'rtmp' | 'tams';
 
+// Record keyed by the union, so adding an OutputType without listing it here fails to compile.
+const OUTPUT_TYPE_KEYS: Record<OutputType, true> = { mpegtssrt: true, efpsrt: true, whep: true, recording: true, rtmp: true, tams: true };
+
+/** Whether `value` is a known {@link OutputType} (for data read back from the DB). */
+export function isOutputType(value: unknown): value is OutputType {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(OUTPUT_TYPE_KEYS, value);
+}
+
 /**
  * `OutputDoc.tams` — the stored writing settings of a `tams` output (OL-82,
  * `docs/specs/tams-storage-output.md` §3.2, §4.1). An absent field means the

@@ -4,8 +4,8 @@
  *
  * The flow's block properties carry secrets that the instance-wide scrubber
  * (`config.ts` → `scrubSecrets`) does not know: decrypted SRT passphrases
- * (`srt_uri` of SRT outputs and inputs), RTMP stream keys and the composed
- * RTMP URL (`location`), and a static TAMS connection token (`api_token`).
+ * (`srt_uri` of SRT outputs and inputs), RTMP stream keys (in `location`),
+ * and a static TAMS connection token (`api_token`).
  * GStreamer error texts often quote a sink's `location`/URI. This collects
  * them from the production's assigned OutputDocs and SourceDocs so
  * flow-health can pass them as `extra` to `scrubSecrets`.
@@ -20,7 +20,6 @@ import { isTamsStorageConnection, type OutputDoc, type ProductionDoc, type Sourc
 import { VIRTUAL_SOURCES } from './audio-channels.js';
 import { decryptAddressPassphrase } from './srt-passphrase-crypto.js';
 import { decryptStreamKey } from './rtmp-credentials-crypto.js';
-import { composeRtmpUrl } from './rtmp.js';
 import { decryptTamsToken } from './tams-connection.js';
 
 const PASSPHRASE_VALUE_RE = /[?&]passphrase=([^&]*)/gi;
@@ -52,8 +51,11 @@ async function outputSecrets(outputId: string): Promise<string[]> {
     if (doc.rtmp?.streamKeyEnc) {
       try {
         const key = decryptStreamKey(doc.rtmp.streamKeyEnc);
+        // The bare key only, not the composed URL: removing the whole URL by
+        // value would also drop its host, which the error should keep
+        // (`rtmp://host/[REDACTED]`, spec §3.4). The key value plus the RTMP
+        // path pattern cover the URL.
         out.push(key);
-        if (doc.rtmp.ingestUrl) out.push(composeRtmpUrl(doc.rtmp.ingestUrl, key));
       } catch { /* undecryptable: skipped */ }
     }
     if (doc.outputType === 'tams' && doc.connectionId) {
@@ -80,7 +82,7 @@ async function sourceSecrets(sourceId: string): Promise<string[]> {
 
 /**
  * The secret values of `production`'s assigned outputs and sources (decrypted
- * SRT passphrases, RTMP stream keys and composed URLs, a static TAMS token),
+ * SRT passphrases, RTMP stream keys, a static TAMS token),
  * de-duplicated. Never throws.
  */
 export async function collectProductionSecrets(

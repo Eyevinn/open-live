@@ -65,13 +65,24 @@ export function scrubbedErrorMessage(err: unknown, extra: ReadonlyArray<string |
  *  - `passphrase=<value>` and `streamid=<value>` with `<name>=[REDACTED]`;
  *  - the path and query of every `rtmp://` / `rtmps://` URL with
  *    `/[REDACTED]`, keeping scheme and host (the stream key is in the path).
+ *
+ * A value ends only at a character its validator rejects raw, never at one it
+ * accepts: an SRT query value may hold `!*'()~` (`url-validation.ts`), so a
+ * `passphrase=`/`streamid=` value runs to the next `&`, whitespace, `"`, `<`
+ * or `>`; a stream key rejects only whitespace and control characters
+ * (`validateStreamKey`), so an RTMP path runs to the next whitespace or control
+ * character. This over-redacts a closing quote or bracket after the URL rather
+ * than leave the tail of a secret in the text (#705 review). This is the only
+ * protection when the production's secret values cannot be loaded
+ * (`flow-health` `loadFlowBlocks` failed), so it must not depend on them.
  * Plain string/RegExp work, no parsing library on untrusted input.
  */
 export function scrubUrlSecrets(msg: string): string {
   return msg
     // Userinfo may itself hold '/' or brackets: over-redact rather than leave half a password.
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s@"'<>]+@/gi, `$1${SCRUBBED}@`)
-    // Up to the next parameter or whitespace: a value is never cut short at a bracket.
-    .replace(/\b(passphrase|streamid)=[^&\s"'<>]*/gi, (_m, name: string) => `${name}=${SCRUBBED}`)
-    .replace(/\b(rtmps?:\/\/[^\s/?#"'<>()]+)[/?#][^\s"'<>()]*/gi, `$1/${SCRUBBED}`);
+    // Up to the next parameter or whitespace: never cut short at a quote or bracket the value may hold.
+    .replace(/\b(passphrase|streamid)=[^&\s"<>]*/gi, (_m, name: string) => `${name}=${SCRUBBED}`)
+    // A stream key ends only at whitespace or a control character.
+    .replace(/\b(rtmps?:\/\/[^\s/?#"'<>()]+)[/?#][^\s\x00-\x1f\x7f]*/gi, `$1/${SCRUBBED}`);
 }

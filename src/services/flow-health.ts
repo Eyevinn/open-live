@@ -44,11 +44,12 @@
  * a stop (untrack) or the next activation (a new tracked flow).
  *
  * Every PipelineError text is scrubbed before it is stored anywhere (`lastError`,
- * `endedError`, `outputErrors`) by {@link scrubPipelineError}: by pattern
- * (`scrubUrlSecrets`), then by value with the production's own secrets (SRT
- * passphrases, RTMP keys/URLs, a static TAMS token — loaded with the flow's
- * blocks, kept only in memory) and the instance secrets, then cut to
- * {@link MAX_ERROR_LENGTH}.
+ * `endedError`, `outputErrors`) by {@link scrubPipelineError}: by value with
+ * the production's own secrets (SRT passphrases, RTMP stream keys, a static
+ * TAMS token — loaded with the flow's blocks, kept only in memory) and the
+ * instance secrets, then by pattern (`scrubUrlSecrets`), then cut to
+ * {@link MAX_ERROR_LENGTH}. When the blocks cannot be loaded, the pattern layer
+ * alone applies (it is written not to stop inside a secret).
  *
  * Our own stops also emit `FlowStopped`. Every stop path (explicit deactivate,
  * idle watchdog, production delete) untracks the production before it stops
@@ -66,7 +67,7 @@ import { StromClient, StromClientError } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { scrubSecrets, scrubUrlSecrets, truncateText } from '../lib/secret-scrub.js';
 import { collectProductionSecrets } from '../lib/production-secrets.js';
-import type { OutputBlockRef, OutputError, ProductionDoc } from '../db/types.js';
+import { isOutputType, type OutputBlockRef, type OutputError, type ProductionDoc } from '../db/types.js';
 import { subscribeRecorderEvents, type FlowLifecycleEvent } from './strom-recorder-events.js';
 import { GENERIC_FLOW_ERROR, emitProductionStatus, isDeactivationInFlight, mutateProductionDoc, runDeactivation } from '../routes/productions.js';
 
@@ -133,14 +134,17 @@ function logger(): Pick<FastifyBaseLogger, 'info' | 'warn' | 'error' | 'debug'> 
 
 /**
  * A PipelineError text as it may be stored or shown (spec output-failure-reporting.md
- * §5): URL secrets replaced by pattern, instance secrets and `secrets` by value,
- * then cut to {@link MAX_ERROR_LENGTH}. The pattern layer runs first so an RTMP
- * URL keeps its host (`rtmp://a.rtmp.youtube.com/[REDACTED]`, spec §3.4) rather
- * than vanishing whole as the composed-URL value. Scrubbed before the cut, so a
- * secret is never left half in the text.
+ * §5): instance secrets and `secrets` by value (layer 1), then URL secrets by
+ * pattern (layer 2), then cut to {@link MAX_ERROR_LENGTH}. By value first: a
+ * pattern that stopped inside a secret (a `'` or `(` in a passphrase or stream
+ * key) would otherwise leave a tail the value pass no longer matches (#705
+ * review). `secrets` holds the bare stream key, not the composed RTMP URL, so
+ * an RTMP URL still keeps its host (`rtmp://a.rtmp.youtube.com/[REDACTED]`,
+ * spec §3.4). Scrubbed before the cut, so a secret is never left half in the
+ * text. Used for `lastError`/`endedError`, input errors and `outputErrors`.
  */
 export function scrubPipelineError(raw: string, secrets: ReadonlyArray<string> = []): string {
-  return truncateText(scrubSecrets(scrubUrlSecrets(raw), secrets), MAX_ERROR_LENGTH);
+  return truncateText(scrubUrlSecrets(scrubSecrets(raw, secrets)), MAX_ERROR_LENGTH);
 }
 
 /** Key of one output part: `(outputId, mixerInput)`. */
@@ -527,9 +531,11 @@ function seedOutputErrors(t: Tracked, stored: unknown): void {
   if (!Array.isArray(stored)) return;
   for (const e of stored as Array<Partial<OutputError> | null>) {
     if (!e || typeof e.outputId !== 'string' || typeof e.firstAt !== 'string' || typeof e.error !== 'string') continue;
+    // An entry without a known outputType would break the OutputError contract: skipped.
+    if (!isOutputType(e.outputType)) continue;
     const entry: OutputError = {
       outputId: e.outputId,
-      outputType: e.outputType!,
+      outputType: e.outputType,
       outputName: typeof e.outputName === 'string' ? e.outputName : e.outputId,
       mixerInput: typeof e.mixerInput === 'string' ? e.mixerInput : null,
       sourceId: typeof e.sourceId === 'string' ? e.sourceId : null,

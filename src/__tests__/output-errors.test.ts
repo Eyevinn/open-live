@@ -592,6 +592,20 @@ describe('stops and reactivation clear the entries and the status (AC 5)', () =>
     const app = await buildServer();
     expect((await outputsStatus(app))[OUT_RTMP]).toBe('degraded');
   });
+  it('a persisted entry with a missing or unknown outputType is skipped, not seeded as undefined', async () => {
+    const good = {
+      outputId: OUT_RTMP, outputType: 'rtmp', outputName: 'YouTube', mixerInput: null, sourceId: null, sourceName: null,
+      state: 'error', firstAt: '2026-12-17T14:32:05.120Z', lastAt: '2026-12-17T14:32:05.120Z', count: 1, error: 'Could not write to resource.',
+    };
+    const missing = { ...good, outputId: OUT_SRT, outputType: undefined };
+    const unknown = { ...good, outputId: OUT_REC, outputType: 'carrier-pigeon' };
+    productions.set(PROD, production({ outputErrors: [missing, good, unknown] } as unknown as Partial<ProductionDoc>));
+    stromFlows.set(FLOW, true);
+
+    startFlowHealth(silentLog);
+
+    await vi.waitFor(() => expect(outputErrorsFor(PROD)).toEqual([good]));
+  });
 });
 
 describe('secret removal (AC 7, spec §5)', () => {
@@ -655,6 +669,87 @@ describe('secret removal (AC 7, spec §5)', () => {
     const deactivated = ws.messages().filter((m) => m['type'] === 'PRODUCTION_DEACTIVATED');
     expect(deactivated).toHaveLength(1);
     expectNoSecret(JSON.stringify(deactivated));
+  });
+
+  describe('secrets that hold quotes and brackets (#705 review)', () => {
+    // Characters the validators accept: ' ( ) ! * ~ in an SRT query value, anything but whitespace/control in a stream key.
+    const NASTY_KEY = `Zq9(Xw)K'p"Vt7m-3`;
+    const NASTY_OUT_PASS = "Qx7'Rk(9v)Wm!Lp*~";
+    const NASTY_SRC_PASS = "Jm4(Tz'8)Hc~Ys!n";
+    const nastyError = [
+      `rtmp2sink: could not open rtmp://a.rtmp.youtube.com/live2/${NASTY_KEY}: Connection refused`,
+      `(${RTMP_INGEST}/${NASTY_KEY})`,
+      `'srt://10.0.0.9:9000?mode=caller&passphrase=${NASTY_OUT_PASS}&latency=200'`,
+      `srt://10.0.0.1:9001?passphrase=${NASTY_SRC_PASS}`,
+      `key ${NASTY_KEY} pass ${NASTY_OUT_PASS}`,
+    ].join(' ');
+
+    /** No substring of 4 or more characters of any nasty secret is left, not just the whole value. */
+    function expectNoFragment(text: string): void {
+      for (const secret of [NASTY_KEY, NASTY_OUT_PASS, NASTY_SRC_PASS]) {
+        for (let i = 0; i + 4 <= secret.length; i++) expect(text, `fragment ${secret.slice(i, i + 4)}`).not.toContain(secret.slice(i, i + 4));
+      }
+    }
+
+    function useNastySecrets(): void {
+      const [rtmp, srt] = outputDocs() as [OutputDoc, OutputDoc];
+      outputs.set(OUT_RTMP, { ...rtmp, rtmp: { ...rtmp.rtmp!, streamKeyEnc: encryptStreamKey(NASTY_KEY) } } as OutputDoc);
+      outputs.set(OUT_SRT, { ...srt, url: encryptAddressPassphrase(`srt://10.0.0.9:9000?mode=caller&passphrase=${NASTY_OUT_PASS}`) } as OutputDoc);
+      sources.set('src-cam1', { ...sources.get('src-cam1')!, address: encryptAddressPassphrase(`srt://10.0.0.1:9001?mode=caller&passphrase=${NASTY_SRC_PASS}`) });
+    }
+
+    it('no fragment in the outputErrors entry, GET bodies, frames or the doc; the RTMP host stays', async () => {
+      useNastySecrets();
+      await watchActive();
+      const app = await buildServer();
+      pipelineError('b-out-aaaa1111-x1:rtmp2sink', nastyError);
+
+      await vi.waitFor(() => expect(productions.get(PROD)?.outputErrors).toHaveLength(1));
+      const [entry] = outputErrorsFor(PROD);
+      expect(entry!.error).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
+      expect(entry!.error).toContain('passphrase=[REDACTED]');
+      expectNoFragment(entry!.error);
+      expectNoFragment((await getJson(app, `/api/v1/productions/${PROD}`)).body);
+      expectNoFragment((await getJson(app, '/api/v1/outputs')).body);
+      expectNoFragment(ws.sent.join('\n'));
+      expectNoFragment(JSON.stringify(productions.get(PROD)));
+      expectNoFragment(consoleLines.join('\n'));
+    });
+
+    it('no fragment in endedError (lastError of an input error), in the doc, GET and PRODUCTION_DEACTIVATED', async () => {
+      useNastySecrets();
+      await watchActive();
+      const app = await buildServer();
+      pipelineError('b-srt-0:srtsrc', nastyError);
+      stromFlows.set(FLOW, false);
+      emit({ type: 'FlowStopped', data: { flow_id: FLOW } });
+
+      await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
+      const stored = productions.get(PROD)!;
+      expect(stored.endedError).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
+      expectNoFragment(stored.endedError!);
+      expectNoFragment((await getJson(app, `/api/v1/productions/${PROD}`)).body);
+      expectNoFragment(JSON.stringify(ws.messages().filter((m) => m['type'] === 'PRODUCTION_DEACTIVATED')));
+    });
+
+    it('when the secret values cannot be loaded, the pattern layer alone leaves no fragment inside a URL', async () => {
+      useNastySecrets();
+      // A Strom read failure makes loadFlowBlocks fail: only the pattern layer applies.
+      stromFlows.delete(FLOW);
+      productions.set(PROD, production());
+      trackProductionFlow(PROD, FLOW);
+      await vi.waitFor(() => expect(socket).toBeDefined());
+      await new Promise((r) => setTimeout(r, 10));
+      const urlsOnly = nastyError.split(' key ')[0]!;
+      pipelineError('b-out-aaaa1111-x1:rtmp2sink', urlsOnly);
+      await new Promise((r) => setTimeout(r, 20));
+
+      stromFlows.set(FLOW, false);
+      emit({ type: 'FlowStopped', data: { flow_id: FLOW } });
+      await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
+      expectNoFragment(productions.get(PROD)!.endedError ?? '');
+      expect(productions.get(PROD)!.endedError).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
+    });
   });
 
   it('a secret the production does not know is still removed by pattern', async () => {

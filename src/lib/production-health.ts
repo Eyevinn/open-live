@@ -48,8 +48,6 @@ export function stoppedStatus(currentStatus: ProductionStatus): 'ended' | 'inact
  * Derivation (spec §2):
  *  - `healthy` — production `active` AND its flow running (uniformly across all
  *    outputs of a running, playing flow).
- *  - `down`    — production not active, or flow not running (but Strom state is
- *    known).
  *  - `degraded` — as `healthy`, but `errored`: at least one `outputErrors`
  *    entry exists for the output (issue #701, spec output-failure-reporting.md §3.2).
  *  - `down`    — production not active, or flow not running (but Strom state is
