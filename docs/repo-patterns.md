@@ -983,3 +983,16 @@ Two more non-obvious points from the same change:
 - The #366 `_rev` guard (`isStillRecording`) cannot protect a background upload — ending the
   production always changes `_rev`. Protection is the fixed snapshot plus in-memory claims
   (`services/recording-file-claims.ts`) that the live part upload and the next snapshot skip.
+
+## Strom WS events sent at `flows.start` need the activation hold — `MpegTsSrtAudioMap` too
+
+Strom sends `MpegTsSrtAudioMap` (issue #591) when an SRT input's caller connects, which can be
+right after `flows.start` and long before activation reaches its tracking step. It is re-sent
+only on the next caller reconnect, so a missed one is gone for the whole broadcast. Activation
+therefore takes the shared socket hold (`holdRecorderEvents`, `strom-recorder-events.ts`)
+whenever an SRT source selects a stream k > 0, not only for recording/TAMS outputs, and the
+socket's replay buffer keeps the newest map per `(flow_id, block_id)`. Every stop path that stops
+TAMS tracking must also call `stopAudioMapTracking` (deactivate, idle watchdog, delete,
+activation failure/abort). Runtime `stream-not-present` warnings are appended to and removed from
+`activationWarnings` with `mutateProductionDoc`, guarded on `stromFlowId` + live status, so a late
+event cannot bring a warning back after a stop.

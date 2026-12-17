@@ -17,6 +17,7 @@ import { clearAudioState, clearPipState, clearFxState, clearClipStateForProducti
 import { forceStopMeterRelay } from './meter-relay.js';
 import { forceStopClipRelay } from './clip-relay.js';
 import { stopTamsCaptureTracking } from './tams-capture-state.js';
+import { stopAudioMapTracking } from './audio-map-state.js';
 import { broadcast } from './tally.service.js';
 import {
   activationAbortControllers,
@@ -262,6 +263,8 @@ export async function deactivateProduction(productionId: string, log: FastifyBas
   // Stop listening for TAMS capture events, same as the explicit deactivate
   // (OL-81 #648); `writeDeactivatedDoc` retires the PAT key and clears the run.
   stopTamsCaptureTracking(doc._id);
+  // And for audio maps (issue #591).
+  stopAudioMapTracking(doc._id);
   // The same Strom stop as the explicit deactivate (OL-96 #690): the live part
   // upload and the flow stop first, the recording files are snapshotted into a
   // background upload job, the flow is deleted. Never throws.

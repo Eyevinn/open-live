@@ -821,6 +821,18 @@ export type FlowEvent =
       data: { flow_id: string; block_id: string; tams_flow_id: string; object_id?: string; timerange: string }
     }
   | { type: 'TamsError'; data: { flow_id: string; block_id: string; error: string } }
+  // An MPEG-TS/SRT input with `map_audio_by_pid` assigned its audio outputs to
+  // the feed's audio streams (issue #591). Shape from Strom `types/src/events.rs`
+  // @ fac36ae6 (strom#1397): `outputs` has one entry per audio output, in output
+  // order, so `outputs[k]` is `audio_out_<k>`. `fallback: true` means the feed
+  // has no stream for that output and it carries the first stream instead;
+  // `pid` is null when the stream-id gave none. Sent again each time the
+  // demuxer finishes a stream list, so every caller reconnect sends a new one.
+  // Older Strom builds never send it.
+  | {
+      type: 'MpegTsSrtAudioMap'
+      data: { flow_id: string; block_id: string; outputs: Array<{ pid: number | null; fallback: boolean }> }
+    }
   | { type: 'ping' }
 
 // ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import { decryptStreamKey } from './rtmp-credentials-crypto.js';
 import { composeRtmpUrl } from './rtmp.js';
 import { safeFlowProjection } from './log-redact.js';
 import { VIRTUAL_SOURCES, assignAudioChannels, audioChannelLabel, audioTrackLabel, sourceAudioTracks, type AudioChannel } from './audio-channels.js';
+import type { AudioMapInput } from './audio-map.js';
 import { assignReturnBuses, returnSendMatrix } from './return-feeds.js';
 import { buildStromPropsFromStore } from './audio-processing.js';
 import { withGuestSlotStudioInputSuffix } from './mixer-input-map.js';
@@ -134,6 +135,13 @@ export interface ActivationResult {
    * flow before the production goes live (security consult req. 7).
    */
   tamsCredentialKey?: string;
+  /**
+   * SRT inputs built with `map_audio_by_pid` and their applied tracks k > 0
+   * (issue #591): the activation route watches Strom's `MpegTsSrtAudioMap` for
+   * these blocks and reports each track whose stream the feed does not carry.
+   * Absent when no input selects a stream.
+   */
+  audioMapInputs?: AudioMapInput[];
 }
 
 /** Optional inputs of {@link activateStromFlow}. */
@@ -913,6 +921,8 @@ export async function activateStromFlow(
   // Maps mixerInput → the audio time_offset blocks of a source's second and later tracks (issue #681).
   const sourceAudioTrackOffsetBlockIds: Record<string, string[]> = {};
   const warnings: ActivationWarning[] = [...missingSourceWarnings];
+  // SRT inputs built with map_audio_by_pid (issue #591).
+  const audioMapInputs: AudioMapInput[] = [];
   // Maps mixerInput → builtin.media_player block ID for 'clip' sources — returned so the
   // clip cue/play control surface (#277/#278) can target the player block by mixer input.
   const clipPlayerBlockIds: Record<string, string> = {};
@@ -1191,6 +1201,17 @@ export async function activateStromFlow(
         return t.track > 0 && !notApplied ? t.track : 0;
       });
       const highestStream = Math.max(...appliedStreams);
+      if (highestStream > 0) {
+        audioMapInputs.push({
+          blockId: inputId,
+          sourceId: assignment.sourceId,
+          mixerInput: assignment.mixerInput,
+          label,
+          tracks: tracks
+            .filter((_, i) => appliedStreams[i]! > 0)
+            .map((t) => (t.label ? { index: t.track, label: t.label } : { index: t.track })),
+        });
+      }
       const audioPad = `${inputId}:audio_out_${appliedStreams[0]}`;
       flow.blocks.push({
         id: inputId,
@@ -2051,6 +2072,7 @@ export async function activateStromFlow(
     mixerInputMap,
     ...(tamsCaptureRun ? { tamsCaptureRun } : {}),
     ...(tamsKeyRecorded ? { tamsCredentialKey: flowId } : {}),
+    ...(audioMapInputs.length > 0 ? { audioMapInputs } : {}),
   };
 }
 

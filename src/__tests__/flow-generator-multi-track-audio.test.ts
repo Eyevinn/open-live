@@ -287,3 +287,38 @@ describe('activateStromFlow — multi-track audio (#681)', () => {
     expect(mixerProps['ch1_label']).toBe('Cam src-d');
   });
 });
+
+describe('activateStromFlow — audioMapInputs for the runtime stream check (#591)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('lists an input built with map_audio_by_pid with its applied tracks above 0 and their labels', async () => {
+    const { result } = await activate(
+      [makeSource('src-a', 'srt', { audioTracks: [0, 2, 3, 9], audioTrackLabels: ['Main', 'English', '', 'Spare'] })],
+      [{ sourceId: 'src-a', mixerInput: 'video_in_2' }],
+    );
+    // Track 0 always has a stream; track 9 is clamped at build time and warned already.
+    expect(result.audioMapInputs).toEqual([
+      {
+        blockId: 'b-input-2-multitra',
+        sourceId: 'src-a',
+        mixerInput: 'video_in_2',
+        label: 'Cam src-a (SRT)',
+        tracks: [{ index: 2, label: 'English' }, { index: 3 }],
+      },
+    ]);
+  });
+
+  it('is absent when no input is built with map_audio_by_pid', async () => {
+    const pidless = await activate(
+      [makeSource('src-a', 'srt', { audioTracks: [0, 2] })],
+      [{ sourceId: 'src-a', mixerInput: 'video_in_0' }],
+      NO_PID_STROM,
+    );
+    expect(pidless.result.audioMapInputs).toBeUndefined();
+    const firstStreamOnly = await activate(
+      [makeSource('src-b', 'srt')],
+      [{ sourceId: 'src-b', mixerInput: 'video_in_0' }],
+    );
+    expect(firstStreamOnly.result.audioMapInputs).toBeUndefined();
+  });
+});

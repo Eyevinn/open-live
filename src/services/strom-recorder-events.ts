@@ -27,6 +27,10 @@
  * segment, so its replay buffer keeps only the newest segment and the newest
  * error per (flow, block) — all the capture status needs — and never crowds
  * the recorder events out of theirs.
+ *
+ * It also carries `MpegTsSrtAudioMap` (issue #591, strom#1397), passed to
+ * subscribers' `onAudioMap`. Only the newest one per (flow, block) matters, so
+ * that is all its replay buffer keeps.
  */
 import { config } from '../config.js';
 import { StromClient, type FlowEvent } from '../lib/strom.js';
@@ -68,10 +72,24 @@ export type TamsOutputEvent =
       receivedAtMs: number;
     };
 
+/**
+ * A `MpegTsSrtAudioMap` event (Strom `types/src/events.rs` @ `fac36ae6`): which
+ * feed stream each audio output of an MPEG-TS/SRT input carries.
+ */
+export interface AudioMapEvent {
+  flowId: string;
+  blockId: string;
+  /** One entry per audio output, `outputs[k]` = `audio_out_<k>`. */
+  outputs: Array<{ pid: number | null; fallback: boolean }>;
+  receivedAtMs: number;
+}
+
 export interface RecorderEventSubscriber {
   onFileChanged?(event: RecorderFileEvent): void;
   /** `TamsSegmentRegistered` / `TamsError` (spec tams-capture.md §4.6 step 4). */
   onTamsEvent?(event: TamsOutputEvent): void;
+  /** `MpegTsSrtAudioMap` (issue #591). */
+  onAudioMap?(event: AudioMapEvent): void;
   /**
    * Runs after every (re)connect of the shared socket, and at subscribe time
    * when the socket is already open. Events sent while it was down are lost.
@@ -123,6 +141,8 @@ let recent: RecorderFileEvent[] = [];
  * (Map order = first sighting; pruned by the same TTL and cap as `recent`).
  */
 let recentTams = new Map<string, { segment?: TamsOutputEvent; error?: TamsOutputEvent }>();
+/** Newest audio map per `flowId\nblockId` (same TTL and cap as `recent`). */
+let recentAudioMaps = new Map<string, AudioMapEvent>();
 /** Resolved on the next connect attempt's outcome (open or failure); see {@link holdRecorderEvents}. */
 let attemptWaiters: Array<() => void> = [];
 
@@ -153,6 +173,44 @@ function pruneRecent(now: number): void {
   for (const key of recentTams.keys()) {
     if (recentTams.size <= RECENT_EVENT_MAX) break;
     recentTams.delete(key);
+  }
+  for (const [key, e] of recentAudioMaps) {
+    if (now - e.receivedAtMs > RECENT_EVENT_TTL_MS) recentAudioMaps.delete(key);
+  }
+  for (const key of recentAudioMaps.keys()) {
+    if (recentAudioMaps.size <= RECENT_EVENT_MAX) break;
+    recentAudioMaps.delete(key);
+  }
+}
+
+/** A well-formed `MpegTsSrtAudioMap` frame as an {@link AudioMapEvent}, else null. */
+function toAudioMapEvent(event: FlowEvent, receivedAtMs: number): AudioMapEvent | null {
+  if (event.type !== 'MpegTsSrtAudioMap') return null;
+  const { flow_id, block_id, outputs } = event.data ?? ({} as Partial<typeof event.data>);
+  if (typeof flow_id !== 'string' || typeof block_id !== 'string' || !Array.isArray(outputs)) return null;
+  const mapped: AudioMapEvent['outputs'] = [];
+  for (const o of outputs as unknown[]) {
+    if (!o || typeof o !== 'object') return null;
+    const { pid, fallback } = o as { pid?: unknown; fallback?: unknown };
+    if (typeof fallback !== 'boolean') return null;
+    mapped.push({ pid: typeof pid === 'number' && Number.isFinite(pid) ? pid : null, fallback });
+  }
+  return { flowId: flow_id, blockId: block_id, outputs: mapped, receivedAtMs };
+}
+
+function dispatchAudioMap(audioMap: AudioMapEvent): void {
+  const key = `${audioMap.flowId}\n${audioMap.blockId}`;
+  // Re-inserted so Map order stays oldest-first for the cap.
+  recentAudioMaps.delete(key);
+  recentAudioMaps.set(key, audioMap);
+  pruneRecent(audioMap.receivedAtMs);
+  for (const sub of [...subscribers]) {
+    if (!sub.onAudioMap) continue;
+    try {
+      sub.onAudioMap(audioMap);
+    } catch (err) {
+      console.error('[strom-recorder-events] subscriber failed on MpegTsSrtAudioMap', err);
+    }
   }
 }
 
@@ -188,6 +246,11 @@ function dispatchTams(tamsEvent: TamsOutputEvent): void {
 }
 
 function dispatch(event: FlowEvent): void {
+  if (event.type === 'MpegTsSrtAudioMap') {
+    const audioMap = toAudioMapEvent(event, Date.now());
+    if (audioMap) dispatchAudioMap(audioMap);
+    return;
+  }
   if (event.type === 'TamsSegmentRegistered' || event.type === 'TamsError') {
     const tamsEvent = toTamsEvent(event, Date.now());
     if (tamsEvent) dispatchTams(tamsEvent);
@@ -286,6 +349,7 @@ function shutdown(): void {
   // as if it were recent.
   recent = [];
   recentTams = new Map();
+  recentAudioMaps = new Map();
   settleAttemptWaiters();
 }
 
@@ -324,6 +388,15 @@ export function subscribeRecorderEvents(sub: RecorderEventSubscriber, opts: Subs
           sub.onTamsEvent(event);
         } catch (err) {
           console.error('[strom-recorder-events] subscriber failed on a re-delivered buffered TAMS event', err);
+        }
+      }
+    }
+    if (sub.onAudioMap) {
+      for (const event of [...recentAudioMaps.values()].filter((e) => e.flowId === opts.replayFlowId)) {
+        try {
+          sub.onAudioMap(event);
+        } catch (err) {
+          console.error('[strom-recorder-events] subscriber failed on a replayed MpegTsSrtAudioMap', err);
         }
       }
     }
