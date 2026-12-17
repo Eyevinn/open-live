@@ -16,8 +16,12 @@
  *    `source` prefix before the first `:`, as in `clip-relay.ts`). Strom can
  *    keep a dead flow `running` and report only PipelineErrors (strom#1413,
  *    issue #699), so the flow counts as failed when the error comes from the
- *    vision mixer block (`ProductionDoc.mixerBlockId`), or when every live
- *    `b-input-*` block of the flow errored within {@link INPUT_ERROR_WINDOW_MS}.
+ *    vision mixer block (`ProductionDoc.mixerBlockId`), or when the flow has
+ *    at least two live `b-input-*` blocks and every one of them errored within
+ *    {@link INPUT_ERROR_WINDOW_MS}. A flow with a single live input relies on
+ *    the mixer rule alone. An error from any element inside the mixer block
+ *    counts as fatal — a known trade-off should a future mixer sub-element
+ *    (multiview, stinger) post a non-fatal error.
  *    The production is then ended {@link PIPELINE_ERROR_DEBOUNCE_MS} later,
  *    without the `running` confirmation. An error from one input, a clip, a
  *    recorder/TAMS block or an output ends nothing: a clip-branch error is
@@ -184,7 +188,8 @@ async function loadFlowBlocks(productionId: string, flowId: string): Promise<Flo
 
 /**
  * Record a PipelineError from `block` and, when it shows the whole flow failed
- * (the vision mixer, or every live input within {@link INPUT_ERROR_WINDOW_MS}),
+ * (the vision mixer, or every live input within {@link INPUT_ERROR_WINDOW_MS}
+ * when the flow has at least two),
  * schedule the end of the production. Never throws.
  */
 async function classifyPipelineError(productionId: string, t: Tracked, block: string, error: string, at: number): Promise<void> {
@@ -204,7 +209,9 @@ async function classifyPipelineError(productionId: string, t: Tracked, block: st
   let fatalError: string | undefined;
   if (blocks.mixerBlockId && block === blocks.mixerBlockId) {
     fatalError = error;
-  } else if (blocks.inputBlockIds.length > 0) {
+  } else if (blocks.inputBlockIds.length >= 2) {
+    // With one live input "every input errored" is just one input error: the
+    // mixer may still put clips, HTML and graphics on air, so rely on the mixer rule.
     const since = Date.now() - INPUT_ERROR_WINDOW_MS;
     const recent = blocks.inputBlockIds.map((id) => t.inputErrors?.get(id));
     if (recent.every((e) => e !== undefined && e.at >= since)) {

@@ -478,6 +478,19 @@ describe('flow-health: PipelineErrors alone can end the production (issue #699)'
     expect(trackedProductionFlow(PROD)).toBe(FLOW);
   });
 
+  it('AC2: one srtsrc error on a single-input flow does not end it', async () => {
+    stromBlocks.set(FLOW, [MIXER, IN0, 'b-offset-0-1', 'b-clip-3-1']);
+    await watchActive({ mixerBlockId: MIXER } as Partial<ProductionDoc>);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(inserts).toHaveLength(0);
+    expect(messages('PRODUCTION_DEACTIVATED')).toHaveLength(0);
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+  });
+
   it('input errors spread wider than the window do not end it', async () => {
     await watchRunningFlow();
     pipelineError(`${IN0}:srtsrc`, 'Could not read from resource.');
@@ -499,7 +512,7 @@ describe('flow-health: PipelineErrors alone can end the production (issue #699)'
     expect(productions.get(PROD)?.status).toBe('active');
   });
 
-  it('an explicit deactivate during the debounce stays endedReason deactivated', async () => {
+  it('an idle auto-deactivate during the debounce stays endedReason idle', async () => {
     await watchRunningFlow();
     pipelineError(`${MIXER}:queue_post_dist`, 'Internal data stream error.');
     await vi.advanceTimersByTimeAsync(100);
