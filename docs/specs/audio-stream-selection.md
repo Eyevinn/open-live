@@ -640,8 +640,10 @@ step 0 lands:**
    `stromHasAudioEncoder` (`flow-generator.ts:84`), using the predicate from the follow-up. When
    it is true and `srt` with `0 < k ≤ 7`: set `num_audio_tracks: k + 1` (+ opt-in property if
    any), link `audio_out_<k>`, and drain `audio_out_<j≠k>` to `fakesink` elements (§5.3).
-   Later, once Q5's runtime signal exists, read it in the post-start poll
-   (`src/routes/productions.ts:441`) and append `stream-not-present` warnings + WS `ERROR`.
+   The runtime signal is Strom's `MpegTsSrtAudioMap` WS event (strom#1397): activation tracks it
+   per input (`src/services/audio-map-state.ts`, issue #591) and appends one `stream-not-present`
+   warning + WS `ERROR` per selected track whose `outputs[k].fallback` is true, re-checked on
+   every re-emit (caller reconnect).
 4. Tests (`src/__tests__/flow-generator-*.test.ts`): `k = 0` produces a byte-identical block and
    links to today; `efp` with `k = 1` produces the clamp + `stream-type-unsupported`; `srt` with
    `k = 1` and no capability produces the clamp + `strom-capability-missing`; `k = 9` produces

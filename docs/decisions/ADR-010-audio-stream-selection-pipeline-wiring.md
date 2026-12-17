@@ -10,8 +10,13 @@ falls back in-block to the first stream when the k-th is missing, and is the cap
 Open Live detects in `GET /api/blocks` (Decision 2c). Implemented in
 [Eyevinn/open-live#545](https://github.com/Eyevinn/open-live/issues/545). Because the
 property is opt-in, Decision 1's "no new property" is amended: the k > 0 shape also sets
-`map_audio_by_pid: true`. The runtime `stream-not-present` signal (Decision 4) is not yet
-exposed through Strom's flows API and is a follow-up.
+`map_audio_by_pid: true`. The runtime `stream-not-present` signal (Decision 4) comes from
+Strom's `/api/ws` event `MpegTsSrtAudioMap` ([Eyevinn/strom#1397](https://github.com/Eyevinn/strom/pull/1397),
+`fac36ae6`; there is no flows-API view of it): open-live keeps the newest event per
+`(flow_id, block_id)` and, for each selected track k with `outputs[k].fallback: true`, appends one
+`audio-stream-not-applied` warning (`stream-not-present`) and sends one controller WS `ERROR`
+([Eyevinn/open-live#591](https://github.com/Eyevinn/open-live/issues/591)). A Strom without the
+event never reports it.
 
 > Supersedes **Decisions 4 and 5** of
 > [ADR-006](ADR-006-audio-stream-selection.md). ADR-006 Decisions 1–3 (persist

@@ -15,6 +15,8 @@ import { stromBrowserBaseUrl } from '../lib/strom-public-url.js';
 import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js';
 import { deleteAllTamsKeys, discardTamsKey, retireActiveTamsKeys } from '../lib/tams-credentials.js';
 import { startTamsCaptureTracking, stopTamsCaptureTracking, tamsRuntimeLookup } from '../services/tams-capture-state.js';
+import { startAudioMapTracking, stopAudioMapTracking, type AudioMapChange } from '../services/audio-map-state.js';
+import { isStreamNotPresentWarning } from '../lib/audio-map.js';
 import { expandToStoredPadIndex } from '../lib/mixer-input-map.js';
 import { FEEDS_SOURCE_ID_MAX, FEEDS_SOURCES_MAX, firstUnassignedFeedSource, isOutputFeeds, mergeFeeds, recordsProgram, storedProgramFeeds, withSourcesPruned } from '../lib/output-feeds.js';
 import { PREVIEW_STREAM_TYPES } from '../lib/commentator-preview.js';
@@ -683,6 +685,42 @@ export function emitProductionStatus(
 }
 
 /**
+ * Handles a change in which selected audio tracks fall back to the first
+ * stream (issue #591). A newly missing track gets one `audio-stream-not-applied`
+ * warning (`stream-not-present`): logged, appended to `activationWarnings` (so
+ * controllers that connect later replay it) and sent as a controller WS
+ * `ERROR` now. A track whose stream is back has its warning removed. Writes
+ * are serialised per production and skipped once the doc no longer runs this
+ * flow, so a late event never brings a warning back after a stop.
+ */
+function audioMapChangeHandler(
+  productionId: string,
+  log: { warn: (obj: unknown, msg: string) => void; info: (obj: unknown, msg: string) => void },
+): (change: AudioMapChange) => void {
+  let writes: Promise<unknown> = Promise.resolve();
+  return (change) => {
+    for (const w of change.added) {
+      log.warn({ productionId, warning: w.type, reason: w.reason, mixerInput: w.mixerInput, requestedIndex: w.requestedIndex }, w.message);
+      broadcast(productionId, { type: 'ERROR', error: w.message });
+    }
+    for (const w of change.cleared) {
+      log.info({ productionId, mixerInput: w.mixerInput, requestedIndex: w.requestedIndex }, 'Selected audio stream is present in the feed again');
+    }
+    writes = writes.then(() => mutateProductionDoc(productionId, (doc) => {
+      if (doc.stromFlowId !== change.stromFlowId || (doc.status !== 'activating' && doc.status !== 'active')) return null;
+      const changed = [...change.added, ...change.cleared];
+      const kept = (doc.activationWarnings ?? []).filter(
+        (w) => !changed.some((c) => isStreamNotPresentWarning(w, c.mixerInput, c.requestedIndex)),
+      );
+      const next = [...kept, ...change.added];
+      return { ...doc, activationWarnings: next.length > 0 ? next : undefined };
+    })).catch((err: unknown) => {
+      log.warn({ err, productionId }, 'Could not persist the audio-stream-not-present warnings');
+    });
+  };
+}
+
+/**
  * Async activation polling loop — runs fire-and-forget after the HTTP
  * response has already been sent.
  *
@@ -719,6 +757,7 @@ async function runActivationFlow(
   let tamsCredentialKey: string | undefined;
   const discardDyingFlowTamsKey = async (strom: StromClient): Promise<void> => {
     if (stromFlowId) stopTamsCaptureTracking(productionId, stromFlowId);
+    if (stromFlowId) stopAudioMapTracking(productionId, stromFlowId);
     if (!tamsCredentialKey) return;
     const key = tamsCredentialKey;
     tamsCredentialKey = undefined;
@@ -752,8 +791,14 @@ async function runActivationFlow(
     // layout write for this activation: treating an unreachable source as
     // removed would delete its settings for good (#681 review W1).
     let layoutPatch: ReturnType<typeof audioChannelLayoutPatch> = null;
+    // Whether an SRT source selects an audio stream k > 0, so the flow may get
+    // an input with map_audio_by_pid whose MpegTsSrtAudioMap must be heard
+    // from flows.start on (issue #591).
+    let selectsAudioStream = false;
     try {
-      layoutPatch = audioChannelLayoutPatch(doc, await loadAudioChannels(doc.sources ?? [], { strict: true }));
+      const channels = await loadAudioChannels(doc.sources ?? [], { strict: true });
+      selectsAudioStream = channels.some((c) => c.source.streamType === 'srt' && c.track > 0);
+      layoutPatch = audioChannelLayoutPatch(doc, channels);
     } catch (err) {
       log.warn({ err, productionId }, 'Audio channel layout not updated: a source lookup failed; per-channel settings left as stored');
     }
@@ -788,7 +833,9 @@ async function runActivationFlow(
     // later rules as before.
     // TAMS capture's events (OL-81 #648, spec tams-capture.md §4.6
     // step 4) come over the same socket from the first segment on.
-    if (outputDocs.some((o) => o.outputType === 'recording' || o.outputType === 'tams')) {
+    // Strom sends an input's MpegTsSrtAudioMap once its caller connects, which
+    // can be right after flows.start (issue #591): same socket, same hold.
+    if (selectsAudioStream || outputDocs.some((o) => o.outputType === 'recording' || o.outputType === 'tams')) {
       recorderEventsHold = holdRecorderEvents();
       await recorderEventsHold.ready(RECORDER_EVENTS_READY_MS);
     }
@@ -868,6 +915,13 @@ async function runActivationFlow(
     // tick, so a deactivate that aborts this run either stops it or prevents it.
     if (activation.tamsCaptureRun && activation.tamsCaptureRun.flows.length > 0 && !signal.aborted) {
       startTamsCaptureTracking(productionId, stromFlowId);
+    }
+    // Issue #591: report each selected track the feed does not carry, from
+    // Strom's MpegTsSrtAudioMap (buffered ones since flows.start replayed
+    // first), and re-check on every new one: Strom re-sends it after each
+    // caller reconnect. An older Strom never sends it, so nothing changes.
+    if (activation.audioMapInputs && activation.audioMapInputs.length > 0 && !signal.aborted) {
+      startAudioMapTracking(productionId, stromFlowId, activation.audioMapInputs, audioMapChangeHandler(productionId, log));
     }
 
     // Step 3: Poll until flow reaches 'playing' or we time out
@@ -1106,6 +1160,7 @@ async function runActivationFlow(
       // Deactivate called during activation — cleanup already handled by deactivate handler,
       // except this run's TAMS capture PAT key, which only this run knows about.
       if (stromFlowId) stopTamsCaptureTracking(productionId, stromFlowId);
+      if (stromFlowId) stopAudioMapTracking(productionId, stromFlowId);
       if (tamsCredentialKey) {
         const stromToken = await getStromToken(config.stromToken).catch(() => undefined);
         await discardDyingFlowTamsKey(new StromClient({ baseUrl: config.stromUrl, token: stromToken }));
@@ -1123,6 +1178,7 @@ async function runActivationFlow(
     forceStopRelaysForDyingFlow();
     await stopLiveRecordingUpload(productionId);
     if (stromFlowId) stopTamsCaptureTracking(productionId, stromFlowId);
+    if (stromFlowId) stopAudioMapTracking(productionId, stromFlowId);
 
     // Best-effort flow cleanup
     if (stromFlowId) {
@@ -1552,8 +1608,9 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
 
       // Stop the live recording part upload with the production (issue #556).
       await stopLiveRecordingUpload(doc._id);
-      // Stop listening for its TAMS capture events (OL-81 #648).
+      // Stop listening for its TAMS capture events (OL-81 #648) and audio maps (#591).
       stopTamsCaptureTracking(doc._id);
+      stopAudioMapTracking(doc._id);
 
       // Stop and delete the Strom flow if one is running; then delete every
       // Strom PAT key the production owns before the doc goes (spec
@@ -1753,6 +1810,8 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
     // Stop listening for TAMS capture events (OL-81 #648, spec tams-capture.md
     // §4.6); the doc write below retires the PAT key and clears the run.
     stopTamsCaptureTracking(doc._id);
+    // And for audio maps (issue #591).
+    stopAudioMapTracking(doc._id);
     // Stop the live part upload and the Strom flow first, snapshot the
     // recording files and queue their upload, then delete the flow (OL-96
     // #690). The upload runs in the background once the doc is written, so a
