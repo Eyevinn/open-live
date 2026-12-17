@@ -6,13 +6,13 @@ import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES, audioChannelLayoutPatch, loadAudioChannels } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
 import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
-import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun, RecordingUploadJobDir, RecordingUploadProgress } from '../db/types.js';
+import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun, RecordingUploadJobDir, RecordingUploadProgress, OutputError } from '../db/types.js';
 import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
 import { isMediaDir } from '../lib/strom-media.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { stromBrowserBaseUrl } from '../lib/strom-public-url.js';
-import { activateStromFlow, deactivateStromFlow } from '../lib/flow-generator.js';
+import { activateStromFlow, deactivateStromFlow, VIRTUAL_WHEP_OUTPUT_NAME } from '../lib/flow-generator.js';
 import { deleteAllTamsKeys, discardTamsKey, retireActiveTamsKeys } from '../lib/tams-credentials.js';
 import { startTamsCaptureTracking, stopTamsCaptureTracking, tamsRuntimeLookup } from '../services/tams-capture-state.js';
 import { startAudioMapTracking, stopAudioMapTracking, type AudioMapChange } from '../services/audio-map-state.js';
@@ -42,7 +42,7 @@ import {
 } from '../lib/intercom-manager.js';
 import { activeIntercomConnection, intercomRecordMatches } from '../lib/intercom-connection.js';
 import { getIdleSince, getIdleExpiresAt, notifyProductionActivated, notifyProductionDeactivated } from '../services/idle-watchdog.js';
-import { trackProductionFlow, untrackProductionFlow } from '../services/flow-health.js';
+import { outputErrorsFor, trackProductionFlow, untrackProductionFlow } from '../services/flow-health.js';
 import { buildProductionStatusEvent, deriveOutputSnapshot, stoppedStatus, type OutputStatusEntry } from '../lib/production-health.js';
 import { settleOnStop, preserveGpuUsageOnDelete } from '../services/gpu-usage.js';
 import { checkProductionStartAllowed } from '../services/production-gate.js';
@@ -230,8 +230,16 @@ export async function mutateProductionDoc(
  */
 export function toProductionView<T extends ProductionDoc>(
   doc: T,
-): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress } {
-  const { activatedAt: _activatedAt, gpuHours: _gpuHours, tamsCredentialKeys: _tamsCredentialKeys, ...rest } = doc;
+): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[] } {
+  // `outputBlocks` is internal (block ids, issue #701, spec output-failure-reporting.md
+  // §4.1); `outputErrors` is derived below from flow-health, never echoed from the doc.
+  const {
+    activatedAt: _activatedAt, gpuHours: _gpuHours, tamsCredentialKeys: _tamsCredentialKeys,
+    outputBlocks: _outputBlocks, outputErrors: _storedOutputErrors, ...rest
+  } = doc;
+  // Output parts of the running activation that reported a pipeline error (#701, spec §3.3):
+  // present only while `active` and at least one part errored.
+  const outputErrors = productionOutputErrors(doc);
   // A background upload of an earlier activation's recordings (OL-96 #690): derived, read-only.
   const recordingUpload = recordingUploadProgress(doc._id);
   // TAMS capture (OL-81, spec tams-capture.md §3.4): the state is derived, the
@@ -241,6 +249,7 @@ export function toProductionView<T extends ProductionDoc>(
     ...(rest.tamsCaptureRun ? { tamsCaptureRun: publicTamsCaptureRun(rest.tamsCaptureRun) as TamsCaptureRun } : {}),
     tamsCaptureState: tamsCaptureStatus(doc, tamsRuntimeLookup).state,
     ...(recordingUpload ? { recordingUpload } : {}),
+    ...(outputErrors.length > 0 ? { outputErrors } : {}),
   };
   // Each input recorder's block id and Strom directory are internal (OL-32, spec §3.2).
   if (view.inputRecordings) {
@@ -338,6 +347,9 @@ function deactivatedDoc(
     // for TAMS_PAT_RETAIN_S so parked segments drain; the sweep deletes it).
     tamsCaptureRun: undefined,
     tamsCredentialKeys: retireActiveTamsKeys(doc.tamsCredentialKeys),
+    // Output error attribution (issue #701, spec output-failure-reporting.md §4): over with the run.
+    outputBlocks: undefined,
+    outputErrors: undefined,
     tally: { pgm: null, pvw: null },
     updatedAt: new Date().toISOString(),
   };
@@ -784,7 +796,7 @@ async function inputRecordingDirs(
  * state genuinely could not be observed — e.g. reconcile lost contact).
  */
 export function outputSnapshotForProduction(
-  doc: Pick<ProductionDoc, 'status' | 'stromFlowId' | 'outputAssignments'>,
+  doc: Pick<ProductionDoc, '_id' | 'status' | 'stromFlowId' | 'outputAssignments'>,
   opts: { stromKnown?: boolean } = {},
 ): OutputStatusEntry[] {
   const productionActive = doc.status === 'active';
@@ -793,7 +805,18 @@ export function outputSnapshotForProduction(
     stromKnown: opts.stromKnown ?? true,
     productionActive,
     flowRunning: productionActive && !!doc.stromFlowId,
+    // An output with an `outputErrors` entry reads `degraded` (issue #701, spec §3.2).
+    erroredOutputIds: new Set(productionOutputErrors(doc).map((e) => e.outputId)),
   });
+}
+
+/**
+ * The production's `outputErrors` as REST, `PRODUCTION_STATUS` and the connect
+ * snapshot report them (issue #701, spec output-failure-reporting.md §3): the
+ * flow-health state while `active`, else none.
+ */
+export function productionOutputErrors(doc: Pick<ProductionDoc, '_id' | 'status'>): OutputError[] {
+  return doc.status === 'active' ? outputErrorsFor(doc._id) : [];
 }
 
 /**
@@ -807,7 +830,7 @@ export function emitProductionStatus(
 ): void {
   broadcast(
     doc._id,
-    buildProductionStatusEvent(doc._id, doc.status, outputSnapshotForProduction(doc, opts)),
+    buildProductionStatusEvent(doc._id, doc.status, outputSnapshotForProduction(doc, opts), productionOutputErrors(doc)),
   );
 }
 
@@ -938,7 +961,7 @@ async function runActivationFlow(
     const outputDocs: OutputDoc[] = [];
     for (const a of doc.outputAssignments ?? []) {
       if (a.outputId === '__whep__') {
-        outputDocs.push({ _id: '__whep__', type: 'output', outputType: 'whep', name: 'WHEP Output', createdAt: '', updatedAt: '' });
+        outputDocs.push({ _id: '__whep__', type: 'output', outputType: 'whep', name: VIRTUAL_WHEP_OUTPUT_NAME, createdAt: '', updatedAt: '' });
         continue;
       }
       try {
@@ -1035,6 +1058,11 @@ async function runActivationFlow(
       // same write as the other block-id maps. Always written, as undefined
       // when nothing was built, so a stale run never leaks into this one.
       tamsCaptureRun: activation.tamsCaptureRun,
+      // Block id → output part map for error attribution (issue #701, spec
+      // output-failure-reporting.md §4.1), in the same write; always written so
+      // a stale map never leaks into this run. No errors yet in this run.
+      outputBlocks: Object.keys(activation.outputBlocks ?? {}).length > 0 ? activation.outputBlocks : undefined,
+      outputErrors: undefined,
     });
     for (const w of activation.warnings) log.warn({ productionId, warning: w.type }, w.message);
     // Spec §4.6 step 4: listen for this flow's TAMS events, with the ones
@@ -1340,6 +1368,8 @@ async function runActivationFlow(
       recording: undefined,
       inputRecordings: undefined,
       tamsCaptureRun: undefined,
+      outputBlocks: undefined,
+      outputErrors: undefined,
     }).catch((resetErr) => {
       log.error({ resetErr, productionId }, 'Failed to reset production to inactive after activation failure');
     });

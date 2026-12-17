@@ -32,6 +32,24 @@
  *    every socket reconnect) `flows.list()` is read, and a tracked flow that
  *    reports `running === false` is treated the same way.
  *
+ * Output errors (issue #701, spec output-failure-reporting.md §4, ADR-016):
+ * after the fatal rules above, a PipelineError whose source block is in the
+ * production's `outputBlocks` map (exact full id, never the output id slug) is
+ * attributed to the output part(s) it belongs to or feeds: one
+ * {@link OutputError} per `(outputId, mixerInput)` per activation, held here
+ * in memory and read by REST, `PRODUCTION_STATUS` and the WS connect snapshot
+ * through {@link outputErrorsFor}. A new entry is persisted (only while the
+ * doc is still `active` on the same flow) and broadcast; a repeat updates
+ * memory only. It never ends the production, and nothing clears an entry but
+ * a stop (untrack) or the next activation (a new tracked flow).
+ *
+ * Every PipelineError text is scrubbed before it is stored anywhere (`lastError`,
+ * `endedError`, `outputErrors`) by {@link scrubPipelineError}: by pattern
+ * (`scrubUrlSecrets`), then by value with the production's own secrets (SRT
+ * passphrases, RTMP keys/URLs, a static TAMS token — loaded with the flow's
+ * blocks, kept only in memory) and the instance secrets, then cut to
+ * {@link MAX_ERROR_LENGTH}.
+ *
  * Our own stops also emit `FlowStopped`. Every stop path (explicit deactivate,
  * idle watchdog, production delete) untracks the production before it stops
  * the flow, and the end path re-checks that no deactivation is in flight and
@@ -46,10 +64,11 @@ import { config } from '../config.js';
 import { getDb, isDbConnected } from '../db/index.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
-import { scrubSecrets, truncateText } from '../lib/secret-scrub.js';
-import type { ProductionDoc } from '../db/types.js';
+import { scrubSecrets, scrubUrlSecrets, truncateText } from '../lib/secret-scrub.js';
+import { collectProductionSecrets } from '../lib/production-secrets.js';
+import type { OutputBlockRef, OutputError, ProductionDoc } from '../db/types.js';
 import { subscribeRecorderEvents, type FlowLifecycleEvent } from './strom-recorder-events.js';
-import { GENERIC_FLOW_ERROR, isDeactivationInFlight, runDeactivation } from '../routes/productions.js';
+import { GENERIC_FLOW_ERROR, emitProductionStatus, isDeactivationInFlight, mutateProductionDoc, runDeactivation } from '../routes/productions.js';
 
 /** How often the flow list is read as the fallback for a dropped event socket. */
 export const POLL_INTERVAL_MS = 5000;
@@ -60,12 +79,18 @@ export const INPUT_ERROR_WINDOW_MS = 2000;
 /** Delay between a fatal PipelineError and ending the production. */
 export const PIPELINE_ERROR_DEBOUNCE_MS = 2500;
 
-/** The flow's blocks that decide whether a PipelineError is fatal. */
+/** What a PipelineError is judged against, loaded once per tracked flow. */
 interface FlowBlocks {
   /** The vision mixer block (`ProductionDoc.mixerBlockId`), when known. */
   mixerBlockId?: string;
   /** The flow's live input blocks (`b-input-*`), as Strom lists them. */
   inputBlockIds: string[];
+  /** `ProductionDoc.outputBlocks` of this run; absent for a run activated before issue #701. */
+  outputBlocks?: Record<string, OutputBlockRef[]>;
+  /** The production's assigned outputs, for the `PRODUCTION_STATUS` broadcast. */
+  outputAssignments: ProductionDoc['outputAssignments'];
+  /** The production's own secret values (spec §5 layer 1). In memory only: never persisted, never logged. */
+  secrets: string[];
 }
 
 interface Tracked {
@@ -82,6 +107,14 @@ interface Tracked {
   fatalError?: string;
   /** Pending end of the production after a fatal PipelineError. */
   fatalTimer?: ReturnType<typeof setTimeout>;
+  /** Number of PipelineErrors seen, so a late re-scrub never overwrites a newer `lastError`. */
+  errorSeq?: number;
+  /** The production's secret values, once the blocks are loaded. In memory only. */
+  secrets?: string[];
+  /** Output parts that reported a PipelineError, keyed by {@link outputPartKey} (issue #701). */
+  outputErrors?: Map<string, OutputError>;
+  /** Serialises this flow's `outputErrors` writes. */
+  outputErrorWrites?: Promise<unknown>;
 }
 
 const tracked = new Map<string, Tracked>();
@@ -96,6 +129,44 @@ async function stromFlows(): Promise<StromClient['flows']> {
 
 function logger(): Pick<FastifyBaseLogger, 'info' | 'warn' | 'error' | 'debug'> {
   return log ?? console;
+}
+
+/**
+ * A PipelineError text as it may be stored or shown (spec output-failure-reporting.md
+ * §5): URL secrets replaced by pattern, instance secrets and `secrets` by value,
+ * then cut to {@link MAX_ERROR_LENGTH}. The pattern layer runs first so an RTMP
+ * URL keeps its host (`rtmp://a.rtmp.youtube.com/[REDACTED]`, spec §3.4) rather
+ * than vanishing whole as the composed-URL value. Scrubbed before the cut, so a
+ * secret is never left half in the text.
+ */
+export function scrubPipelineError(raw: string, secrets: ReadonlyArray<string> = []): string {
+  return truncateText(scrubSecrets(scrubUrlSecrets(raw), secrets), MAX_ERROR_LENGTH);
+}
+
+/** Key of one output part: `(outputId, mixerInput)`. */
+function outputPartKey(e: Pick<OutputError, 'outputId' | 'mixerInput'>): string {
+  return `${e.outputId}\n${e.mixerInput ?? ''}`;
+}
+
+/** Ordered by `firstAt`, then `outputId`, then `mixerInput` (spec §3.1). Copies. */
+function listOutputErrors(t: Tracked): OutputError[] {
+  return [...(t.outputErrors?.values() ?? [])]
+    .map((e) => ({ ...e }))
+    .sort((a, b) =>
+      a.firstAt.localeCompare(b.firstAt)
+      || a.outputId.localeCompare(b.outputId)
+      || (a.mixerInput ?? '').localeCompare(b.mixerInput ?? ''));
+}
+
+/**
+ * The output parts of `productionId`'s running activation that reported a
+ * Strom PipelineError (issue #701, spec §4.2), `[]` when none or not tracked.
+ * The one accessor REST, `PRODUCTION_STATUS` and the WS connect snapshot read,
+ * so they agree by construction. In memory, no Strom or DB call.
+ */
+export function outputErrorsFor(productionId: string): OutputError[] {
+  const t = tracked.get(productionId);
+  return t ? listOutputErrors(t) : [];
 }
 
 /** Watch `stromFlowId` of the now-`active` production. Replaces an earlier flow. */
@@ -156,10 +227,13 @@ function handleFlowEvent(event: FlowLifecycleEvent): void {
   if (!productionId) return;
   const t = tracked.get(productionId)!;
   if (event.kind === 'error') {
-    const error = truncateText(scrubSecrets(event.error), MAX_ERROR_LENGTH);
-    t.lastError = error;
-    const block = event.source?.split(':')[0];
-    if (block) void classifyPipelineError(productionId, t, block, error, Date.now());
+    const seq = (t.errorSeq ?? 0) + 1;
+    t.errorSeq = seq;
+    // Scrubbed with what is known now; re-scrubbed by value once the
+    // production's own secrets are loaded (handlePipelineError).
+    t.lastError = scrubPipelineError(event.error, t.secrets);
+    const block = event.source?.split(':')[0] || undefined;
+    void handlePipelineError(productionId, t, block, event.error, seq, Date.now());
     return;
   }
   if (event.kind === 'state' && event.state.toLowerCase() === 'playing') return;
@@ -179,33 +253,66 @@ async function loadFlowBlocks(productionId: string, flowId: string): Promise<Flo
       (await stromFlows()).get(flowId),
     ]);
     const inputBlockIds = (flow.blocks ?? []).map((b) => b.id).filter((id) => id.startsWith('b-input-'));
-    return { ...(doc.mixerBlockId ? { mixerBlockId: doc.mixerBlockId } : {}), inputBlockIds };
+    // The output block map of THIS run only (issue #701, spec §4.1).
+    const outputBlocks = doc.stromFlowId === flowId ? doc.outputBlocks : undefined;
+    if (!outputBlocks) {
+      // OQ-8: a run activated before this image has no map — no attribution until its next activation.
+      logger().info({ productionId, stromFlowId: flowId }, '[flow-health] No output block map for this run — output errors are attributed from its next activation');
+    }
+    return {
+      ...(doc.mixerBlockId ? { mixerBlockId: doc.mixerBlockId } : {}),
+      inputBlockIds,
+      ...(outputBlocks ? { outputBlocks } : {}),
+      outputAssignments: doc.outputAssignments,
+      secrets: await collectProductionSecrets(doc),
+    };
   } catch (err) {
     logger().debug({ errMsg: err instanceof Error ? err.message : String(err), productionId, flowId }, '[flow-health] cannot read the flow\'s blocks — will retry on the next PipelineError');
     return undefined;
   }
 }
 
-/**
- * Record a PipelineError from `block` and, when it shows the whole flow failed
- * (the vision mixer, or every live input within {@link INPUT_ERROR_WINDOW_MS}
- * when the flow has at least two),
- * schedule the end of the production. Never throws.
- */
-async function classifyPipelineError(productionId: string, t: Tracked, block: string, error: string, at: number): Promise<void> {
-  if (block.startsWith('b-input-')) {
-    t.inputErrors ??= new Map();
-    t.inputErrors.set(block, { at, error });
-  }
-  if (t.fatalError) return;
+/** The flow's blocks, loaded once per tracked flow; a failed load is retried on the next call. */
+function flowBlocks(productionId: string, t: Tracked): Promise<FlowBlocks | undefined> {
   if (!t.blocks) {
     const load = loadFlowBlocks(productionId, t.flowId);
     t.blocks = load;
     void load.then((b) => { if (!b && t.blocks === load) t.blocks = undefined; });
   }
-  const blocks = await t.blocks;
-  if (!blocks || tracked.get(productionId) !== t || t.fatalError) return;
+  return t.blocks;
+}
 
+/**
+ * Handle one PipelineError (`raw`, unscrubbed: never stored or logged as is):
+ * re-scrub it by value once the production's secrets are known, then apply the
+ * fatal rules (#697, #699) and, unless they ended the production, attribute
+ * it to an output part (issue #701). Never throws.
+ */
+async function handlePipelineError(productionId: string, t: Tracked, block: string | undefined, raw: string, seq: number, at: number): Promise<void> {
+  let inputEntry: { at: number; error: string } | undefined;
+  if (block?.startsWith('b-input-')) {
+    inputEntry = { at, error: t.lastError ?? '' };
+    t.inputErrors ??= new Map();
+    t.inputErrors.set(block, inputEntry);
+  }
+  const blocks = await flowBlocks(productionId, t);
+  if (!blocks || tracked.get(productionId) !== t) return;
+  t.secrets = blocks.secrets;
+  const error = scrubPipelineError(raw, blocks.secrets);
+  if (t.errorSeq === seq) t.lastError = error;
+  if (inputEntry) inputEntry.error = error;
+  if (!block) return;
+  classifyPipelineError(productionId, t, block, error, blocks);
+  attributeOutputError(productionId, t, block, error, at, blocks);
+}
+
+/**
+ * When a PipelineError from `block` shows the whole flow failed (the vision
+ * mixer, or every live input within {@link INPUT_ERROR_WINDOW_MS} when the
+ * flow has at least two), schedule the end of the production.
+ */
+function classifyPipelineError(productionId: string, t: Tracked, block: string, error: string, blocks: FlowBlocks): void {
+  if (t.fatalError) return;
   let fatalError: string | undefined;
   if (blocks.mixerBlockId && block === blocks.mixerBlockId) {
     fatalError = error;
@@ -222,6 +329,73 @@ async function classifyPipelineError(productionId: string, t: Tracked, block: st
   t.fatalError = fatalError;
   logger().warn({ productionId, stromFlowId: t.flowId, block, endedError: fatalError }, '[flow-health] PipelineError shows the Strom flow failed — ending the production shortly');
   scheduleFatalCheck(productionId, t, PIPELINE_ERROR_DEBOUNCE_MS);
+}
+
+/**
+ * Attribute a (scrubbed) PipelineError from `block` to the output part(s) the
+ * block belongs to or feeds, by exact id in `outputBlocks` (issue #701, spec
+ * §4.3). A new `(outputId, mixerInput)` entry is persisted and broadcast; a
+ * repeat updates `lastAt`, `count` and `error` in memory only. Skipped once
+ * the production is ending (`fatalError`): the stop clears everything.
+ */
+function attributeOutputError(productionId: string, t: Tracked, block: string, error: string, at: number, blocks: FlowBlocks): void {
+  if (t.fatalError || !blocks.outputBlocks) return;
+  const refs = blocks.outputBlocks[block];
+  if (!refs || refs.length === 0) {
+    logger().debug({ productionId, block }, '[flow-health] PipelineError from a block that is not an output part — not attributed');
+    return;
+  }
+  t.outputErrors ??= new Map();
+  const when = new Date(at).toISOString();
+  const created: OutputError[] = [];
+  for (const ref of refs) {
+    const key = outputPartKey(ref);
+    const existing = t.outputErrors.get(key);
+    if (existing) {
+      existing.lastAt = when;
+      existing.count += 1;
+      existing.error = error;
+      continue;
+    }
+    const entry: OutputError = {
+      outputId: ref.outputId,
+      outputType: ref.outputType,
+      outputName: ref.outputName,
+      mixerInput: ref.mixerInput,
+      sourceId: ref.sourceId,
+      sourceName: ref.sourceName,
+      state: 'error',
+      firstAt: when,
+      lastAt: when,
+      count: 1,
+      error,
+    };
+    t.outputErrors.set(key, entry);
+    created.push(entry);
+  }
+  if (created.length === 0) return;
+  for (const e of created) {
+    // Never the error text here: the scrubbed text is in the entry, the raw one nowhere.
+    logger().warn({ productionId, stromFlowId: t.flowId, outputId: e.outputId, mixerInput: e.mixerInput, block }, '[flow-health] An output part reported a PipelineError — the production keeps running');
+  }
+  persistOutputErrors(productionId, t);
+  emitProductionStatus({ _id: productionId, status: 'active', stromFlowId: t.flowId, outputAssignments: blocks.outputAssignments });
+}
+
+/**
+ * Persist the current `outputErrors` (spec §4.2, OQ-1): serialised per flow,
+ * and skipped unless the fresh doc is still `active` on this flow and the flow
+ * is still tracked, so a late write never brings errors back after a stop.
+ */
+function persistOutputErrors(productionId: string, t: Tracked): void {
+  t.outputErrorWrites = (t.outputErrorWrites ?? Promise.resolve())
+    .then(() => mutateProductionDoc(productionId, (doc) => {
+      if (tracked.get(productionId) !== t || doc.status !== 'active' || doc.stromFlowId !== t.flowId) return null;
+      return { ...doc, outputErrors: listOutputErrors(t) };
+    }))
+    .catch((err: unknown) => {
+      logger().warn({ errMsg: err instanceof Error ? err.message : String(err), productionId }, '[flow-health] Could not persist the output errors — kept in memory');
+    });
 }
 
 /** End the production `delayMs` from now through {@link checkFlow} (`pipeline-error`). */
@@ -269,6 +443,8 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
     if (via !== 'pipeline-error' && !confirmed && !(await flowStopped(flowId))) return;
     if (!stillOurs(productionId, flowId)) return;
     if (!isDbConnected()) return;
+    // Let a PipelineError still being scrubbed by value finish first (endedError, issue #701).
+    if (t.blocks) await t.blocks;
     const doc = await getDb().get(productionId) as ProductionDoc;
     if (!stillOurs(productionId, flowId)) return;
     if (doc.status !== 'active' || doc.stromFlowId !== flowId) {
@@ -330,14 +506,41 @@ async function seedActiveProductions(): Promise<void> {
     // findTrusted: literal selector written here, no request data (#257)
     const result = await getDb().findTrusted({
       selector: { type: 'production', status: 'active' },
-      fields: ['_id', 'stromFlowId'],
+      fields: ['_id', 'stromFlowId', 'outputErrors'],
     });
-    const docs = Array.isArray(result?.docs) ? result.docs as Array<{ _id: string; stromFlowId?: string }> : [];
+    const docs = Array.isArray(result?.docs) ? result.docs as Array<{ _id: string; stromFlowId?: string; outputErrors?: unknown }> : [];
     for (const doc of docs) {
-      if (doc.stromFlowId && !tracked.has(doc._id)) trackProductionFlow(doc._id, doc.stromFlowId);
+      if (!doc.stromFlowId) continue;
+      if (!tracked.has(doc._id)) trackProductionFlow(doc._id, doc.stromFlowId);
+      // The output errors persisted before an open-live restart (spec §4.2):
+      // also when reconcile tracked the same flow first.
+      const t = tracked.get(doc._id);
+      if (t && t.flowId === doc.stromFlowId && !t.outputErrors?.size) seedOutputErrors(t, doc.outputErrors);
     }
   } catch (err) {
     logger().warn({ err }, '[flow-health] Failed to seed active productions — tracking starts with the next activation');
+  }
+}
+
+/** Load persisted `outputErrors` entries into `t`; malformed entries are skipped. */
+function seedOutputErrors(t: Tracked, stored: unknown): void {
+  if (!Array.isArray(stored)) return;
+  for (const e of stored as Array<Partial<OutputError> | null>) {
+    if (!e || typeof e.outputId !== 'string' || typeof e.firstAt !== 'string' || typeof e.error !== 'string') continue;
+    const entry: OutputError = {
+      outputId: e.outputId,
+      outputType: e.outputType!,
+      outputName: typeof e.outputName === 'string' ? e.outputName : e.outputId,
+      mixerInput: typeof e.mixerInput === 'string' ? e.mixerInput : null,
+      sourceId: typeof e.sourceId === 'string' ? e.sourceId : null,
+      sourceName: typeof e.sourceName === 'string' ? e.sourceName : null,
+      state: e.state === 'stopped' ? 'stopped' : 'error',
+      firstAt: e.firstAt,
+      lastAt: typeof e.lastAt === 'string' ? e.lastAt : e.firstAt,
+      count: typeof e.count === 'number' && e.count >= 1 ? e.count : 1,
+      error: e.error,
+    };
+    (t.outputErrors ??= new Map()).set(outputPartKey(entry), entry);
   }
 }
 

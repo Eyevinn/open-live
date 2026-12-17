@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
   RecorderType, ActiveInputRecording, RecordingAudioTrack, TamsCaptureRun, OutputFeeds, ProductionSourceAssignment,
+  OutputBlockRef,
 } from '../db/types.js';
 import { getSourcesDb, getGraphicsDb } from '../db/index.js';
 import { deserializeClipReference } from './clip-reference.js';
@@ -142,6 +143,57 @@ export interface ActivationResult {
    * Absent when no input selects a stream.
    */
   audioMapInputs?: AudioMapInput[];
+  /**
+   * Every block/element id this activation built for an output part (an
+   * output, the program recording, one input recording, one TAMS flow) or for
+   * a helper feeding it, mapped to the part(s) it belongs to (issue #701, spec
+   * output-failure-reporting.md §4.1). Full ids, never the slug; an owning
+   * block maps to exactly one ref, a helper (`Enc PGM`, `Enc View`, encoders,
+   * queues) to every part it feeds. Persisted as `ProductionDoc.outputBlocks`.
+   */
+  outputBlocks: Record<string, OutputBlockRef[]>;
+}
+
+/** The fixed `outputName` of the virtual `__whep__` output, which has no OutputDoc (issue #701). */
+export const VIRTUAL_WHEP_OUTPUT_NAME = 'WHEP Output';
+
+/** Key of one output part: `(outputId, mixerInput)`. */
+function outputPartKey(ref: Pick<OutputBlockRef, 'outputId' | 'mixerInput'>): string {
+  return `${ref.outputId}\n${ref.mixerInput ?? ''}`;
+}
+
+/** Map `id` to `ref` in `map`, once per output part. */
+function addOutputBlock(map: Record<string, OutputBlockRef[]>, id: string, ref: OutputBlockRef): void {
+  const refs = (map[id] ??= []);
+  if (!refs.some((r) => outputPartKey(r) === outputPartKey(ref))) refs.push(ref);
+}
+
+/**
+ * Map the template's shared encoders to the output parts they feed (issue
+ * #701, spec §4.1): `Enc PGM` → every part whose owning block has a link from
+ * it (program recorder, RTMP, SRT); `Enc View` → every `whep` output linked
+ * from it. Guest returns and the template `PGM Output` also consume `Enc View`
+ * but are not output parts, so they are not in `map` and are not listed.
+ */
+function mapSharedEncoders(flow: FlowTopology, map: Record<string, OutputBlockRef[]>): void {
+  for (const name of ['Enc PGM', 'Enc View']) {
+    const enc = flow.blocks.find(
+      (b) =>
+        (b as Record<string, unknown>)['block_definition_id'] === 'builtin.videoenc' &&
+        (b as Record<string, unknown>)['name'] === name,
+    ) as Record<string, unknown> | undefined;
+    if (!enc) continue;
+    const encId = enc['id'] as string;
+    for (const link of flow.links) {
+      const l = link as Record<string, unknown>;
+      if (((l['from'] as string | undefined) ?? '').split(':')[0] !== encId) continue;
+      const target = ((l['to'] as string | undefined) ?? '').split(':')[0]!;
+      for (const ref of map[target] ?? []) {
+        if (name === 'Enc View' && ref.outputType !== 'whep') continue;
+        addOutputBlock(map, encId, ref);
+      }
+    }
+  }
 }
 
 /** Optional inputs of {@link activateStromFlow}. */
@@ -1391,6 +1443,10 @@ export async function activateStromFlow(
   let recorderOutputId: string | undefined;
   let recorderOutputDir: string | undefined;
   let outputBlockIndex = 0;
+  // Block/element id → output part(s) (issue #701, spec §4.1).
+  const outputBlocks: Record<string, OutputBlockRef[]> = {};
+  // Output id slugs used in this flow: a repeat gets a suffix (spec §4.1 slug collision guard).
+  const usedSlugs = new Set<string>();
   if (outputDocs && outputDocs.length > 0) {
     for (const storedOutputDoc of outputDocs) {
       // SRT output URLs are stored with the passphrase encrypted (encv1:…, issue
@@ -1402,8 +1458,21 @@ export async function activateStromFlow(
       // Sanitize the output doc ID for use in block/endpoint IDs: strip non-alphanumeric chars,
       // take the last 8 chars. This matters for '__whep__' (virtual) which contains underscores
       // that Strom may reject in endpoint_id.
-      const idSlug = outputDoc._id.replace(/[^a-z0-9]/gi, '').slice(-8) || 'out';
+      // Two outputs whose ids end in the same 8 alphanumerics would get the same
+      // block id: the repeat gets `-<outputBlockIndex>` appended (issue #701).
+      const baseSlug = outputDoc._id.replace(/[^a-z0-9]/gi, '').slice(-8) || 'out';
+      let idSlug = baseSlug;
+      for (let n = outputBlockIndex; usedSlugs.has(idSlug); n++) idSlug = `${baseSlug}-${n}`;
+      usedSlugs.add(idSlug);
       const blockId = `b-out-${idSlug}-${endpointSuffix}`;
+      const outputRef: OutputBlockRef = {
+        outputId: outputDoc._id,
+        outputType: outputDoc.outputType,
+        outputName: outputDoc._id === '__whep__' ? VIRTUAL_WHEP_OUTPUT_NAME : outputDoc.name,
+        mixerInput: null,
+        sourceId: null,
+        sourceName: null,
+      };
       if (outputDoc.outputType === 'recording') {
         // VOD recording: emit a single recorder block that writes local
         // segments in Strom. open-live uploads them to object storage while
@@ -1453,6 +1522,7 @@ export async function activateStromFlow(
           });
           if (pgmFeedPad) flow.links.push({ from: pgmFeedPad, to: `${blockId}:video_in_0` });
           if (mainAudioSource) flow.links.push({ from: mainAudioSource, to: `${blockId}:audio_in_0` });
+          addOutputBlock(outputBlocks, blockId, outputRef);
           recorderBlockId = blockId;
           recorderType = 'liverecorder';
           recorderOutputId = outputDoc._id;
@@ -1496,7 +1566,9 @@ export async function activateStromFlow(
           });
           flow.links.push({ from: mainAudioSource, to: `${audioEncId}:audio_in` });
           flow.links.push({ from: `${audioEncId}:encoded_out`, to: `${blockId}:audio_in_0` });
+          addOutputBlock(outputBlocks, audioEncId, outputRef);
         }
+        addOutputBlock(outputBlocks, blockId, outputRef);
         recorderBlockId = blockId;
         recorderType = 'recorder';
         recorderOutputId = outputDoc._id;
@@ -1533,6 +1605,7 @@ export async function activateStromFlow(
           }
         }
         whepOutputEntries.push({ outputId: outputDoc._id, endpointId });
+        addOutputBlock(outputBlocks, blockId, outputRef);
         outputBlockIndex++;
       } else if (outputDoc.outputType === 'rtmp') {
         // RTMP multi-destination (spec: rtmp-multi-destination.md, ADR-004).
@@ -1561,6 +1634,7 @@ export async function activateStromFlow(
         outputBlockIndex++;
         if (pgmFeedPad) flow.links.push({ from: pgmFeedPad, to: `${blockId}:video_in` });
         if (mainAudioSource) flow.links.push({ from: mainAudioSource, to: `${blockId}:audio_in` });
+        addOutputBlock(outputBlocks, blockId, outputRef);
       } else if (outputDoc.outputType === 'tams') {
         // A tams output is not an output block on the program feed: its TAMS
         // blocks are built from the output's settings and the assignment's
@@ -1585,6 +1659,7 @@ export async function activateStromFlow(
         outputBlockIndex++;
         if (pgmFeedPad) flow.links.push({ from: pgmFeedPad, to: `${blockId}:video_in` });
         if (mainAudioSource) flow.links.push({ from: mainAudioSource, to: `${blockId}:audio_in_0` });
+        addOutputBlock(outputBlocks, blockId, outputRef);
       }
     }
   }
@@ -1603,6 +1678,8 @@ export async function activateStromFlow(
   // capsfilter is needed (#588, which removed the #569 workaround). On an
   // older GPU Strom the input files come out audio-only.
   const inputRecorders: ActiveInputRecording[] = [];
+  // The recording output the input recordings belong to (issue #701).
+  const recordingOutputDoc = recorderOutputId ? outputDocs?.find((o) => o._id === recorderOutputId) : undefined;
   {
     const plan = planInputRecordings(
       liveAssignments,
@@ -1668,8 +1745,10 @@ export async function activateStromFlow(
       // A multi-track input (issue #682): each further track through its own
       // leaky queue into its own recorder track, so one stalled track drops
       // from the file rather than back-pressuring the mixers.
+      const trackQueueIds: string[] = [];
       for (let p = 1; p < tap.audio.length; p++) {
         const trackQueueId = `e-inrec-aq-${n}-t${p}-${endpointSuffix}`;
+        trackQueueIds.push(trackQueueId);
         flow.elements.push({ id: trackQueueId, element_type: 'queue', properties: { ...leakyQueue }, position: [COL_INREC - 200, tap.y + 60 + 40 * p] });
         flow.links.push(
           { from: tap.audio[p]!, to: `${trackQueueId}:sink` },
@@ -1677,10 +1756,22 @@ export async function activateStromFlow(
         );
       }
       const source = sourceMap.get(assignment.sourceId) ?? (VIRTUAL_SOURCES[assignment.sourceId] as SourceDoc | undefined);
+      const sourceName = multiviewLabels.get(assignment.mixerInput) ?? source?.name ?? assignment.mixerInput;
+      if (recordingOutputDoc) {
+        const inputRef: OutputBlockRef = {
+          outputId: recordingOutputDoc._id,
+          outputType: recordingOutputDoc.outputType,
+          outputName: recordingOutputDoc.name,
+          mixerInput: assignment.mixerInput,
+          sourceId: assignment.sourceId,
+          sourceName,
+        };
+        for (const id of [vqId, aqId, ...trackQueueIds, vencId, recId]) addOutputBlock(outputBlocks, id, inputRef);
+      }
       inputRecorders.push({
         mixerInput: assignment.mixerInput,
         sourceId: assignment.sourceId,
-        sourceName: multiviewLabels.get(assignment.mixerInput) ?? source?.name ?? assignment.mixerInput,
+        sourceName,
         streamType,
         recorderBlockId: recId,
         outputDir,
@@ -1751,6 +1842,8 @@ export async function activateStromFlow(
 
   // All outputs are wired: drop Enc PGM if none of them feeds from it (#684).
   dropUnusedEncPgm(flow);
+  // ...and map the shared encoders to the output parts they feed (issue #701).
+  mapSharedEncoders(flow, outputBlocks);
 
   // Compute encoder block positions — shared by loudness block and group drain placement.
   const encBlocks = flow.blocks.filter(
@@ -1811,6 +1904,8 @@ export async function activateStromFlow(
   // from that assignment's `feeds`; read only when one is assigned and asks
   // for something.
   let tamsParts: TamsFlowParts | null = null;
+  // Each captured input's name (multiview label), for its output part (issue #701).
+  const tamsInputNames = new Map<string, string>();
   let tamsConnection: TamsBlockConnection | null = null;
   let tamsConnectionId: string | null = null;
   const tamsOutput = selectTamsOutput(production, outputDocs);
@@ -1871,6 +1966,7 @@ export async function activateStromFlow(
             ...(audioTracks ? { audioTracks } : {}),
           };
         });
+        for (const inp of inputs) tamsInputNames.set(inp.mixerInput, inp.name);
         if (program || inputs.length > 0) {
           tamsConnection = resolved.connection;
           tamsConnectionId = resolved.connectionId;
@@ -2034,6 +2130,22 @@ export async function activateStromFlow(
     });
   }
 
+  // Every id of each TAMS flow in the running flow → that flow's output part
+  // (issue #701). None when the §4.6 fallback dropped the TAMS blocks.
+  if (tamsParts && tamsOutput) {
+    tamsParts.flows.forEach((f, i) => {
+      const ref: OutputBlockRef = {
+        outputId: tamsOutput.output._id,
+        outputType: tamsOutput.output.outputType,
+        outputName: tamsOutput.output.name,
+        mixerInput: f.mixerInput,
+        sourceId: f.sourceId,
+        sourceName: f.mixerInput !== null ? tamsInputNames.get(f.mixerInput) ?? null : null,
+      };
+      for (const id of tamsParts!.flowIds[i] ?? []) addOutputBlock(outputBlocks, id, ref);
+    });
+  }
+
   const tamsCaptureRun: TamsCaptureRun | undefined = tamsParts && tamsConnectionId && tamsOutput
     ? {
         outputId: tamsOutput.output._id,
@@ -2073,6 +2185,7 @@ export async function activateStromFlow(
     ...(tamsCaptureRun ? { tamsCaptureRun } : {}),
     ...(tamsKeyRecorded ? { tamsCredentialKey: flowId } : {}),
     ...(audioMapInputs.length > 0 ? { audioMapInputs } : {}),
+    outputBlocks,
   };
 }
 

@@ -55,3 +55,23 @@ export function scrubbedErrorMessage(err: unknown, extra: ReadonlyArray<string |
   const msg = err instanceof Error ? err.message : String(err);
   return scrubSecrets(msg, extra);
 }
+
+/**
+ * Scrub secrets from free text BY PATTERN (issue #701, spec
+ * output-failure-reporting.md §5, layer 2): defence in depth for upstream
+ * error texts (a Strom PipelineError quoting a sink's URI) when the secret
+ * value itself is not known. Replaces
+ *  - URL userinfo (`scheme://user:pass@host`) with `[REDACTED]@`;
+ *  - `passphrase=<value>` and `streamid=<value>` with `<name>=[REDACTED]`;
+ *  - the path and query of every `rtmp://` / `rtmps://` URL with
+ *    `/[REDACTED]`, keeping scheme and host (the stream key is in the path).
+ * Plain string/RegExp work, no parsing library on untrusted input.
+ */
+export function scrubUrlSecrets(msg: string): string {
+  return msg
+    // Userinfo may itself hold '/' or brackets: over-redact rather than leave half a password.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s@"'<>]+@/gi, `$1${SCRUBBED}@`)
+    // Up to the next parameter or whitespace: a value is never cut short at a bracket.
+    .replace(/\b(passphrase|streamid)=[^&\s"'<>]*/gi, (_m, name: string) => `${name}=${SCRUBBED}`)
+    .replace(/\b(rtmps?:\/\/[^\s/?#"'<>()]+)[/?#][^\s"'<>()]*/gi, `$1/${SCRUBBED}`);
+}

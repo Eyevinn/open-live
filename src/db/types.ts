@@ -338,13 +338,59 @@ export interface RtmpDestination {
 /**
  * Output health surfaced to single-source downstream consumers (issue #255).
  *
- * The enum shape is future-proofed to include `degraded`, but only
- * `healthy | down | unknown` are ever derived/emitted today — Strom exposes no
- * per-output liveness signal to populate `degraded` truthfully (spec §2 / OQ-2).
- * `unknown` is also the absent-value semantics: an omitted `status` is
- * equivalent to `unknown`.
+ * `degraded` (issue #701, spec output-failure-reporting.md §3.2): the output is
+ * assigned to an `active` production with a running flow, and at least one
+ * {@link OutputError} exists for it (program feed or any input feed). It
+ * resolves `production-lifecycle-health.md` OQ-2. `unknown` is also the
+ * absent-value semantics: an omitted `status` is equivalent to `unknown`.
  */
 export type OutputStatus = 'healthy' | 'degraded' | 'down' | 'unknown';
+
+/**
+ * One output part (an output, the program recording, one input recording, one
+ * TAMS flow) that reported a Strom PipelineError while the production runs
+ * (issue #701, spec output-failure-reporting.md §3.1). One entry per
+ * `(outputId, mixerInput)` per activation. Returned as `outputErrors`.
+ */
+export interface OutputError {
+  /** OutputDoc._id; '__whep__' for the virtual WHEP output. */
+  outputId: string;
+  outputType: OutputType;
+  /** OutputDoc.name at activation. */
+  outputName: string;
+  /** null = the program feed; else the STORED mixer input (e.g. 'video_in_3'), never the compacted Strom pad. */
+  mixerInput: string | null;
+  /** The input's source; null for the program feed. */
+  sourceId: string | null;
+  /** Multiview label at activation; null for program. */
+  sourceName: string | null;
+  /**
+   * 'error' — Strom reported a PipelineError from this part. 'stopped' is
+   * RESERVED for the Eyevinn/strom#1423 follow-up and never emitted yet.
+   */
+  state: 'error' | 'stopped';
+  /** First error for this part in this activation (ISO 8601 UTC). */
+  firstAt: string;
+  /** Newest error for this part (ISO 8601 UTC). */
+  lastAt: string;
+  /** PipelineErrors attributed to this part in this activation (>= 1). */
+  count: number;
+  /** Newest error text: secrets scrubbed, at most 500 characters. */
+  error: string;
+}
+
+/**
+ * The output part a flow block/element belongs to or feeds (issue #701, spec
+ * output-failure-reporting.md §4.1). Values of `ProductionDoc.outputBlocks`.
+ */
+export interface OutputBlockRef {
+  outputId: string;
+  outputType: OutputType;
+  outputName: string;
+  mixerInput: string | null;
+  sourceId: string | null;
+  sourceName: string | null;
+}
 
 export interface OutputDoc {
   _id: string;           // "output-{uuid}"
@@ -1536,6 +1582,21 @@ export interface ProductionDoc {
   gpuHours?: Record<string, number>;
   /** What this activation built for TAMS capture (spec §5.1). INTERNAL parts stripped from responses. */
   tamsCaptureRun?: TamsCaptureRun;
+  /**
+   * A block/element id of the running flow → the output parts it belongs to or
+   * feeds (issue #701, spec output-failure-reporting.md §4.1). Written by the
+   * activation in the same write as the other block-id maps, cleared by every
+   * stop path. INTERNAL: stripped from every production response
+   * (`toProductionView`). Holds no secret (names and ids only).
+   */
+  outputBlocks?: Record<string, OutputBlockRef[]>;
+  /**
+   * Output parts that reported a PipelineError in this activation (issue #701,
+   * spec §4.2). Persisted by flow-health only when an entry is first created;
+   * the in-memory state of flow-health is authoritative and is what responses
+   * return. Cleared by every stop path and by the next activation.
+   */
+  outputErrors?: OutputError[];
   /** Strom PAT keys this production owns (spec §5.1, §6). INTERNAL: never returned. */
   tamsCredentialKeys?: TamsCredentialKey[];
   createdAt: string;

@@ -540,6 +540,37 @@ describe('blocks (spec §4.5, ADR-015 A11, A12, A14)', () => {
   });
 });
 
+describe('output error attribution: TAMS ids in outputBlocks (issue #703, output-failure-reporting.md §4.1)', () => {
+  it('every queue, encoder and TAMS Output of a TAMS flow maps to that flow\'s output part', async () => {
+    const { strom, created } = makeStrom();
+    const res = await activate(makeProduction(), strom);
+    const flow = created[0]!;
+    const output = { outputId: TAMS_OUTPUT_ID, outputType: 'tams', outputName: 'Replay' };
+    const tamsIds = [...flow.blocks.map((b) => String(b['id'])), ...flow.elements.map((e) => String(e['id']))].filter(isTams);
+    expect(tamsIds.length).toBeGreaterThan(0);
+    for (const id of tamsIds) {
+      const refs = res.outputBlocks[id];
+      expect(refs, id).toHaveLength(1);
+      const iso = /^[be]-tams-(?:[a-z]+-)?(\d+)-/.exec(id);
+      if (id.includes('-tams-pgm-')) {
+        expect(refs![0]).toEqual({ ...output, mixerInput: null, sourceId: null, sourceName: null });
+      } else {
+        expect(iso, id).not.toBeNull();
+        const mixerInput = `video_in_${iso![1]}`;
+        expect(refs![0]).toMatchObject({ ...output, mixerInput, sourceId: mixerInput === 'video_in_0' ? 'src-cam1' : 'src-cam2' });
+        expect(typeof refs![0]!.sourceName).toBe('string');
+      }
+    }
+    expect(res.outputBlocks[res.tamsCaptureRun!.flows[0]!.blockId]![0]).toMatchObject({ mixerInput: null });
+  });
+
+  it('the start fallback without TAMS blocks maps no TAMS id', async () => {
+    const { strom } = makeStrom({ startFails: 1 });
+    const res = await activate(makeProduction(), strom);
+    expect(Object.keys(res.outputBlocks).filter(isTams)).toEqual([]);
+  });
+});
+
 describe('PAT push (spec §4.6 step 1, consult req. 2, 6, 9)', () => {
   it('records the key BEFORE the PUT, then pushes { pat } for the flow id only', async () => {
     const order: string[] = [];

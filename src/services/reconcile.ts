@@ -137,6 +137,9 @@ export async function reconcileProductionStatuses(
           // retired, as on deactivate (OL-81 #648, spec tams-capture.md §4.6).
           tamsCaptureRun: undefined,
           tamsCredentialKeys: retireActiveTamsKeys(doc.tamsCredentialKeys),
+          // Output error attribution (issue #701, spec output-failure-reporting.md §4): over with the flow.
+          outputBlocks: undefined,
+          outputErrors: undefined,
           updatedAt: new Date().toISOString(),
         } as ProductionDoc);
         log.info({ productionId: doc._id, status: nextStatus }, '[reconcile] Reset stale production');
