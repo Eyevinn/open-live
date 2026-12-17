@@ -1011,3 +1011,23 @@ second, `flow-error` deactivation. The explicit deactivate is additionally cover
 shared Strom event socket while any production is active, so a test that asserts
 `recorderEventSubscriberCount()` or leaves a production active across tests must
 account for it (`__resetFlowHealthForTests()`).
+
+## Output errors are attributed by `outputBlocks`, never by slug
+
+A Strom `PipelineError` from an output, a recording or a TAMS capture is shown as an
+`outputErrors` entry and a `degraded` output (issue #701, spec
+`docs/specs/output-failure-reporting.md`, ADR-016). Attribution is an exact lookup of the error's
+block id (the `source` prefix before the first `:`) in `ProductionDoc.outputBlocks`, which the flow
+generator writes at activation. Never match back from the `b-out-<idSlug>-…` id: `idSlug` is only
+the last 8 alphanumerics of the output id and cannot name helpers, input recorders or TAMS blocks.
+So **a new block or element the generator builds for an output part must be added to
+`outputBlocks`** (`addOutputBlock` in `flow-generator.ts`, `TamsFlowParts.flowIds` in
+`tams-flow.ts`), or its errors are silently not shown. A shared helper maps to every part it
+feeds (`mapSharedEncoders`: `Enc PGM` → recorder/RTMP/SRT, `Enc View` → WHEP outputs only).
+`outputBlocks` is internal: `toProductionView` strips it, and both fields are cleared by
+`deactivatedDoc`, the activation-failure reset and the activation write. REST, `PRODUCTION_STATUS`
+and the WS connect snapshot all read flow-health's in-memory `outputErrorsFor()`; the doc copy is
+written only when an entry is first created and is read back only by `seedActiveProductions()` after
+a restart. Every `PipelineError` text (also `lastError`/`endedError`) goes through
+`scrubPipelineError()` — `scrubUrlSecrets` + the production's own secret values
+(`collectProductionSecrets`) + the instance secrets — before the 500-character cut, never after it.

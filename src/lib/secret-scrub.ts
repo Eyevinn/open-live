@@ -55,3 +55,52 @@ export function scrubbedErrorMessage(err: unknown, extra: ReadonlyArray<string |
   const msg = err instanceof Error ? err.message : String(err);
   return scrubSecrets(msg, extra);
 }
+
+/**
+ * Scrub secrets from free text BY PATTERN (issue #701, spec
+ * output-failure-reporting.md §5, layer 2): defence in depth for upstream
+ * error texts (a Strom PipelineError quoting a sink's URI) when the secret
+ * value itself is not known. Replaces, in this order:
+ *  1. `passphrase=<value>` and `streamid=<value>` with `<name>=[REDACTED]`;
+ *  2. the path and query of every `rtmp://` / `rtmps://` URL with
+ *     `/[REDACTED]`, keeping scheme and host (the stream key is in the path);
+ *  3. URL userinfo (`scheme://user:pass@host`, up to the last `@` of the
+ *     token) with `[REDACTED]@`.
+ *
+ * The order matters. The userinfo rule runs to an `@` and may cross a `/` (a
+ * password may hold one), so run first it would read an `@` inside a
+ * stream key or a passphrase as the end of a userinfo, redact the host and
+ * the head of the secret and leave its tail (`rtmp://host/app/ab@cdef` →
+ * `rtmp://[REDACTED]@cdef`, #705 review). Rules 1 and 2 remove every `@` that
+ * belongs to a query value or an RTMP path first. The RTMP rule takes an
+ * optional userinfo before the host only if it holds no `/`, so a key with an
+ * `@` never shifts the host; rule 3 then redacts that userinfo
+ * (`rtmp://[REDACTED]@host/[REDACTED]`).
+ *
+ * A value ends at a character its validator rejects raw: an SRT query value
+ * may hold `!*'()~` but not `&` (`url-validation.ts`), so a
+ * `passphrase=`/`streamid=` value runs to the next `&`, whitespace, `"`, `<`
+ * or `>`; a stream key rejects only whitespace and control characters
+ * (`validateStreamKey`), so an RTMP path runs to the next whitespace or
+ * control character. This over-redacts a closing quote or bracket after the
+ * URL rather than leave the tail of a secret in the text.
+ *
+ * Limits (the by-value layer covers them when the production's secrets are
+ * loaded): a secret quoted outside a URL is not found; a passphrase that the
+ * error text quotes URL-decoded and that holds `&`, `"`, `<`, `>` or
+ * whitespace is cut at that character. This is the only protection when the
+ * production's secret values cannot be loaded (`flow-health`), so it must not
+ * depend on them. Plain string/RegExp work, no parsing library on untrusted
+ * input.
+ */
+export function scrubUrlSecrets(msg: string): string {
+  return msg
+    // Up to the next parameter or whitespace: never cut short at a quote, bracket or '@' the value may hold.
+    .replace(/\b(passphrase|streamid)=[^&\s"<>]*/gi, (_m, name: string) => `${name}=${SCRUBBED}`)
+    // A stream key ends only at whitespace or a control character. The optional
+    // userinfo (up to its last '@') holds no '/', so an '@' in the key is never taken for its end.
+    .replace(/\b(rtmps?:\/\/(?:[^\s/?#]*@)?[^\s/?#@"'<>()]+)[/?#][^\s\x00-\x1f\x7f]*/gi, `$1/${SCRUBBED}`)
+    // Userinfo may itself hold '/', '@' or brackets: up to the LAST '@' of the
+    // token, over-redacting rather than leaving half a password.
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s"'<>]*@/gi, `$1${SCRUBBED}@`);
+}

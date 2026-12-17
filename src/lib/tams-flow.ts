@@ -263,6 +263,13 @@ export interface TamsFlowParts {
   links: Array<{ from: string; to: string }>;
   /** `tamsCaptureRun.flows` for this build. */
   flows: TamsCaptureRun['flows'];
+  /**
+   * Every block/element id built for `flows[i]` (its queues, encoders and the
+   * TAMS Output block), index-aligned with `flows` (issue #701, spec
+   * output-failure-reporting.md §4.1): the flow generator maps each to that
+   * TAMS flow's output part.
+   */
+  flowIds: string[][];
 }
 
 function outputProperties(
@@ -299,7 +306,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
   const sfx = input.endpointSuffix;
   const gop = tamsKeyframeInterval(input.segmentMs, parseFramerate(input.pgmFramerate));
   const venc = { codec: 'h264', bitrate: input.videoBitrateKbps, keyframe_interval: gop };
-  const parts: TamsFlowParts = { blocks: [], elements: [], links: [], flows: [] };
+  const parts: TamsFlowParts = { blocks: [], elements: [], links: [], flows: [], flowIds: [] };
   const { x, rowHeight } = input.position;
   let y = input.position.y;
 
@@ -354,6 +361,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
       position: { x, y },
     });
     parts.flows.push({ role: 'pgm', sourceId: null, mixerInput: null, tamsKey: key, label, blockId: outId });
+    parts.flowIds.push(hasAudio ? [vqId, vencId, aqId, aencId, outId] : [vqId, vencId, outId]);
     y += rowHeight;
   }
 
@@ -367,6 +375,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
     const key = tamsKey(input.productionId, inp.sourceId);
     const label = tamsLabel(input.productionName, inp.name);
     const hasAudio = inp.audioPad !== null;
+    const ids: string[] = [vqId, vencId];
     parts.elements.push({ id: vqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y] });
     parts.blocks.push(
       {
@@ -391,6 +400,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
       multiTrack.forEach((track, p) => {
         const trackAqId = p === 0 ? aqId : `e-tams-aq-${n}-t${p}-${sfx}`;
         const trackAencId = p === 0 ? aencId : `b-tams-aenc-${n}-t${p}-${sfx}`;
+        ids.push(trackAqId, trackAencId);
         parts.elements.push({ id: trackAqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60 + 40 * p] });
         parts.blocks.push({
           id: trackAencId,
@@ -406,6 +416,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
         );
       });
     } else if (hasAudio) {
+      ids.push(aqId, aencId);
       parts.elements.push({ id: aqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60] });
       parts.blocks.push({
         id: aencId,
@@ -440,6 +451,7 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
       position: { x, y },
     });
     parts.flows.push({ role: 'iso', sourceId: inp.sourceId, mixerInput: inp.mixerInput, tamsKey: key, label, blockId: outId });
+    parts.flowIds.push([...ids, outId]);
     y += rowHeight;
   }
 

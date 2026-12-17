@@ -288,6 +288,14 @@ requires either (a) a Strom API addition exposing per-output/per-block liveness,
 confirmation that `whepStreams()`/`FlowStatsResponse.stats` carry usable liveness we can compute
 from. Needs a maintainer/Strom-owner answer before `degraded` can be populated truthfully.
 
+> **Resolved (2026-12-17) by [`output-failure-reporting.md`](output-failure-reporting.md)
+> (issue #701, ADR-016; implemented in #703).** The per-output source is Strom's per-block
+> `PipelineError`, attributed to an output part through the `outputBlocks` map the flow generator
+> records at activation (exact block id, never the slug). An output of a running production reads
+> `degraded` while it has an `outputErrors` entry; `PRODUCTION_STATUS` and the production resource
+> carry the entries. `degraded` is not cleared on recovery (Strom sends no recovery event for a
+> `PipelineError`), only by a stop or the next activation.
+
 ## Risks
 
 - **Back-compat.** The enum widening and the new optional `Output.status` field are additive.
@@ -301,7 +309,8 @@ from. Needs a maintainer/Strom-owner answer before `degraded` can be populated t
   activations stay `inactive`.
 - **Over-claiming output health.** Because per-output health is not truthfully derivable today
   (OQ-2), populating `degraded` prematurely would report health Open Live cannot actually observe.
-  Mitigation: ship only `healthy | down | unknown` until OQ-2 is resolved.
+  Mitigation: ship only `healthy | down | unknown` until OQ-2 is resolved. (OQ-2 is now resolved
+  by `output-failure-reporting.md`; `degraded` is emitted from an attributed `PipelineError`.)
 - **Out-of-scope guardrails (from the issue).** This spec MUST NOT introduce any external
   mixer-command surface (that is #209's automation contract), and MUST NOT introduce a
   rundown/playlist/scheduling engine (that belongs to the proposed Open Playout component). Both

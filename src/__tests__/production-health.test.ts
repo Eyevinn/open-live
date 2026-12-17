@@ -35,7 +35,7 @@ describe('stoppedStatus() — active→ended, never-active→inactive (spec §1)
   });
 });
 
-describe('deriveOutputStatus() — healthy | down | unknown only (spec §2 / OQ-2)', () => {
+describe('deriveOutputStatus() — healthy | degraded | down | unknown (spec §2, output-failure-reporting §3.2)', () => {
   it('healthy when production active and flow running', () => {
     expect(deriveOutputStatus({ stromKnown: true, productionActive: true, flowRunning: true })).toBe('healthy');
   });
@@ -52,7 +52,7 @@ describe('deriveOutputStatus() — healthy | down | unknown only (spec §2 / OQ-
     expect(deriveOutputStatus({ stromKnown: false, productionActive: true, flowRunning: true })).toBe('unknown');
   });
 
-  it('never emits degraded (no verified per-output source today)', () => {
+  it('never emits degraded without an attributed output error', () => {
     const results = [
       deriveOutputStatus({ stromKnown: true, productionActive: true, flowRunning: true }),
       deriveOutputStatus({ stromKnown: true, productionActive: true, flowRunning: false }),
@@ -60,6 +60,15 @@ describe('deriveOutputStatus() — healthy | down | unknown only (spec §2 / OQ-
       deriveOutputStatus({ stromKnown: false, productionActive: false, flowRunning: false }),
     ];
     expect(results).not.toContain('degraded');
+  });
+
+  it('degraded when running with an output error (issue #701, OQ-2 resolved)', () => {
+    expect(deriveOutputStatus({ stromKnown: true, productionActive: true, flowRunning: true, errored: true })).toBe('degraded');
+  });
+
+  it('an output error does not change down or unknown', () => {
+    expect(deriveOutputStatus({ stromKnown: true, productionActive: false, flowRunning: false, errored: true })).toBe('down');
+    expect(deriveOutputStatus({ stromKnown: false, productionActive: true, flowRunning: true, errored: true })).toBe('unknown');
   });
 });
 
@@ -87,6 +96,20 @@ describe('deriveOutputSnapshot() — uniform flow-level status across outputs', 
     expect(snap.map((o) => o.status)).toEqual(['down', 'down']);
   });
 
+  it('marks only the errored output degraded (issue #701)', () => {
+    const snap = deriveOutputSnapshot({
+      outputIds: ['out-1', 'out-2'],
+      stromKnown: true,
+      productionActive: true,
+      flowRunning: true,
+      erroredOutputIds: new Set(['out-1']),
+    });
+    expect(snap).toEqual([
+      { id: 'out-1', status: 'degraded' },
+      { id: 'out-2', status: 'healthy' },
+    ]);
+  });
+
   it('returns an empty snapshot for a production with no outputs', () => {
     expect(
       deriveOutputSnapshot({ outputIds: [], stromKnown: true, productionActive: true, flowRunning: true }),
@@ -104,6 +127,8 @@ describe('buildProductionStatusEvent() — WS lifecycle envelope (spec §3)', ()
       productionId: 'prod-abc',
       status: 'ended',
       outputs: [{ id: 'out-1', status: 'down' }],
+      // Always present, [] when none (issue #701).
+      outputErrors: [],
     });
     // ts is added centrally by broadcast(); seq rides the #209 envelope once it
     // lands — neither is fabricated here.

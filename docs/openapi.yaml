@@ -376,12 +376,80 @@ components:
       type: string
       description: >-
         Derived output health (issue #255). `healthy` = the owning production is
-        active with a running flow; `down` = not running; `unknown` = health
-        could not be determined (or field absent, which is equivalent to
-        `unknown`). `degraded` is reserved in the enum for a future per-output
-        signal and is never emitted today. Clients must ignore unknown enum
-        values (forward-compat).
+        active with a running flow and the output has no `outputErrors` entry;
+        `degraded` (issue #701) = the same, but at least one `outputErrors`
+        entry exists for the output (its program feed or any input feed, e.g.
+        a `recording` output whose input recording errored). Not cleared when
+        the output recovers on its own, only by a stop or the next activation;
+        `down` = not running; `unknown` = health could not be determined (or
+        field absent, which is equivalent to `unknown`). Clients must ignore
+        unknown enum values (forward-compat).
       enum: [healthy, degraded, down, unknown]
+
+    OutputError:
+      type: object
+      description: >-
+        One output part (an output, the program recording, one input recording
+        of a `recording` output, or one TAMS flow of a `tams` output) that
+        reported a Strom pipeline error while the production runs (issue #701,
+        docs/specs/output-failure-reporting.md). At most one entry per
+        (`outputId`, `mixerInput`) per activation; a repeated error updates
+        `lastAt`, `count` and `error`. Ordered by `firstAt`, then `outputId`,
+        then `mixerInput`. A `TamsError` (upload failure) does not create an
+        entry: it is reported by `GET …/tams-status`.
+      required: [outputId, outputType, outputName, mixerInput, sourceId, sourceName, state, firstAt, lastAt, count, error]
+      properties:
+        outputId:
+          type: string
+          description: The output's id; `__whep__` for the virtual WHEP output.
+        outputType:
+          $ref: '#/components/schemas/OutputType'
+        outputName:
+          type: string
+          description: The output's name at activation ("WHEP Output" for `__whep__`).
+        mixerInput:
+          type: string
+          nullable: true
+          description: >-
+            `null` for the program feed; else the stored mixer input
+            (e.g. `video_in_3`) of the input recording or TAMS input flow.
+        sourceId:
+          type: string
+          nullable: true
+          description: The input's source; `null` for the program feed.
+        sourceName:
+          type: string
+          nullable: true
+          description: The input's multiview label at activation; `null` for the program feed.
+        state:
+          type: string
+          enum: [error, stopped]
+          description: >-
+            `error` = Strom reported a pipeline error from this part; it may
+            have recovered. `stopped` is reserved for a contained-failure marker
+            from Strom (Eyevinn/strom#1423) and is not emitted yet. Clients
+            treat an unknown value as `error`.
+        firstAt:
+          type: string
+          format: date-time
+          description: First error for this part in this activation. Stable; identifies the notice.
+        lastAt:
+          type: string
+          format: date-time
+          description: Newest error for this part.
+        count:
+          type: integer
+          minimum: 1
+          description: >-
+            Pipeline errors attributed to this part in this activation. May
+            restart from the persisted value after an open-live restart.
+        error:
+          type: string
+          maxLength: 500
+          description: >-
+            Newest error text, with secrets removed (SRT passphrases, RTMP
+            stream keys and URL paths, URL userinfo, tokens) and cut to 500
+            characters.
 
     ProductionStatus:
       type: string
@@ -711,9 +779,11 @@ components:
             - $ref: '#/components/schemas/OutputStatus'
           description: >-
             Derived output health (issue #255). Read-only; computed on read from
-            the owning production's live flow state, not persisted. Optional —
-            an absent value is equivalent to `unknown`. Never present on a
-            `tams` output.
+            the owning production's live flow state, not persisted. `degraded`
+            when the running production has an `outputErrors` entry for this
+            output (issue #701). Optional — an absent value is equivalent to
+            `unknown`. Never present on a `tams` output (its errors are in the
+            production's `outputErrors`).
         connectionId:
           type: string
           description: >-
@@ -2604,9 +2674,10 @@ components:
           maxLength: 500
           description: >-
             Set with `endedReason: flow-error` (issue #697): the last Strom
-            pipeline error for the flow (secrets scrubbed), or
-            "Media pipeline stopped unexpectedly". Cleared on the next
-            activation.
+            pipeline error for the flow (secrets scrubbed: the production's SRT
+            passphrases, RTMP stream keys and URL paths, URL userinfo and
+            tokens, issue #701), or "Media pipeline stopped unexpectedly".
+            Cleared on the next activation.
         whepEndpoint:
           type: string
           description: Multiview WHEP endpoint URL
@@ -2663,6 +2734,18 @@ components:
             $ref: '#/components/schemas/ActivationWarning'
         tamsCaptureState:
           $ref: '#/components/schemas/TamsCaptureState'
+        outputErrors:
+          type: array
+          readOnly: true
+          description: >-
+            Output parts of the running activation that reported a Strom
+            pipeline error (issue #701). Present only while the production is
+            `active` and at least one part errored; cleared by every stop path
+            and by the next activation. Read-only, derived (in-memory state of
+            the flow-health service, seeded from the doc after an open-live
+            restart). The production keeps running.
+          items:
+            $ref: '#/components/schemas/OutputError'
         tamsCaptureRun:
           type: object
           description: >-

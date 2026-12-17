@@ -6,15 +6,14 @@
  * the idle-watchdog, the startup reconcile, and the WS `PRODUCTION_STATUS`
  * event. See `docs/specs/production-lifecycle-health.md`.
  *
- * Honesty note (spec §2 / OQ-2): Strom exposes only a coarse *flow-level*
- * `running` / `FlowState` signal, not a per-output/per-block liveness signal.
- * We therefore derive only `healthy | down | unknown` from that flow-level
- * signal. The `degraded` value is part of the enum shape (future-proofed for a
- * later per-output signal) but is NEVER emitted here — do not populate it until
- * Strom exposes a per-output health source (OQ-2).
+ * Health is derived from the coarse *flow-level* `running` / `FlowState`
+ * signal (`healthy | down | unknown`), plus the one per-output signal that
+ * exists: a Strom PipelineError attributed to an output part by flow-health
+ * (issue #701, spec output-failure-reporting.md §3.2). That makes a healthy
+ * output `degraded`, which resolves `production-lifecycle-health.md` OQ-2.
  */
 
-import type { ProductionStatus, OutputStatus } from '../db/types.js';
+import type { ProductionStatus, OutputStatus, OutputError } from '../db/types.js';
 
 /**
  * The status a production moves to when its (currently running) flow stops —
@@ -49,19 +48,21 @@ export function stoppedStatus(currentStatus: ProductionStatus): 'ended' | 'inact
  * Derivation (spec §2):
  *  - `healthy` — production `active` AND its flow running (uniformly across all
  *    outputs of a running, playing flow).
+ *  - `degraded` — as `healthy`, but `errored`: at least one `outputErrors`
+ *    entry exists for the output (issue #701, spec output-failure-reporting.md §3.2).
  *  - `down`    — production not active, or flow not running (but Strom state is
  *    known).
  *  - `unknown` — Strom state could not be determined.
- *
- * `degraded` is intentionally never returned (see file header / OQ-2).
  */
 export function deriveOutputStatus(opts: {
   stromKnown: boolean;
   productionActive: boolean;
   flowRunning: boolean;
+  errored?: boolean;
 }): OutputStatus {
   if (!opts.stromKnown) return 'unknown';
-  return opts.productionActive && opts.flowRunning ? 'healthy' : 'down';
+  if (!(opts.productionActive && opts.flowRunning)) return 'down';
+  return opts.errored ? 'degraded' : 'healthy';
 }
 
 /** Per-output health entry carried in a `PRODUCTION_STATUS` snapshot. */
@@ -84,6 +85,8 @@ export interface ProductionStatusEvent {
   productionId: string;
   status: ProductionStatus;
   outputs: OutputStatusEntry[];
+  /** Output parts that reported a pipeline error (issue #701); always present, `[]` when none. */
+  outputErrors: OutputError[];
 }
 
 /** Build a `PRODUCTION_STATUS` event payload (without the `ts` envelope stamp). */
@@ -91,27 +94,32 @@ export function buildProductionStatusEvent(
   productionId: string,
   status: ProductionStatus,
   outputs: OutputStatusEntry[],
+  outputErrors: OutputError[] = [],
 ): ProductionStatusEvent {
-  return { type: 'PRODUCTION_STATUS', productionId, status, outputs };
+  return { type: 'PRODUCTION_STATUS', productionId, status, outputs, outputErrors };
 }
 
 /**
  * Derive the per-output health snapshot for a single production.
  *
- * Because the only signal available is flow-level, every output assigned to the
- * production shares the same derived status (spec §2: "all outputs of a running,
- * playing flow, uniformly").
+ * Every assigned output shares the flow-level status (spec §2: "all outputs of
+ * a running, playing flow, uniformly"), except that one in `erroredOutputIds`
+ * reads `degraded` while the flow runs (issue #701).
  */
 export function deriveOutputSnapshot(opts: {
   outputIds: string[];
   stromKnown: boolean;
   productionActive: boolean;
   flowRunning: boolean;
+  erroredOutputIds?: ReadonlySet<string>;
 }): OutputStatusEntry[] {
-  const status = deriveOutputStatus({
-    stromKnown: opts.stromKnown,
-    productionActive: opts.productionActive,
-    flowRunning: opts.flowRunning,
-  });
-  return opts.outputIds.map((id) => ({ id, status }));
+  return opts.outputIds.map((id) => ({
+    id,
+    status: deriveOutputStatus({
+      stromKnown: opts.stromKnown,
+      productionActive: opts.productionActive,
+      flowRunning: opts.flowRunning,
+      errored: opts.erroredOutputIds?.has(id) ?? false,
+    }),
+  }));
 }

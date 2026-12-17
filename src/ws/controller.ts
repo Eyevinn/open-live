@@ -43,6 +43,7 @@ import { config } from '../config.js';
 import { notifySubscriberJoin, resetIdleTimer } from '../services/idle-watchdog.js';
 import { activePflByProduction, activeAflByProduction, anySoloActive, numAudioChannelsByProduction } from '../services/pfl-state.js';
 import { buildProductionStatusEvent, deriveOutputSnapshot } from '../lib/production-health.js';
+import { outputErrorsFor } from '../services/flow-health.js';
 import { getWhipIngestState } from '../services/whip-ingest-state.js';
 
 function stromErrorMessage(err: unknown): string {
@@ -3646,17 +3647,22 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       // immediately without a REST round-trip. Sent directly to this socket (not
       // broadcast), so we stamp `ts` here to match the broadcast() envelope; `seq`
       // rides the #209 envelope once it lands (not yet — carries `ts` only for now).
+      // It carries the current `outputErrors` and `degraded` statuses from
+      // flow-health (issue #701, spec output-failure-reporting.md §3.4), so a
+      // late-joining browser sees the same as REST and the broadcasts.
       if (connectDoc) {
         const productionActive = connectDoc.status === 'active';
+        const outputErrors = productionActive ? outputErrorsFor(id) : [];
         const outputs = deriveOutputSnapshot({
           outputIds: (connectDoc.outputAssignments ?? []).map((a) => a.outputId),
           stromKnown: true,
           productionActive,
           flowRunning: productionActive && !!connectDoc.stromFlowId,
+          erroredOutputIds: new Set(outputErrors.map((e) => e.outputId)),
         });
         socket.send(JSON.stringify({
           ts: new Date().toISOString(),
-          ...buildProductionStatusEvent(id, connectDoc.status, outputs),
+          ...buildProductionStatusEvent(id, connectDoc.status, outputs, outputErrors),
         }));
       }
 

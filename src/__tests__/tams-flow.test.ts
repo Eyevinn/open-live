@@ -132,6 +132,25 @@ describe('buildTamsBlocks', () => {
     for (const v of vencs) expect((v['properties'] as Record<string, unknown>)['bitrate']).toBe(13_300);
   });
 
+  it('flowIds lists every id built for each flow, index-aligned with flows (issue #703)', () => {
+    const parts = buildTamsBlocks({
+      ...base,
+      program: { videoPad: 'mix:pgm_out', audioPad: 'amix:main_out' },
+      inputs: [
+        { ...base.inputs[0]!, audioPad: 'aoff-1:out', audioTracks: [{ pad: 'aoff-1:out', stream: 0 }, { pad: 'aoff-1-t1:out', stream: 1 }] },
+        { mixerInput: 'video_in_2', sourceId: 'src-2', padIndex: 2, name: 'Cam 2', videoPad: 'off-2:out', audioPad: null },
+      ],
+    });
+    expect(parts.flowIds).toHaveLength(parts.flows.length);
+    expect(parts.flowIds[0]).toEqual(['e-tams-pgm-vq-sfx', 'b-tams-pgm-venc-sfx', 'e-tams-pgm-aq-sfx', 'b-tams-pgm-aenc-sfx', 'b-tams-pgm-sfx']);
+    expect(parts.flowIds[1]).toEqual(['e-tams-vq-1-sfx', 'b-tams-venc-1-sfx', 'e-tams-aq-1-sfx', 'b-tams-aenc-1-sfx', 'e-tams-aq-1-t1-sfx', 'b-tams-aenc-1-t1-sfx', 'b-tams-1-sfx']);
+    expect(parts.flowIds[2]).toEqual(['e-tams-vq-2-sfx', 'b-tams-venc-2-sfx', 'b-tams-2-sfx']);
+    // Every block and element built is in exactly one flow's list.
+    const built = [...parts.blocks, ...parts.elements].map((x) => x['id']).sort();
+    expect(parts.flowIds.flat().sort()).toEqual(built);
+    parts.flows.forEach((f, i) => expect(parts.flowIds[i]).toContain(f.blockId));
+  });
+
   it('an input without audio writes video only (A8): no audio queue, encoder or label', () => {
     const parts = buildTamsBlocks(base);
     const out = parts.blocks.find((b) => b['id'] === 'b-tams-1-sfx')!;
