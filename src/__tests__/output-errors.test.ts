@@ -156,6 +156,7 @@ import type { FlowEvent } from '../lib/strom.js';
 import { encryptStreamKey } from '../lib/rtmp-credentials-crypto.js';
 import { encryptAddressPassphrase } from '../lib/srt-passphrase-crypto.js';
 import { encryptTamsToken } from '../lib/tams-connection.js';
+import { isDbConnected } from '../db/index.js';
 
 const PROD = 'prod-1';
 const FLOW = 'flow-1';
@@ -732,23 +733,63 @@ describe('secret removal (AC 7, spec §5)', () => {
       expectNoFragment(JSON.stringify(ws.messages().filter((m) => m['type'] === 'PRODUCTION_DEACTIVATED')));
     });
 
-    it('when the secret values cannot be loaded, the pattern layer alone leaves no fragment inside a URL', async () => {
+    // An '@' is valid in a stream key (also before a '/'), and in a passphrase
+    // once a '%40' is decoded: the pattern layer must not take it for the end of
+    // a URL userinfo (#705 review).
+    const AT_KEY = 'Kq7@/Wm9@Zp-x4Rt';
+    const AT_PASS = 'Pa@ss/W0rd@(9x)!';
+    const atError = [
+      `rtmp2sink: could not open ${RTMP_INGEST}/${AT_KEY}: Connection refused`,
+      `location="${RTMP_INGEST}/kz_ab@cdefgh123"`,
+      `srt://10.0.0.9:9000?mode=caller&passphrase=${AT_PASS}&latency=200`,
+    ].join(' ');
+
+    it('when the secret values cannot be loaded (DB not connected), the pattern layer alone leaves no fragment inside a URL, also of a key or passphrase holding an @', async () => {
       useNastySecrets();
-      // A Strom read failure makes loadFlowBlocks fail: only the pattern layer applies.
+      await watchActive();
+      const urlsOnly = `${nastyError.split(' key ')[0]!} ${atError}`;
+      // Neither the secrets nor the blocks load: only the pattern layer applies.
+      vi.mocked(isDbConnected).mockReturnValue(false);
+      try {
+        pipelineError('b-out-aaaa1111-x1:rtmp2sink', urlsOnly);
+        await new Promise((r) => setTimeout(r, 20));
+      } finally {
+        vi.mocked(isDbConnected).mockReturnValue(true);
+      }
+
+      stromFlows.set(FLOW, false);
+      emit({ type: 'FlowStopped', data: { flow_id: FLOW } });
+      await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
+      const endedError = productions.get(PROD)!.endedError ?? '';
+      expectNoFragment(endedError);
+      for (const secret of [AT_KEY, 'kz_ab@cdefgh123', AT_PASS]) {
+        for (let i = 0; i + 4 <= secret.length; i++) expect(endedError, `fragment ${secret.slice(i, i + 4)}`).not.toContain(secret.slice(i, i + 4));
+      }
+      expect(endedError).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
+      expect(endedError).not.toContain('rtmp://[REDACTED]@');
+    });
+
+    it('a Strom read failure does not drop the by-value layer: a secret outside a URL is removed from endedError too', async () => {
+      useNastySecrets();
+      // flows.get fails (the blocks cannot be loaded); the secrets come from the DB alone.
       stromFlows.delete(FLOW);
       productions.set(PROD, production());
       trackProductionFlow(PROD, FLOW);
       await vi.waitFor(() => expect(socket).toBeDefined());
       await new Promise((r) => setTimeout(r, 10));
-      const urlsOnly = nastyError.split(' key ')[0]!;
-      pipelineError('b-out-aaaa1111-x1:rtmp2sink', urlsOnly);
+      pipelineError('b-out-aaaa1111-x1:rtmp2sink', nastyError);
       await new Promise((r) => setTimeout(r, 20));
+      // The blocks did not load, so nothing is attributed to an output.
+      expect(outputErrorsFor(PROD)).toHaveLength(0);
 
       stromFlows.set(FLOW, false);
       emit({ type: 'FlowStopped', data: { flow_id: FLOW } });
       await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
-      expectNoFragment(productions.get(PROD)!.endedError ?? '');
-      expect(productions.get(PROD)!.endedError).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
+      const endedError = productions.get(PROD)!.endedError ?? '';
+      // nastyError ends with `key <KEY> pass <PASS>`: only the by-value layer can remove these.
+      expectNoFragment(endedError);
+      expect(endedError).toContain(`key ${'[REDACTED]'} pass ${'[REDACTED]'}`);
+      expect(endedError).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
     });
   });
 

@@ -48,8 +48,12 @@
  * the production's own secrets (SRT passphrases, RTMP stream keys, a static
  * TAMS token — loaded with the flow's blocks, kept only in memory) and the
  * instance secrets, then by pattern (`scrubUrlSecrets`), then cut to
- * {@link MAX_ERROR_LENGTH}. When the blocks cannot be loaded, the pattern layer
- * alone applies (it is written not to stop inside a secret).
+ * {@link MAX_ERROR_LENGTH}. The secret values are read from the DB only,
+ * independently of the Strom read of the flow's blocks, so a Strom failure
+ * keeps the by-value layer. When the values cannot be loaded (DB not
+ * connected or unreadable), the pattern layer alone applies: it removes a
+ * secret inside a URL whole (see `scrubUrlSecrets` for its order and limits),
+ * not a secret quoted outside a URL.
  *
  * Our own stops also emit `FlowStopped`. Every stop path (explicit deactivate,
  * idle watchdog, production delete) untracks the production before it stops
@@ -90,8 +94,6 @@ interface FlowBlocks {
   outputBlocks?: Record<string, OutputBlockRef[]>;
   /** The production's assigned outputs, for the `PRODUCTION_STATUS` broadcast. */
   outputAssignments: ProductionDoc['outputAssignments'];
-  /** The production's own secret values (spec §5 layer 1). In memory only: never persisted, never logged. */
-  secrets: string[];
 }
 
 interface Tracked {
@@ -110,8 +112,10 @@ interface Tracked {
   fatalTimer?: ReturnType<typeof setTimeout>;
   /** Number of PipelineErrors seen, so a late re-scrub never overwrites a newer `lastError`. */
   errorSeq?: number;
-  /** The production's secret values, once the blocks are loaded. In memory only. */
+  /** The production's own secret values (spec §5 layer 1), once loaded. In memory only: never persisted, never logged. */
   secrets?: string[];
+  /** Pending load of {@link Tracked.secrets}, from the DB only (independent of Strom). */
+  secretsLoad?: Promise<string[] | undefined>;
   /** Output parts that reported a PipelineError, keyed by {@link outputPartKey} (issue #701). */
   outputErrors?: Map<string, OutputError>;
   /** Serialises this flow's `outputErrors` writes. */
@@ -268,12 +272,44 @@ async function loadFlowBlocks(productionId: string, flowId: string): Promise<Flo
       inputBlockIds,
       ...(outputBlocks ? { outputBlocks } : {}),
       outputAssignments: doc.outputAssignments,
-      secrets: await collectProductionSecrets(doc),
     };
   } catch (err) {
     logger().debug({ errMsg: err instanceof Error ? err.message : String(err), productionId, flowId }, '[flow-health] cannot read the flow\'s blocks — will retry on the next PipelineError');
     return undefined;
   }
+}
+
+/**
+ * The production's own secret values, read from the DB only (its doc, then
+ * the assigned outputs and sources), never from Strom: a failed Strom read
+ * must not drop the by-value scrub layer (#705 review), and a flow that is
+ * failing is exactly when Strom may not answer. A failed read is not cached,
+ * so the next PipelineError tries again. Never throws.
+ */
+async function loadProductionSecrets(productionId: string): Promise<string[] | undefined> {
+  try {
+    if (!isDbConnected()) return undefined;
+    const doc = await getDb().get(productionId) as ProductionDoc;
+    return await collectProductionSecrets(doc);
+  } catch (err) {
+    logger().debug({ errMsg: err instanceof Error ? err.message : String(err), productionId }, '[flow-health] cannot read the production\'s secrets — will retry on the next PipelineError');
+    return undefined;
+  }
+}
+
+/** The production's secrets, loaded once per tracked flow; a failed load is retried on the next call. */
+function productionSecrets(productionId: string, t: Tracked): Promise<string[] | undefined> {
+  if (t.secrets) return Promise.resolve(t.secrets);
+  if (!t.secretsLoad) {
+    const load = loadProductionSecrets(productionId);
+    t.secretsLoad = load;
+    void load.then((s) => {
+      if (t.secretsLoad !== load) return;
+      if (s) t.secrets = s;
+      t.secretsLoad = undefined;
+    });
+  }
+  return t.secretsLoad;
 }
 
 /** The flow's blocks, loaded once per tracked flow; a failed load is retried on the next call. */
@@ -299,13 +335,19 @@ async function handlePipelineError(productionId: string, t: Tracked, block: stri
     t.inputErrors ??= new Map();
     t.inputErrors.set(block, inputEntry);
   }
-  const blocks = await flowBlocks(productionId, t);
-  if (!blocks || tracked.get(productionId) !== t) return;
-  t.secrets = blocks.secrets;
-  const error = scrubPipelineError(raw, blocks.secrets);
-  if (t.errorSeq === seq) t.lastError = error;
-  if (inputEntry) inputEntry.error = error;
-  if (!block) return;
+  // The secrets (DB only) and the blocks (DB + Strom) load independently, so a
+  // Strom read failure still re-scrubs lastError/endedError by value.
+  const [secrets, blocks] = await Promise.all([productionSecrets(productionId, t), flowBlocks(productionId, t)]);
+  if (tracked.get(productionId) !== t) return;
+  if (secrets) {
+    t.secrets = secrets;
+    const scrubbed = scrubPipelineError(raw, secrets);
+    if (t.errorSeq === seq) t.lastError = scrubbed;
+    if (inputEntry) inputEntry.error = scrubbed;
+  }
+  // Attribution stores the text in outputErrors: only once it is scrubbed by value too.
+  if (!blocks || !secrets || !block) return;
+  const error = scrubPipelineError(raw, secrets);
   classifyPipelineError(productionId, t, block, error, blocks);
   attributeOutputError(productionId, t, block, error, at, blocks);
 }
@@ -447,8 +489,9 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
     if (via !== 'pipeline-error' && !confirmed && !(await flowStopped(flowId))) return;
     if (!stillOurs(productionId, flowId)) return;
     if (!isDbConnected()) return;
-    // Let a PipelineError still being scrubbed by value finish first (endedError, issue #701).
-    if (t.blocks) await t.blocks;
+    // Let a PipelineError still being scrubbed by value finish first (endedError, issue #701):
+    // its secrets and its blocks load independently.
+    if (t.blocks || t.secretsLoad) await Promise.all([t.secretsLoad, t.blocks]);
     const doc = await getDb().get(productionId) as ProductionDoc;
     if (!stillOurs(productionId, flowId)) return;
     if (doc.status !== 'active' || doc.stromFlowId !== flowId) {

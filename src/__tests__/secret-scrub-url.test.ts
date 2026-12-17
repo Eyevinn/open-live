@@ -13,6 +13,11 @@ import { scrubPipelineError, MAX_ERROR_LENGTH } from '../services/flow-health.js
 // whitespace and control characters (validateStreamKey).
 const NASTY_PASS = "Qx7'Rk(9v)Wm!Lp*~";
 const NASTY_KEY = `Zq9(Xw)K'p"Vt7m-3`;
+// An '@' (and an '@' followed by '/') is valid in a stream key, and in a
+// passphrase once a '%40' is decoded: the userinfo rule must never read it as
+// the end of a userinfo (#705 review).
+const AT_KEYS = ['kz_ab@cdefgh123', 'usr@hostkey1234', 'Kq7@/Wm9@Zp/x4Rt', '@leadKey99', 'tailKey77@'];
+const AT_PASS = 'Pa@ss/W0rd@(9x)!';
 
 /** No substring of 4 or more characters of `secret` is left in `text`, not just the whole value. */
 function expectNoFragment(text: string, secret: string): void {
@@ -45,6 +50,42 @@ describe('scrubUrlSecrets', () => {
     expect(scrubUrlSecrets('https://user:pa/ss(1)@host.example.com/x')).toBe(`https://${SCRUBBED}@host.example.com/x`);
     expect(scrubUrlSecrets('rtmp://user:pw@ingest.example.com/app/key'))
       .toBe(`rtmp://${SCRUBBED}@ingest.example.com/${SCRUBBED}`);
+    // An '@' in the userinfo itself: up to the last '@' before the host.
+    expect(scrubUrlSecrets('rtmp://us@er:p@ss@ingest.example.com/app/key'))
+      .toBe(`rtmp://${SCRUBBED}@ingest.example.com/${SCRUBBED}`);
+  });
+
+  it('a stream key holding an @ (also before a /) keeps the host and leaves no fragment', () => {
+    for (const key of AT_KEYS) {
+      for (const raw of [
+        `could not open rtmp://a.rtmp.youtube.com/live2/${key}: Connection refused`,
+        `location="rtmp://a.rtmp.youtube.com/live2/${key}"`,
+        `Could not write to resource. (rtmps://live-api-s.facebook.com:443/rtmp/${key})`,
+        `rtmp://user:pw@ingest.example.com/app/${key} next`,
+      ]) {
+        const out = scrubUrlSecrets(raw);
+        expect(out, raw).toMatch(/rtmps?:\/\/(\[REDACTED\]@)?[a-z.-]+(:443)?\/\[REDACTED\]/);
+        expect(out, raw).not.toContain('pw');
+        expectNoFragment(out, key);
+      }
+    }
+    expect(scrubUrlSecrets('could not open rtmp://a.rtmp.youtube.com/live2/live_ab@cdefgh123: refused'))
+      .toBe(`could not open rtmp://a.rtmp.youtube.com/${SCRUBBED} refused`);
+  });
+
+  it('a passphrase or streamid holding an @ is removed whole, with no fragment left', () => {
+    for (const raw of [
+      `srt://1.2.3.4:9000?mode=caller&passphrase=${AT_PASS}&latency=200`,
+      `'srt://1.2.3.4:9000?passphrase=${AT_PASS}' failed`,
+      `srt://h:1?streamid=#!::u=${AT_PASS},r=live&passphrase=${AT_PASS}`,
+    ]) {
+      const out = scrubUrlSecrets(raw);
+      expect(out, raw).toContain('srt://');
+      expect(out, raw).toContain(`=${SCRUBBED}`);
+      expectNoFragment(out, AT_PASS);
+    }
+    expect(scrubUrlSecrets(`srt://1.2.3.4:9000?mode=caller&passphrase=${AT_PASS}&latency=200`))
+      .toBe(`srt://1.2.3.4:9000?mode=caller&passphrase=${SCRUBBED}&latency=200`);
   });
 
   it('a passphrase with quotes and brackets is removed whole, with no fragment left', () => {
@@ -103,6 +144,15 @@ describe('scrubPipelineError with secrets that hold quotes and brackets (#705 re
       const out = scrubPipelineError(raw);
       expectNoFragment(out, NASTY_KEY);
       expectNoFragment(out, NASTY_PASS);
+    }
+  });
+
+  it('the pattern layer alone leaves no fragment of a stream key or passphrase holding an @', () => {
+    for (const key of AT_KEYS) {
+      const out = scrubPipelineError(`rtmp2sink: could not open rtmp://a.rtmp.youtube.com/live2/${key}: Connection refused srt://1.2.3.4:9000?passphrase=${AT_PASS}&latency=200`);
+      expect(out).toContain(`rtmp://a.rtmp.youtube.com/${SCRUBBED}`);
+      expectNoFragment(out, key);
+      expectNoFragment(out, AT_PASS);
     }
   });
 });
