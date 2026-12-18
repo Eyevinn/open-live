@@ -195,21 +195,20 @@ describe('POST /api/v1/outputs (tams)', () => {
     expect(res.json()).not.toHaveProperty('warnings');
   });
 
-  // OL-93 (issue #683): container and videoBitrateKbps are no longer settings.
-  // For one release any value is accepted, never stored, and named in `warnings`.
+  // OL-93 (issues #683, #688): container and videoBitrateKbps are no longer
+  // settings. After the one-release grace period, sending either is a 400.
   it.each([
-    [{ container: 'mp4', videoBitrateKbps: 8000 }, ['container', 'videoBitrateKbps']],
-    [{ container: 'mkv' }, ['container']],
-    [{ videoBitrateKbps: 499 }, ['videoBitrateKbps']],
-    [{ videoBitrateKbps: null }, ['videoBitrateKbps']],
-  ])('accepts and ignores the removed settings %j, with a warning each (OL-93)', async (removed, keys) => {
+    [{ container: 'mp4', videoBitrateKbps: 8000 }],
+    [{ container: 'mkv' }],
+    [{ container: null }],
+    [{ videoBitrateKbps: 499 }],
+    [{ videoBitrateKbps: null }],
+  ])('400s for the removed settings %j and stores nothing (OL-93)', async (removed) => {
     const res = await create({ name: 'R', outputType: 'tams', connectionId: 'stconn-T', tams: { segmentMs: 1000, ...removed } });
-    expect(res.statusCode).toBe(201);
-    const body = res.json();
-    expect(body.tams).toEqual({ segmentMs: 1000 });
-    expect(body.tamsEffective).toEqual({ ...DEFAULTS, segmentMs: 1000 });
-    expect(body.warnings).toEqual(keys.map((k) => `tams.${k} is no longer a setting and was ignored`));
-    expect(outputs.get(body.id)!.tams).toEqual({ segmentMs: 1000 });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).not.toHaveProperty('warnings');
+    expect(outputsDb.insert).not.toHaveBeenCalled();
+    expect(outputs.size).toBe(0);
   });
 
   it('computes expectedDelayMs at both clamp edges', async () => {
@@ -345,16 +344,20 @@ describe('PATCH /api/v1/outputs/:id (tams)', () => {
     expect(outputs.get('output-t')!.tams).toEqual({ segmentMs: 500 });
   });
 
-  it('accepts and ignores the removed settings, null included, with warnings (OL-93)', async () => {
-    outputs.set('output-t', tamsOutput('output-t', { segmentMs: 500 }));
-    const res = await patch('output-t', { tams: { container: null, videoBitrateKbps: 6000, retentionS: 60 } });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().tams).toEqual({ segmentMs: 500, retentionS: 60 });
-    expect(res.json().warnings).toEqual([
-      'tams.container is no longer a setting and was ignored',
-      'tams.videoBitrateKbps is no longer a setting and was ignored',
-    ]);
-    expect(outputs.get('output-t')!.tams).toEqual({ segmentMs: 500, retentionS: 60 });
+  it.each([
+    [{ container: null, videoBitrateKbps: 6000, retentionS: 60 }],
+    [{ container: 'mp4' }],
+    [{ container: null }],
+    [{ videoBitrateKbps: 6000 }],
+    [{ videoBitrateKbps: null, retentionS: 60 }],
+  ])('400s for the removed settings %j and leaves the stored output unchanged (OL-93)', async (tams) => {
+    const before = tamsOutput('output-t', { segmentMs: 500 });
+    outputs.set('output-t', before);
+    const res = await patch('output-t', { tams });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).not.toHaveProperty('warnings');
+    expect(outputsDb.insert).not.toHaveBeenCalled();
+    expect(outputs.get('output-t')).toEqual(before);
   });
 
   it('accepts an edit while an active production uses it, with appliesFrom next-activation', async () => {

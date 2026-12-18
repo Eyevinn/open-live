@@ -166,40 +166,18 @@ const tamsSettingFields = {
 };
 const TAMS_SETTING_KEYS = ['segmentMs', 'retentionS'] as const;
 
-/**
- * Former `tams` settings (OL-93, issue #683): capture always writes MPEG-TS at
- * the storage encode rule's bitrate. For one release a request may still send
- * them, with any value including `null`: they are accepted, never stored, and
- * the response says so in `warnings`. A later release makes them a 400.
- */
-const REMOVED_TAMS_SETTING_KEYS = ['container', 'videoBitrateKbps'] as const;
-const removedTamsSettingFields = {
-  container: z.unknown().optional(),
-  videoBitrateKbps: z.unknown().optional(),
-};
-
 /** Create: every field optional (absent = instance default). Unknown keys are a 400. */
 const TamsSettingsInput = z.object({
   segmentMs: tamsSettingFields.segmentMs.optional(),
   retentionS: tamsSettingFields.retentionS.optional(),
-  ...removedTamsSettingFields,
 }).strict();
 
 /** Patch: omitted keeps the stored value, `null` goes back to the instance default. */
 const TamsSettingsPatch = z.object({
   segmentMs: tamsSettingFields.segmentMs.nullable().optional(),
   retentionS: tamsSettingFields.retentionS.nullable().optional(),
-  ...removedTamsSettingFields,
 }).strict();
 type TamsSettingsPatch = z.infer<typeof TamsSettingsPatch>;
-
-/** One warning per removed setting the request sent (OL-93); empty when none. */
-function removedTamsSettingWarnings(sent: Record<string, unknown> | undefined): string[] {
-  if (!sent) return [];
-  return REMOVED_TAMS_SETTING_KEYS
-    .filter((key) => Object.prototype.hasOwnProperty.call(sent, key))
-    .map((key) => `tams.${key} is no longer a setting and was ignored`);
-}
 
 /** The settings to store or return, field by field (never a spread, so nothing unknown is carried). */
 function tamsSettingsOf(source: TamsOutputSettings | undefined): TamsOutputSettings {
@@ -451,8 +429,7 @@ const outputsRoutes: FastifyPluginAsync = async (fastify) => {
         fastify.log.warn({ outputId: id, error: err instanceof Error ? err.message : String(err) }, 'POST /api/v1/outputs — insert failed');
         return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
       }
-      const warnings = removedTamsSettingWarnings(body.tams);
-      return reply.status(201).send({ ...toApi(doc), ...(warnings.length > 0 ? { warnings } : {}) });
+      return reply.status(201).send(toApi(doc));
     }
     // RTMP is an outbound connect to the platform — it leases NO SRT listener
     // port (unlike the SRT-listener path below), so skip that branch entirely.
@@ -593,12 +570,7 @@ const outputsRoutes: FastifyPluginAsync = async (fastify) => {
           fastify.log.warn({ outputId: doc._id, error: err instanceof Error ? err.message : String(err) }, 'PATCH /api/v1/outputs/:id — write failed');
           return reply.status(503).send({ error: 'Database unavailable', statusCode: 503 });
         }
-        const warnings = removedTamsSettingWarnings(tamsPatch);
-        return reply.send({
-          ...toTamsApi(updated),
-          appliesFrom: active ? 'next-activation' : 'now',
-          ...(warnings.length > 0 ? { warnings } : {}),
-        });
+        return reply.send({ ...toTamsApi(updated), appliesFrom: active ? 'next-activation' : 'now' });
       }
 
       // ---- RTMP patch: re-resolve ingestUrl, re-encrypt/clear/keep key ----

@@ -819,15 +819,6 @@ components:
             PATCH of a `tams` output only. `next-activation` when an active or
             activating production has the output assigned (settings are read at
             activation), else `now`.
-        warnings:
-          type: array
-          items:
-            type: string
-          description: >-
-            POST/PATCH of a `tams` output only, and only when the request sent a
-            removed setting (OL-93): one entry per field, e.g.
-            `tams.container is no longer a setting and was ignored`,
-            `tams.videoBitrateKbps is no longer a setting and was ignored`.
         createdAt:
           type: string
           format: date-time
@@ -841,7 +832,10 @@ components:
       description: >-
         Writing settings of a `tams` output (OL-82). Every field is optional;
         absent = the instance default (`GET /api/v1/outputs/tams-defaults`).
-        An unknown field is a 400.
+        An unknown field is a 400. That includes the former settings
+        `container` and `videoBitrateKbps` (removed in OL-93: capture always
+        writes MPEG-TS at the storage encode rule's bitrate), with any value,
+        `null` included.
       properties:
         segmentMs:
           type: integer
@@ -851,29 +845,14 @@ components:
         retentionS:
           type: integer
           description: 0 (keep everything) or 30 to 2 592 000 s (default `TAMS_RETENTION_S`).
-        container:
-          deprecated: true
-          description: >-
-            No longer a setting (OL-93): capture always writes MPEG-TS. Request
-            only, for one release: any value (including `null`) is accepted,
-            never stored or returned, and the response carries a `warnings`
-            entry. A later release refuses it with a 400.
-        videoBitrateKbps:
-          deprecated: true
-          description: >-
-            No longer a setting (OL-93): every capture encode, program and
-            inputs, runs at the storage encode rule's bitrate, derived from the
-            production's `pgm_resolution` and `pgm_framerate`. Request only, for
-            one release: any value (including `null`) is accepted, never stored
-            or returned, and the response carries a `warnings` entry. A later
-            release refuses it with a 400.
 
     TamsOutputSettingsPatch:
       type: object
       additionalProperties: false
       description: >-
         As `TamsOutputSettings`; an omitted field keeps the stored value and
-        `null` goes back to the instance default.
+        `null` goes back to the instance default. An unknown field, including
+        `container` or `videoBitrateKbps` (any value, `null` included), is a 400.
       properties:
         segmentMs:
           type: integer
@@ -883,12 +862,6 @@ components:
         retentionS:
           type: integer
           nullable: true
-        container:
-          deprecated: true
-          description: As in `TamsOutputSettings`; accepted, ignored, named in `warnings`.
-        videoBitrateKbps:
-          deprecated: true
-          description: As in `TamsOutputSettings`; accepted, ignored, named in `warnings`.
 
     TamsOutputEffectiveSettings:
       type: object
@@ -3886,7 +3859,9 @@ paths:
             Validation error. On a `tams` output also: `connectionId is required on
             a tams output`, `Storage connection not found`, `A tams output needs a
             tams storage connection`, `tams is only valid on a tams output`,
-            `url is not valid on a tams output`, and out-of-range settings.
+            `url is not valid on a tams output`, out-of-range settings, and an
+            unknown `tams` field, including the removed `container` and
+            `videoBitrateKbps` (OL-93; any value, `null` included). Nothing is stored.
         '422':
           description: >-
             Hostless SRT listener port is outside this instance's leased range (see
@@ -3979,7 +3954,9 @@ paths:
           description: >-
             Validation error, or a field that does not apply to the output's type
             (`tams`, `rtmp`, `url`, `connectionId`), or a `connectionId` of the wrong
-            storage kind or not found.
+            storage kind or not found. On a `tams` output also an unknown `tams`
+            field, including the removed `container` and `videoBitrateKbps`
+            (OL-93; any value, `null` included); the stored output is unchanged.
           content:
             application/json:
               schema:

@@ -235,7 +235,7 @@ no `url`, `rtmp` or `status`.
 | `tams` | Optional object; every field optional (absent = instance default). |
 | `tams.segmentMs` | integer 200 to 10 000 (default `TAMS_SEGMENT_MS`). |
 | `tams.retentionS` | integer, 0 or 30 to 2 592 000 (default `TAMS_RETENTION_S`). |
-| `tams.container`, `tams.videoBitrateKbps` | Removed by OL-93. Accepted with any value for one release, never stored; the response carries `warnings: ["tams.<field> is no longer a setting and was ignored"]`. |
+| `tams.container`, `tams.videoBitrateKbps` | Removed by OL-93. Refused as unknown fields (`400`) with any value, `null` included (issue #688). A config-file import still accepts and drops them. |
 | `url`, `rtmp` | Refused on `tams` (`400`). |
 
 Refusals (`400`): `connectionId is required on a tams output`; `Storage connection not found`;
