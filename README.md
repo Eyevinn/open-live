@@ -289,7 +289,7 @@ API scheme, coturn `use-auth-secret`) yet.
 
 ## OSC deployment
 
-The app is deployed on [Open Source Cloud](https://www.osaas.io). Environment variables are injected at runtime via an OSC parameter store — no `.env` file is needed on the server.
+The app is deployed on [Open Source Cloud](https://www.liivo.ai/). Environment variables are injected at runtime via an OSC parameter store — no `.env` file is needed on the server.
 
 Required services: CouchDB (`apache-couchdb`), parameter store (`eyevinn-app-config-svc` + `valkey`).
 
