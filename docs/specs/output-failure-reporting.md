@@ -4,7 +4,7 @@
 **Decision record**: [ADR-016](../decisions/ADR-016-output-error-attribution.md)
 **Extends**: [`production-lifecycle-health.md`](production-lifecycle-health.md) — resolves its OQ-2 (`degraded`)
 **Related**: #697, #699 (fatal PipelineError rules — unchanged), #360 (clip errors), #255, Eyevinn/strom#1423 (contained failures), Eyevinn/strom#786 (block health)
-**Status**: Proposed — Phase 1 (`skills/epic-workflow.md`). Steps 1–3 are not blocked; step 4 is blocked on Eyevinn/strom#1423.
+**Status**: Steps 1–3 implemented (#703/#705, Studio). Step 4 implemented by #704 against Strom `main` @ `e47e18de` (Eyevinn/strom#1527 adds `PipelineWarning.contained`; Eyevinn/strom#1519 guards each outside consumer of the mixer's `pgm_out`/`multiview_out`). No Strom release contains it yet (latest v0.9.0); the end-to-end check on `openlivedev` waits for a Strom build with `e47e18de` there.
 
 Sources read for this spec (2026-12-17): Eyevinn/open-live `d7fdcc0` (`src/services/flow-health.ts`,
 `src/services/strom-recorder-events.ts`, `src/services/guest-health.ts`, `src/services/meter-relay.ts`,
@@ -52,15 +52,16 @@ so one failing output stops alone. That only helps if someone sees the output is
    and a new `outputErrors` list says what failed, when, and the error text with secrets removed.
    A controller that connects later gets the same state.
 3. Studio shows one notice per failed part and a `DEGRADED` badge on the output.
-4. (Follow-up, blocked on Eyevinn/strom#1423.) A contained failure reads "has stopped".
+4. (Step 4, issue #704.) A contained failure reads "has stopped": Strom's `PipelineWarning` with
+   `contained` (Eyevinn/strom#1527) gives `state: 'stopped'` (§3.1, D6).
 
 ### Non-goals / invariants
 
 - **This never ends a production.** The fatal rules of #697/#699 (mixer block; every live input
   within `INPUT_ERROR_WINDOW_MS`) are unchanged and evaluated first, exactly as today.
-- `PipelineWarning` is not handled (see §8, D6). Today `strom-recorder-events.ts` does not even
-  dispatch it (`dispatch()` only forwards `FlowStopped`, `FlowStateChanged`, `PipelineError`), and
-  that stays so.
+- An ordinary `PipelineWarning` is not handled (see §8, D6). `strom-recorder-events.ts` dispatches
+  a `PipelineWarning` only when it carries Strom's `contained` marker (step 4, issue #704); every
+  other warning is dropped there.
 - `TamsError` (TAMS upload/registration failure) keeps its own surface: `GET …/tams-status`
   `flows[].state: 'error'`. It does not create an `outputErrors` entry (§3.5, D5).
 - Guest return outputs (`b-return-*`), commentator previews (`b-preview-*`), the template's
@@ -102,8 +103,9 @@ interface OutputError {
   sourceName: string | null;
   /**
    * 'error'   — Strom reported a PipelineError from this part (steps 1-3). It may have recovered.
-   * 'stopped' — RESERVED for the Eyevinn/strom#1423 follow-up (step 4): Strom marked the failure
-   *             contained; the part stays off until restart. Never emitted until then.
+   * 'stopped' — Strom marked the failure contained (step 4, issue #704: a `PipelineWarning` with
+   *             `contained`, Eyevinn/strom#1527); the part stays off until restart. Sticky: once
+   *             'stopped', the entry stays 'stopped' for the rest of the activation.
    * Clients treat an unknown value as 'error'.
    */
   state: 'error' | 'stopped';
@@ -111,7 +113,7 @@ interface OutputError {
   firstAt: string;
   /** Newest error for this part (ISO 8601 UTC). */
   lastAt: string;
-  /** PipelineErrors attributed to this part in this activation (≥ 1). May restart from 1 after an open-live restart. */
+  /** Strom failures (PipelineErrors and contained-failure warnings) attributed to this part in this activation (≥ 1). May restart from 1 after an open-live restart. */
   count: number;
   /** Newest error text: secrets scrubbed (§5), at most 500 characters. */
   error: string;
@@ -192,6 +194,7 @@ Emission rules:
 | Trigger | Frame |
 |---|---|
 | A **new** `(outputId, mixerInput)` entry is created (first error of that part) | `broadcast(productionId, PRODUCTION_STATUS)` with the full current list. |
+| A contained failure (step 4, issue #704) creates an entry with `state: 'stopped'` or upgrades an `'error'` entry to `'stopped'` | `broadcast(productionId, PRODUCTION_STATUS)` with the full current list. `firstAt` is kept on an upgrade, so Studio's notice tag stays the same and the notice is upserted to the "has stopped" wording. |
 | A repeated error of an existing entry | **No** broadcast (updates `lastAt`, `count`, `error` in memory; visible on REST and in the next snapshot/broadcast). Prevents an error storm from flooding controllers. |
 | Every existing emission site (status transitions; `emitProductionStatus`) | Unchanged, now carrying `outputErrors` (`[]` after a stop). |
 | Controller connect snapshot (`src/ws/controller.ts:3651`) | Carries the current `outputErrors` and `degraded` statuses, so a late-joining browser sees them (acceptance criterion). |
@@ -319,6 +322,19 @@ attribution until its next activation (logged once at `info`). No doc is rewritt
 5. Log at `warn` once per new entry (`productionId`, `outputId`, `mixerInput`, block) — never the
    unscrubbed text.
 
+Step 4 (issue #704): kind `contained` (a `PipelineWarning` with `contained`, dispatched by
+`strom-recorder-events.ts` only when the marker is present) goes through the same lookup with
+`contained.block_id` as the block, after the same secret/block load and scrub. It **creates** the
+entry with `state: 'stopped'` or upgrades an `'error'` entry to `'stopped'`, and persists and
+broadcasts on both (a create and an upgrade are both edges). A repeat on a `'stopped'` entry updates
+memory only, and a later `PipelineError` never reverts it to `'error'`. On a Strom with #1527 an
+error inside a contained branch arrives only as this warning, never as a `PipelineError`, so the
+create path is required. A contained warning never runs the fatal rules (#697/#699) and never
+becomes `lastError`, so the mixer's own contained failures (its input guards: `block_id` = the
+mixer block, `part: "input"`) end nothing and, not being in `outputBlocks`, are not attributed. For
+an outside consumer of the mixer's `pgm_out`/`multiview_out` (Eyevinn/strom#1519), `block_id` is
+that consumer's own block id and `part` is absent.
+
 ---
 
 ## 5. Secret removal — design point 3
@@ -442,7 +458,7 @@ tagged per seat) and the flow-error banner.
 | D3 | Secret removal | Per-production by-value list (decrypted SRT passphrases, RTMP keys/URLs, static TAMS token) + pattern scrub (`passphrase=`, `streamid=`, RTMP path, URL userinfo), then 500-char truncate; applied to `endedError` too. §5 |
 | D4 | Wording | `state: 'error'` → "reported an error at HH:MM. The production is still running." Only `state: 'stopped'` (step 4) says "has stopped". No auto-clear, because Strom sends no recovered event. §7 |
 | D5 | Recording and TAMS shapes | One `outputErrors` list keyed by `(outputId, mixerInput)` covers outputs, program/input recordings and TAMS flows. `tams-status` and `TamsCaptureFlowStatus.state` unchanged; `TamsError` stays on its own surface. §3.5 |
-| D6 | `PipelineWarning` | Stays unhandled (not dispatched by `strom-recorder-events.ts`). `state: 'stopped'` is reserved in the contract now; emitting it is a follow-up ticket blocked on Eyevinn/strom#1423 defining a contained-failure marker. |
+| D6 | `PipelineWarning` | An ordinary warning stays unhandled (dropped by `strom-recorder-events.ts`). A warning with Strom's `contained` marker (`{ block_id, part? }`, Eyevinn/strom#1527, on Strom `main` @ `e47e18de`) is dispatched and gives `state: 'stopped'` on the output part(s) of `block_id`: created, or upgraded from `'error'`, sticky for the activation, never fatal (§4.3, issue #704). Built against Strom `main` per the PM decision of 2026-12-19, without a release or version pin. |
 
 ---
 
@@ -519,8 +535,10 @@ Machine-completable tickets (architect.md standing rule). No human ticket.
    plus an agent-run check on the `openlivedev` beta.
 2. **open-live-studio** (depends on 1 being deployed to the beta): §7. Acceptance = issue
    criteria 4, 5 (Studio side), 6 (no notice without a frame entry).
-3. **Step 4 follow-up** (blocked on Eyevinn/strom#1423): handle Strom's contained-failure marker,
-   emit `state: 'stopped'`, Studio wording already in place. Acceptance = issue criterion 8.
+3. **Step 4** (issue #704, done): handle Strom's contained-failure marker (`PipelineWarning.contained`,
+   Eyevinn/strom#1527), emit `state: 'stopped'`, Studio wording already in place. Acceptance = issue
+   criterion 8, as fixture-event tests (`src/__tests__/output-errors.test.ts`); the end-to-end check
+   on `openlivedev` is not run until a Strom with `e47e18de` runs there.
 
-**What a human does next:** Nothing for steps 1-3. For step 4, nothing until Eyevinn/strom#1423
-ships its marker.
+**What a human does next:** Nothing for steps 1-4. Moving Open Live's Strom to a release that
+includes `e47e18de` waits for the next Strom release.

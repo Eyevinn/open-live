@@ -35,7 +35,9 @@
  * And the flow lifecycle events `FlowStopped`, `FlowStateChanged` and
  * `PipelineError` (issue #697), passed to subscribers' `onFlowEvent` for the
  * flow-health service. These are live-only: nothing is buffered or replayed
- * (a subscriber catches up with its own `onConnected`).
+ * (a subscriber catches up with its own `onConnected`). A `PipelineWarning`
+ * goes the same way, but only when it carries Strom's `contained` marker
+ * (issue #704, Eyevinn/strom#1527); an ordinary warning is dropped here.
  */
 import { config } from '../config.js';
 import { StromClient, type FlowEvent } from '../lib/strom.js';
@@ -108,6 +110,24 @@ export type FlowLifecycleEvent =
       error: string;
       /** The failing element, when GStreamer named one. */
       source?: string;
+    }
+  | {
+      /**
+       * A `PipelineWarning` that carries Strom's `contained` marker (issue #704,
+       * Eyevinn/strom#1527): part of the flow failed, was cut off so the rest
+       * keeps running, and stays off until the flow restarts. Ordinary
+       * warnings are never dispatched.
+       */
+      kind: 'contained';
+      flowId: string;
+      /** GStreamer's human-readable warning text (upstream-controlled text). */
+      warning: string;
+      /** `contained.block_id`: the block that failed. */
+      blockId: string;
+      /** `contained.part`: the part inside the block, when not the whole block. */
+      part?: string;
+      /** The element that posted the warning, when GStreamer named one. */
+      source?: string;
     };
 
 export interface RecorderEventSubscriber {
@@ -116,7 +136,10 @@ export interface RecorderEventSubscriber {
   onTamsEvent?(event: TamsOutputEvent): void;
   /** `MpegTsSrtAudioMap` (issue #591). */
   onAudioMap?(event: AudioMapEvent): void;
-  /** `FlowStopped` / `FlowStateChanged` / `PipelineError` (issue #697). Never replayed. */
+  /**
+   * `FlowStopped` / `FlowStateChanged` / `PipelineError` (issue #697) and a
+   * `PipelineWarning` with `contained` (issue #704). Never replayed.
+   */
   onFlowEvent?(event: FlowLifecycleEvent): void;
   /**
    * Runs after every (re)connect of the shared socket, and at subscribe time
@@ -289,6 +312,20 @@ function toFlowLifecycleEvent(event: FlowEvent): FlowLifecycleEvent | null {
     if (typeof flow_id !== 'string' || typeof error !== 'string') return null;
     return { kind: 'error', flowId: flow_id, error, ...(typeof source === 'string' ? { source } : {}) };
   }
+  if (event.type === 'PipelineWarning') {
+    // Only a contained failure (issue #704): an ordinary warning stays ignored.
+    const { flow_id, warning, source, contained } = event.data ?? ({} as Partial<typeof event.data>);
+    if (typeof flow_id !== 'string' || typeof warning !== 'string') return null;
+    if (!contained || typeof contained !== 'object' || typeof contained.block_id !== 'string' || !contained.block_id) return null;
+    return {
+      kind: 'contained',
+      flowId: flow_id,
+      warning,
+      blockId: contained.block_id,
+      ...(typeof contained.part === 'string' ? { part: contained.part } : {}),
+      ...(typeof source === 'string' ? { source } : {}),
+    };
+  }
   return null;
 }
 
@@ -304,7 +341,7 @@ function dispatchFlowEvent(flowEvent: FlowLifecycleEvent): void {
 }
 
 function dispatch(event: FlowEvent): void {
-  if (event.type === 'FlowStopped' || event.type === 'FlowStateChanged' || event.type === 'PipelineError') {
+  if (event.type === 'FlowStopped' || event.type === 'FlowStateChanged' || event.type === 'PipelineError' || event.type === 'PipelineWarning') {
     const flowEvent = toFlowLifecycleEvent(event);
     if (flowEvent) dispatchFlowEvent(flowEvent);
     return;

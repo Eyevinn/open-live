@@ -43,6 +43,20 @@
  * memory only. It never ends the production, and nothing clears an entry but
  * a stop (untrack) or the next activation (a new tracked flow).
  *
+ * Contained failures (issue #704, spec §3.1 / D6, Eyevinn/strom#1527): a
+ * `PipelineWarning` carrying Strom's `contained` marker means Strom cut that
+ * part off so the rest of the flow keeps running, and it stays off until the
+ * flow restarts. Its `contained.block_id` is looked up in `outputBlocks` the
+ * same way, and the entry is created with `state: 'stopped'` or an `'error'`
+ * entry is upgraded to `'stopped'` (persisted and broadcast on both). On a
+ * Strom with #1527 an error inside a contained branch arrives only as this
+ * warning, so this path must create the entry, not just upgrade it.
+ * `'stopped'` holds for the rest of the activation: a later PipelineError
+ * updates the entry but never reverts it to `'error'`. A contained warning
+ * never runs the fatal rules and never becomes `lastError`, so a contained
+ * failure of the vision mixer's own parts (its input guards) ends nothing and
+ * is not attributed. Ordinary warnings never reach this service.
+ *
  * Every PipelineError text is scrubbed before it is stored anywhere (`lastError`,
  * `endedError`, `outputErrors`) by {@link scrubPipelineError}: by value with
  * the production's own secrets (SRT passphrases, RTMP stream keys, a static
@@ -244,6 +258,11 @@ function handleFlowEvent(event: FlowLifecycleEvent): void {
     void handlePipelineError(productionId, t, block, event.error, seq, Date.now());
     return;
   }
+  if (event.kind === 'contained') {
+    // Never the fatal rules, never lastError: a contained failure keeps the flow running (issue #704).
+    void handleContainedFailure(productionId, t, event.blockId, event.part, event.warning, Date.now());
+    return;
+  }
   if (event.kind === 'state' && event.state.toLowerCase() === 'playing') return;
   void checkFlow(productionId, event.flowId, 'event');
 }
@@ -378,22 +397,48 @@ function classifyPipelineError(productionId: string, t: Tracked, block: string, 
 }
 
 /**
- * Attribute a (scrubbed) PipelineError from `block` to the output part(s) the
- * block belongs to or feeds, by exact id in `outputBlocks` (issue #701, spec
- * §4.3). A new `(outputId, mixerInput)` entry is persisted and broadcast; a
- * repeat updates `lastAt`, `count` and `error` in memory only. Skipped once
- * the production is ending (`fatalError`): the stop clears everything.
+ * Handle one contained-failure `PipelineWarning` (`raw`, unscrubbed: never
+ * stored or logged as is) for `block` = Strom's `contained.block_id` (issue
+ * #704, Eyevinn/strom#1527): once the production's secrets and blocks are
+ * known, mark the output part(s) the block belongs to or feeds `stopped`.
+ * Never runs the fatal rules and never sets `lastError`: Strom cut the part
+ * off so the rest of the flow keeps running. A contained failure of a block
+ * that is not an output part (the vision mixer's input guards, `part:
+ * "input"`) is logged only. Never throws.
  */
-function attributeOutputError(productionId: string, t: Tracked, block: string, error: string, at: number, blocks: FlowBlocks): void {
+async function handleContainedFailure(productionId: string, t: Tracked, block: string, part: string | undefined, raw: string, at: number): Promise<void> {
+  const [secrets, blocks] = await Promise.all([productionSecrets(productionId, t), flowBlocks(productionId, t)]);
+  if (tracked.get(productionId) !== t) return;
+  if (secrets) t.secrets = secrets;
+  // Stored in outputErrors: only once it is scrubbed by value too (as for a PipelineError).
+  if (!blocks || !secrets) return;
+  if (!blocks.outputBlocks?.[block]?.length) {
+    logger().info({ productionId, stromFlowId: t.flowId, block, part }, '[flow-health] Strom contained a failure in a block that is not an output part — the production keeps running');
+  }
+  attributeOutputError(productionId, t, block, scrubPipelineError(raw, secrets), at, blocks, true);
+}
+
+/**
+ * Attribute a (scrubbed) Strom failure from `block` to the output part(s) the
+ * block belongs to or feeds, by exact id in `outputBlocks` (issue #701, spec
+ * §4.3): a PipelineError, or with `stopped` a contained-failure
+ * PipelineWarning (issue #704). A new `(outputId, mixerInput)` entry, or an
+ * `'error'` entry a contained failure upgrades to `'stopped'`, is persisted
+ * and broadcast; any other repeat updates `lastAt`, `count` and `error` in
+ * memory only. `'stopped'` is never downgraded: it holds for the rest of the
+ * activation. Skipped once the production is ending (`fatalError`): the stop
+ * clears everything.
+ */
+function attributeOutputError(productionId: string, t: Tracked, block: string, error: string, at: number, blocks: FlowBlocks, stopped = false): void {
   if (t.fatalError || !blocks.outputBlocks) return;
   const refs = blocks.outputBlocks[block];
   if (!refs || refs.length === 0) {
-    logger().debug({ productionId, block }, '[flow-health] PipelineError from a block that is not an output part — not attributed');
+    logger().debug({ productionId, block }, '[flow-health] Strom failure from a block that is not an output part — not attributed');
     return;
   }
   t.outputErrors ??= new Map();
   const when = new Date(at).toISOString();
-  const created: OutputError[] = [];
+  const changed: OutputError[] = [];
   for (const ref of refs) {
     const key = outputPartKey(ref);
     const existing = t.outputErrors.get(key);
@@ -401,6 +446,10 @@ function attributeOutputError(productionId: string, t: Tracked, block: string, e
       existing.lastAt = when;
       existing.count += 1;
       existing.error = error;
+      if (stopped && existing.state !== 'stopped') {
+        existing.state = 'stopped';
+        changed.push(existing);
+      }
       continue;
     }
     const entry: OutputError = {
@@ -410,19 +459,21 @@ function attributeOutputError(productionId: string, t: Tracked, block: string, e
       mixerInput: ref.mixerInput,
       sourceId: ref.sourceId,
       sourceName: ref.sourceName,
-      state: 'error',
+      state: stopped ? 'stopped' : 'error',
       firstAt: when,
       lastAt: when,
       count: 1,
       error,
     };
     t.outputErrors.set(key, entry);
-    created.push(entry);
+    changed.push(entry);
   }
-  if (created.length === 0) return;
-  for (const e of created) {
+  if (changed.length === 0) return;
+  for (const e of changed) {
     // Never the error text here: the scrubbed text is in the entry, the raw one nowhere.
-    logger().warn({ productionId, stromFlowId: t.flowId, outputId: e.outputId, mixerInput: e.mixerInput, block }, '[flow-health] An output part reported a PipelineError — the production keeps running');
+    logger().warn({ productionId, stromFlowId: t.flowId, outputId: e.outputId, mixerInput: e.mixerInput, block, state: e.state }, e.state === 'stopped'
+      ? '[flow-health] Strom stopped an output part (contained failure) — it stays off until restart; the production keeps running'
+      : '[flow-health] An output part reported a PipelineError — the production keeps running');
   }
   persistOutputErrors(productionId, t);
   emitProductionStatus({ _id: productionId, status: 'active', stromFlowId: t.flowId, outputAssignments: blocks.outputAssignments });

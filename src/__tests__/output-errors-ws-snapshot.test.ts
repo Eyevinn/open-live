@@ -132,6 +132,23 @@ describe('late WS connect gets the output errors in the PRODUCTION_STATUS snapsh
     expect(snapshot[0]).toHaveProperty('ts');
   });
 
+  it('carries a contained failure as state "stopped" (issue #704)', async () => {
+    trackProductionFlow(PROD, FLOW);
+    await vi.waitFor(() => expect(strom).toBeDefined());
+    strom!.onEvent({
+      type: 'PipelineWarning',
+      data: { flow_id: FLOW, source: 'b-out-bbbb2222-s1:guard', warning: 'Output cut off.', contained: { block_id: 'b-out-bbbb2222-s1' } },
+    });
+    await vi.waitFor(() => expect(outputErrorsFor(PROD)).toHaveLength(1));
+
+    const messages = await connectAndCollect();
+    expect(messages.find((m) => m['type'] === 'PRODUCTION_STATUS')).toMatchObject({
+      status: 'active',
+      outputs: [{ id: OUT_A, status: 'healthy' }, { id: OUT_B, status: 'degraded' }],
+      outputErrors: [{ ...refB, state: 'stopped', count: 1, error: 'Output cut off.' }],
+    });
+  });
+
   it('carries outputErrors: [] when nothing errored', async () => {
     trackProductionFlow(PROD, FLOW);
     const messages = await connectAndCollect();

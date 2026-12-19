@@ -1031,3 +1031,18 @@ written only when an entry is first created and is read back only by `seedActive
 a restart. Every `PipelineError` text (also `lastError`/`endedError`) goes through
 `scrubPipelineError()` — `scrubUrlSecrets` + the production's own secret values
 (`collectProductionSecrets`) + the instance secrets — before the 500-character cut, never after it.
+
+## A contained Strom failure is a `PipelineWarning`, not a `PipelineError`
+
+Since Eyevinn/strom#1527 (Strom `main` @ `e47e18de`, issue #704), an error from inside a branch
+Strom has contained (a guarded output consumer of the mixer's `pgm_out`/`multiview_out`, a
+mixer-input guard, a recorder track) is posted as `PipelineWarning` with
+`contained: { block_id, part? }`, **not** as `PipelineError`. So the `PipelineError` attribution
+path never sees it: flow-health's contained path must *create* the `outputErrors` entry
+(`state: 'stopped'`), not only upgrade an `'error'` one. `strom-recorder-events.ts` dispatches a
+`PipelineWarning` only when `contained` is present (kind `contained`); ordinary warnings are dropped
+there. A contained warning never runs the fatal rules and never becomes `lastError`, so a contained
+failure of the mixer's own parts (`block_id` = the mixer block, `part: "input"`) ends nothing.
+`'stopped'` is sticky for the activation: a later `PipelineError` updates the entry's text and count
+but never reverts it. Look up `contained.block_id`, not the `source` prefix — they agree today, but
+`block_id` is the field Strom defines for this.

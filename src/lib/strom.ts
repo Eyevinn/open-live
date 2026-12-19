@@ -806,6 +806,22 @@ export type FlowEvent =
   // element). The flow-health service (`services/flow-health.ts`) keeps the
   // last one per production flow as the reason shown if the flow then stops.
   | { type: 'PipelineError'; data: { flow_id: string; source?: string | null; error: string } }
+  // A GStreamer warning from the running pipeline. Same envelope. Shape verified
+  // against Strom `types/src/events.rs` on `main` @ e47e18de (Eyevinn/strom#1527,
+  // issue #704): `contained` (`ContainedFailure`) is present only when the
+  // warning reports a contained failure — a part of the flow failed, was cut off
+  // so the rest keeps running, and stays off until the flow restarts. Its
+  // `block_id` is the block instance id (`source` up to its first colon); `part`
+  // names the part inside that block (e.g. `multiviewer`, `input`) and is absent
+  // when the whole block is the part. Strom leaves `contained` out of an
+  // ordinary warning, and an older Strom never sends it. On a Strom with #1527,
+  // an error inside a contained branch arrives as this warning, not as a
+  // `PipelineError`. flow-health (`services/flow-health.ts`) marks the matching
+  // `outputErrors` entry `state: 'stopped'`; ordinary warnings are ignored.
+  | {
+      type: 'PipelineWarning'
+      data: { flow_id: string; warning: string; source?: string | null; contained?: { block_id: string; part?: string | null } | null }
+    }
   // Emitted by Strom's block health scan only when a block's status changes
   // (Eyevinn/strom#786). Same `{ type, data }` envelope.
   | { type: 'BlockHealthChanged'; data: BlockHealthReport & { flow_id: string } }
