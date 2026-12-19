@@ -46,6 +46,10 @@ Constraints found in the code:
 3. **Honest wording.** A `PipelineError` is reported as `state: 'error'` ("reported an error");
    `state: 'stopped'` ("has stopped") is reserved for a Strom contained-failure marker
    (Eyevinn/strom#1423) and not emitted before it exists. `PipelineWarning` stays ignored.
+   *Update (issue #704, 2026-12-19):* the marker exists on Strom `main` (Eyevinn/strom#1527:
+   `PipelineWarning.contained = { block_id, part? }`). A warning carrying it now creates or upgrades
+   the entry to `state: 'stopped'` (sticky for the activation); ordinary warnings stay ignored. See
+   `output-failure-reporting.md` D6.
 4. **Two-layer secret scrub** (per-production values + URL patterns) on every stored
    `PipelineError` text, including the existing `endedError`.
 5. **Never fatal.** The #697/#699 rules are untouched and evaluated first.

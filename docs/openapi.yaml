@@ -426,9 +426,11 @@ components:
           enum: [error, stopped]
           description: >-
             `error` = Strom reported a pipeline error from this part; it may
-            have recovered. `stopped` is reserved for a contained-failure marker
-            from Strom (Eyevinn/strom#1423) and is not emitted yet. Clients
-            treat an unknown value as `error`.
+            have recovered. `stopped` = Strom reported a contained failure of
+            this part (a `PipelineWarning` with `contained`, Eyevinn/strom#1527):
+            it was cut off and stays off until the production is restarted.
+            Once `stopped`, an entry stays `stopped` for the rest of the
+            activation. Clients treat an unknown value as `error`.
         firstAt:
           type: string
           format: date-time
@@ -441,8 +443,8 @@ components:
           type: integer
           minimum: 1
           description: >-
-            Pipeline errors attributed to this part in this activation. May
-            restart from the persisted value after an open-live restart.
+            Pipeline errors (and contained-failure warnings) attributed to
+            this part in this activation. May restart from the persisted value after an open-live restart.
         error:
           type: string
           maxLength: 500

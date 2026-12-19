@@ -373,15 +373,18 @@ export interface OutputError {
   /** Multiview label at activation; null for program. */
   sourceName: string | null;
   /**
-   * 'error' — Strom reported a PipelineError from this part. 'stopped' is
-   * RESERVED for the Eyevinn/strom#1423 follow-up and never emitted yet.
+   * 'error' — Strom reported a PipelineError from this part; it may have
+   * recovered. 'stopped' — Strom reported a contained failure of this part (a
+   * `PipelineWarning` with `contained`, Eyevinn/strom#1527, issue #704): it was
+   * cut off and stays off until the production is restarted. Once 'stopped',
+   * an entry stays 'stopped' for the rest of the activation.
    */
   state: 'error' | 'stopped';
   /** First error for this part in this activation (ISO 8601 UTC). */
   firstAt: string;
   /** Newest error for this part (ISO 8601 UTC). */
   lastAt: string;
-  /** PipelineErrors attributed to this part in this activation (>= 1). */
+  /** Strom failures (PipelineErrors and contained-failure warnings) attributed to this part in this activation (>= 1). */
   count: number;
   /** Newest error text: secrets scrubbed, at most 500 characters. */
   error: string;

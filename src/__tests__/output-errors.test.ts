@@ -10,7 +10,8 @@
  *  - an `Enc PGM` error is shown on every output it feeds;
  *  - a repeat updates one entry (one broadcast, one write);
  *  - deactivate, idle stop and reactivation clear entries and status;
- *  - a `PipelineWarning` creates nothing;
+ *  - an ordinary `PipelineWarning` creates nothing; one with Strom's
+ *    `contained` marker (issue #704) gives `state: 'stopped'`;
  *  - no stream key, passphrase or token reaches a response body, a frame,
  *    the doc or a log line — `endedError` included.
  * CouchDB, Strom and the Strom event socket are faked.
@@ -150,6 +151,7 @@ import {
   startFlowHealth,
   __resetFlowHealthForTests,
   MAX_ERROR_LENGTH,
+  PIPELINE_ERROR_DEBOUNCE_MS,
 } from '../services/flow-health.js';
 import { setRecorderSocketFactory, resetRecorderEvents, type RecorderSocketHandlers } from '../services/strom-recorder-events.js';
 import type { FlowEvent } from '../lib/strom.js';
@@ -462,7 +464,7 @@ describe('repeats, non-output blocks and warnings', () => {
 
   it('an ordinary PipelineWarning produces no entry (AC 6, D6)', async () => {
     await watchActive();
-    emit({ type: 'PipelineWarning', data: { flow_id: FLOW, source: 'b-out-aaaa1111-x1:rtmp2sink', warning: 'Can\'t record audio fast enough' } } as unknown as FlowEvent);
+    emit({ type: 'PipelineWarning', data: { flow_id: FLOW, source: 'b-out-aaaa1111-x1:rtmp2sink', warning: 'Can\'t record audio fast enough' } });
     await new Promise((r) => setTimeout(r, 30));
 
     expect(outputErrorsFor(PROD)).toEqual([]);
@@ -488,6 +490,155 @@ describe('repeats, non-output blocks and warnings', () => {
     expect(outputErrorsFor(PROD)).toEqual([]);
     expect(statusFrames()).toHaveLength(0);
     expect(consoleLines.some((l) => l.includes('No output block map for this run'))).toBe(true);
+  });
+});
+
+describe('contained failures are reported as stopped (issue #704, D6)', () => {
+  function containedWarning(blockId: string, warning: string, part?: string, flowId = FLOW): void {
+    emit({
+      type: 'PipelineWarning',
+      data: { flow_id: flowId, source: `${blockId}:guard_0`, warning, contained: { block_id: blockId, ...(part ? { part } : {}) } },
+    });
+  }
+
+  it('a contained output failure creates a stopped entry: REST, PRODUCTION_STATUS and the doc; the production keeps running', async () => {
+    await watchActive();
+    const app = await buildServer();
+    containedWarning('b-out-aaaa1111-x1', 'Output branch failed and was cut off.');
+
+    await vi.waitFor(() => expect(statusFrames()).toHaveLength(1));
+    const frame = statusFrames()[0]!;
+    expect(frame).toMatchObject({ productionId: PROD, status: 'active' });
+    expect(outputStatuses(frame)).toEqual({ [OUT_RTMP]: 'degraded', [OUT_SRT]: 'healthy', [OUT_REC]: 'healthy', [OUT_TAMS]: 'healthy' });
+    expect(frame['outputErrors']).toEqual([{
+      outputId: OUT_RTMP, outputType: 'rtmp', outputName: 'YouTube',
+      mixerInput: null, sourceId: null, sourceName: null,
+      state: 'stopped', firstAt: expect.any(String), lastAt: expect.any(String), count: 1,
+      error: 'Output branch failed and was cut off.',
+    }]);
+
+    const { json } = await getJson(app, `/api/v1/productions/${PROD}`);
+    expect(json).toMatchObject({ status: 'active', outputErrors: [expect.objectContaining({ outputId: OUT_RTMP, state: 'stopped' })] });
+    expect((await outputsStatus(app))[OUT_RTMP]).toBe('degraded');
+    await vi.waitFor(() => expect(productions.get(PROD)?.outputErrors).toEqual([expect.objectContaining({ outputId: OUT_RTMP, state: 'stopped' })]));
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(ws.messages().filter((m) => m['type'] === 'PRODUCTION_DEACTIVATED')).toHaveLength(0);
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+    expect(mockDeactivateStromFlow).not.toHaveBeenCalled();
+  });
+
+  it('an input recording branch: the stopped entry names the mixer input and source', async () => {
+    await watchActive();
+    containedWarning('b-inrec-3-x1', 'Recorder branch cut off.');
+
+    await vi.waitFor(() => expect(outputErrorsFor(PROD)).toHaveLength(1));
+    expect(outputErrorsFor(PROD)).toEqual([expect.objectContaining({
+      outputId: OUT_REC, mixerInput: 'video_in_3', sourceId: 'src-cam1', sourceName: 'Cam 1', state: 'stopped',
+    })]);
+  });
+
+  it('upgrades an error entry to stopped (persisted and broadcast), and a later PipelineError does not revert it', async () => {
+    await watchActive();
+    pipelineError('b-out-bbbb2222-x1:srtsink', 'Could not write to resource.');
+    await vi.waitFor(() => expect(statusFrames()).toHaveLength(1));
+    await vi.waitFor(() => expect(inserts).toHaveLength(1));
+    const firstAt = outputErrorsFor(PROD)[0]!.firstAt;
+    expect(outputErrorsFor(PROD)[0]!.state).toBe('error');
+    await new Promise((r) => setTimeout(r, 5));
+
+    containedWarning('b-out-bbbb2222-x1', 'SRT branch cut off.');
+    await vi.waitFor(() => expect(statusFrames()).toHaveLength(2));
+    expect(statusFrames()[1]!['outputErrors']).toEqual([expect.objectContaining({
+      outputId: OUT_SRT, state: 'stopped', count: 2, firstAt, error: 'SRT branch cut off.',
+    })]);
+    await vi.waitFor(() => expect(inserts).toHaveLength(2));
+    expect(productions.get(PROD)?.outputErrors).toEqual([expect.objectContaining({ outputId: OUT_SRT, state: 'stopped', firstAt })]);
+
+    pipelineError('b-out-bbbb2222-x1:srtsink', 'Could not write to resource (again).');
+    containedWarning('b-out-bbbb2222-x1', 'SRT branch cut off (again).');
+    await vi.waitFor(() => expect(outputErrorsFor(PROD)[0]?.count).toBe(4));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(outputErrorsFor(PROD)).toEqual([expect.objectContaining({ outputId: OUT_SRT, state: 'stopped' })]);
+    // Repeats after the upgrade: memory only, no broadcast, no write.
+    expect(statusFrames()).toHaveLength(2);
+    expect(inserts).toHaveLength(2);
+    expect(productions.get(PROD)?.outputErrors?.[0]?.state).toBe('stopped');
+  });
+
+  it('a helper shared by several outputs marks every output it feeds stopped, in one broadcast', async () => {
+    await watchActive();
+    containedWarning(ENC_PGM, 'Encoder branch cut off.');
+
+    await vi.waitFor(() => expect(statusFrames()).toHaveLength(1));
+    const errors = statusFrames()[0]!['outputErrors'] as Array<{ outputId: string; state: string }>;
+    expect(errors.map((e) => e.outputId).sort()).toEqual([OUT_REC, OUT_RTMP, OUT_SRT].sort());
+    expect(errors.every((e) => e.state === 'stopped')).toBe(true);
+  });
+
+  it('an ordinary PipelineWarning (no contained, or contained: null) still gives nothing', async () => {
+    await watchActive();
+    emit({ type: 'PipelineWarning', data: { flow_id: FLOW, source: 'b-out-aaaa1111-x1:rtmp2sink', warning: 'Can\'t record audio fast enough' } });
+    emit({ type: 'PipelineWarning', data: { flow_id: FLOW, source: 'b-out-aaaa1111-x1:rtmp2sink', warning: 'late', contained: null } });
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(outputErrorsFor(PROD)).toEqual([]);
+    expect(statusFrames()).toHaveLength(0);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it('a contained failure of the mixer block (its input guard) neither ends the production nor creates an entry', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await watchActive({ mixerBlockId: 'b-mixer-1' } as Partial<ProductionDoc>);
+    containedWarning('b-mixer-1', 'Mixer input 2 failed and was cut off.', 'input');
+    await vi.advanceTimersByTimeAsync(PIPELINE_ERROR_DEBOUNCE_MS + 1000);
+
+    expect(outputErrorsFor(PROD)).toEqual([]);
+    expect(statusFrames()).toHaveLength(0);
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(ws.messages().filter((m) => m['type'] === 'PRODUCTION_DEACTIVATED')).toHaveLength(0);
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+    expect(mockDeactivateStromFlow).not.toHaveBeenCalled();
+  });
+
+  it('a contained warning for another flow is ignored', async () => {
+    await watchActive();
+    containedWarning('b-out-aaaa1111-x1', 'cut off', undefined, 'flow-other');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(outputErrorsFor(PROD)).toEqual([]);
+  });
+
+  it('the warning text is scrubbed: no secret in the entry, GET bodies, frames or the doc', async () => {
+    await watchActive();
+    const app = await buildServer();
+    const noisy = `Could not write to resource. (${RTMP_URL}) passphrase ${OUT_PASS} token ${TAMS_TOKEN} https://admin:hunter2secret@gateway.example.com/x`;
+    containedWarning('b-out-aaaa1111-x1', noisy);
+
+    await vi.waitFor(() => expect(productions.get(PROD)?.outputErrors).toHaveLength(1));
+    const [entry] = outputErrorsFor(PROD);
+    expect(entry!.state).toBe('stopped');
+    expect(entry!.error).toContain('rtmp://a.rtmp.youtube.com/[REDACTED]');
+    for (const text of [
+      entry!.error,
+      (await getJson(app, `/api/v1/productions/${PROD}`)).body,
+      (await getJson(app, '/api/v1/outputs')).body,
+      ws.sent.join('\n'),
+      JSON.stringify(productions.get(PROD)),
+    ]) {
+      for (const s of [...SECRETS, 'hunter2secret', RTMP_URL]) expect(text).not.toContain(s);
+    }
+  });
+
+  it('a stopped entry is seeded back as stopped after an open-live restart', async () => {
+    const persisted = {
+      outputId: OUT_RTMP, outputType: 'rtmp', outputName: 'YouTube', mixerInput: null, sourceId: null, sourceName: null,
+      state: 'stopped', firstAt: '2026-12-19T14:32:05.120Z', lastAt: '2026-12-19T14:32:05.120Z', count: 1, error: 'cut off',
+    };
+    productions.set(PROD, production({ outputErrors: [persisted] } as Partial<ProductionDoc>));
+    stromFlows.set(FLOW, true);
+
+    startFlowHealth(silentLog);
+
+    await vi.waitFor(() => expect(outputErrorsFor(PROD)).toEqual([persisted]));
   });
 });
 
