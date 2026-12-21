@@ -96,7 +96,10 @@ import {
   __resetFlowHealthForTests,
   MAX_ERROR_LENGTH,
   INPUT_ERROR_WINDOW_MS,
+  POLL_GRACE_MS,
+  POLL_RECHECK_MS,
 } from '../services/flow-health.js';
+import { GENERIC_FLOW_ERROR } from '../routes/productions.js';
 import {
   setRecorderSocketFactory,
   resetRecorderEvents,
@@ -259,10 +262,14 @@ describe('flow-health: a flow that stops on its own ends the production', () => 
 
   it('the poll fallback catches a flow that reports running: false', async () => {
     await watchActive();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    await vi.advanceTimersByTimeAsync(POLL_GRACE_MS);
     emit({ type: 'PipelineError', data: { flow_id: FLOW, error: 'Internal data stream error.' } });
     stromFlows.set(FLOW, false);
 
-    await pollOnce();
+    const poll = pollOnce();
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS);
+    await poll;
 
     await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
     expect(productions.get(PROD)).toMatchObject({ endedReason: 'flow-error', endedError: 'Internal data stream error.' });
@@ -270,13 +277,92 @@ describe('flow-health: a flow that stops on its own ends the production', () => 
 
   it('skips a production that is no longer active on that flow', async () => {
     await watchActive();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    await vi.advanceTimersByTimeAsync(POLL_GRACE_MS);
     productions.set(PROD, production({ status: 'ended', stromFlowId: undefined }));
     stromFlows.set(FLOW, false);
 
-    await pollOnce();
+    const poll = pollOnce();
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS);
+    await poll;
 
     expect(inserts).toHaveLength(0);
     expect(trackedProductionFlow(PROD)).toBeUndefined();
+  });
+});
+
+describe('flow-health: one poll snapshot right after activation is not a stop (issue #713)', () => {
+  const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+
+  it('running: false in the catch-up poll right after track does not end the production', async () => {
+    fakeTimers();
+    productions.set(PROD, production());
+    // Strom lists the flow it just set PLAYING as not running for a moment.
+    stromFlows.set(FLOW, false);
+    trackProductionFlow(PROD, FLOW);
+    await vi.waitFor(() => expect(socket).toBeDefined());
+    await vi.advanceTimersByTimeAsync(100);
+    await pollOnce();
+    stromFlows.set(FLOW, true);
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS * 4);
+
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(inserts).toHaveLength(0);
+    expect(mockDeactivateStromFlow).not.toHaveBeenCalled();
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+  });
+
+  it('a running: false poll the re-check finds running again does not end the production', async () => {
+    await watchActive();
+    fakeTimers();
+    await vi.advanceTimersByTimeAsync(POLL_GRACE_MS);
+    stromFlows.set(FLOW, false);
+
+    const poll = pollOnce();
+    await vi.advanceTimersByTimeAsync(100);
+    stromFlows.set(FLOW, true);
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS);
+    await poll;
+
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(inserts).toHaveLength(0);
+    expect(mockDeactivateStromFlow).not.toHaveBeenCalled();
+  });
+
+  it('running: false that lasts through the re-check ends it with flow-error and the generic reason', async () => {
+    await watchActive();
+    fakeTimers();
+    await vi.advanceTimersByTimeAsync(POLL_GRACE_MS);
+    stromFlows.set(FLOW, false);
+
+    const poll = pollOnce();
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS - 100);
+    // Not before the re-check.
+    expect(productions.get(PROD)?.status).toBe('active');
+    await vi.advanceTimersByTimeAsync(100);
+    await poll;
+
+    await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
+    expect(productions.get(PROD)).toMatchObject({ endedReason: 'flow-error', endedError: GENERIC_FLOW_ERROR });
+    expect(mockDeactivateStromFlow).toHaveBeenCalledWith(FLOW, expect.anything());
+  });
+
+  it('a flow that stays stopped past the grace period is ended by the next poll', async () => {
+    fakeTimers();
+    productions.set(PROD, production());
+    stromFlows.set(FLOW, false);
+    trackProductionFlow(PROD, FLOW);
+    await vi.waitFor(() => expect(socket).toBeDefined());
+    await vi.advanceTimersByTimeAsync(100);
+    expect(productions.get(PROD)?.status).toBe('active');
+
+    await vi.advanceTimersByTimeAsync(POLL_GRACE_MS);
+    const poll = pollOnce();
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS);
+    await poll;
+
+    await vi.waitFor(() => expect(productions.get(PROD)?.status).toBe('ended'));
+    expect(productions.get(PROD)).toMatchObject({ endedReason: 'flow-error', endedError: GENERIC_FLOW_ERROR });
   });
 });
 
