@@ -29,8 +29,13 @@
  *  - `FlowStopped`, or `FlowStateChanged` to anything but "Playing": confirmed
  *    with `flows.get` (`running !== true`) before the production is ended.
  *  - Fallback for a dropped socket: every {@link POLL_INTERVAL_MS} (and after
- *    every socket reconnect) `flows.list()` is read, and a tracked flow that
- *    reports `running === false` is treated the same way.
+ *    every socket reconnect) `flows.list()` is read. A tracked flow that
+ *    reports `running === false` there is read again with `flows.get`
+ *    {@link POLL_RECHECK_MS} later and the production is ended only when that
+ *    read still says `running !== true`: one list snapshot is not proof of a
+ *    stop (issue #713 — Strom briefly reports a flow it just set PLAYING as
+ *    not running). A flow tracked less than {@link POLL_GRACE_MS} ago is not
+ *    judged by the poll at all; the event path covers it from the start.
  *
  * Output errors (issue #701, spec output-failure-reporting.md §4, ADR-016):
  * after the fatal rules above, a PipelineError whose source block is in the
@@ -91,6 +96,14 @@ import { GENERIC_FLOW_ERROR, emitProductionStatus, isDeactivationInFlight, mutat
 
 /** How often the flow list is read as the fallback for a dropped event socket. */
 export const POLL_INTERVAL_MS = 5000;
+/**
+ * A newly tracked flow is skipped by the poll this long (issue #713): the
+ * catch-up poll on subscribe runs ~0.1 s after activation, while Strom may
+ * still list the just-started flow as not running.
+ */
+export const POLL_GRACE_MS = POLL_INTERVAL_MS;
+/** Delay before a poll's `running: false` is re-read with `flows.get` (issue #713). */
+export const POLL_RECHECK_MS = 1500;
 /** Longest `endedError` kept from a PipelineError. */
 export const MAX_ERROR_LENGTH = 500;
 /** Every live input block must error within this window for the flow to count as failed. */
@@ -112,6 +125,8 @@ interface FlowBlocks {
 
 interface Tracked {
   flowId: string;
+  /** When {@link trackProductionFlow} started watching this flow (ms); the poll skips it for {@link POLL_GRACE_MS}. */
+  trackedAt?: number;
   /** Last PipelineError text for the flow, scrubbed and truncated. */
   lastError?: string;
   /** Set while a check or the stop for this flow is running. */
@@ -196,7 +211,7 @@ export function trackProductionFlow(productionId: string, stromFlowId: string): 
   const current = tracked.get(productionId);
   if (current?.flowId === stromFlowId) return;
   if (current) clearFatalTimer(current);
-  tracked.set(productionId, { flowId: stromFlowId });
+  tracked.set(productionId, { flowId: stromFlowId, trackedAt: Date.now() });
   ensureSubscribed();
 }
 
@@ -525,19 +540,32 @@ function stillOurs(productionId: string, flowId: string): boolean {
   return tracked.get(productionId)?.flowId === flowId && !isDeactivationInFlight(productionId);
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
 /**
  * Confirm that the production's flow stopped and end the production with
- * `flow-error`. `confirmed` skips the Strom read (the poll already saw
- * `running: false`); so does `via: 'pipeline-error'`, where Strom may still
- * list the dead flow as running (issue #699). Never throws.
+ * `flow-error`. The stop is confirmed with `flows.get` (`running !== true`);
+ * after a poll that read is taken {@link POLL_RECHECK_MS} later, so a
+ * transient `running: false` in one list snapshot ends nothing (issue #713).
+ * `via: 'pipeline-error'` skips the read: Strom may still list the dead flow
+ * as running (issue #699). Never throws.
  */
-async function checkFlow(productionId: string, flowId: string, via: 'event' | 'poll' | 'pipeline-error', confirmed = false): Promise<void> {
+async function checkFlow(productionId: string, flowId: string, via: 'event' | 'poll' | 'pipeline-error'): Promise<void> {
   const t = tracked.get(productionId);
   if (!t || t.flowId !== flowId || t.checking) return;
   t.checking = true;
   try {
     if (!stillOurs(productionId, flowId)) return;
-    if (via !== 'pipeline-error' && !confirmed && !(await flowStopped(flowId))) return;
+    if (via === 'poll') {
+      await delay(POLL_RECHECK_MS);
+      if (!stillOurs(productionId, flowId)) return;
+    }
+    if (via !== 'pipeline-error' && !(await flowStopped(flowId))) return;
     if (!stillOurs(productionId, flowId)) return;
     if (!isDbConnected()) return;
     // Let a PipelineError still being scrubbed by value finish first (endedError, issue #701):
@@ -575,7 +603,11 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
   }
 }
 
-/** Read the flow list once and end every tracked production whose flow reports `running: false`. */
+/**
+ * Read the flow list once and re-check (then end) every tracked production
+ * whose flow reports `running: false`, except flows tracked less than
+ * {@link POLL_GRACE_MS} ago (issue #713).
+ */
 export async function pollOnce(): Promise<void> {
   if (tracked.size === 0 || polling) return;
   polling = true;
@@ -589,8 +621,10 @@ export async function pollOnce(): Promise<void> {
     }
     const byId = new Map(flows.map((f) => [f.id, f]));
     const checks: Promise<void>[] = [];
+    const now = Date.now();
     for (const [productionId, t] of [...tracked]) {
-      if (byId.get(t.flowId)?.running === false) checks.push(checkFlow(productionId, t.flowId, 'poll', true));
+      if (t.trackedAt !== undefined && now - t.trackedAt < POLL_GRACE_MS) continue;
+      if (byId.get(t.flowId)?.running === false) checks.push(checkFlow(productionId, t.flowId, 'poll'));
     }
     await Promise.all(checks);
   } finally {
