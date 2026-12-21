@@ -43,7 +43,7 @@ export function programHeight(pgmResolution: string | undefined): number {
 /**
  * The storage encode bitrate in kbit/s:
  * `round(base(H) × max(1, fps / 30) / 100) × 100`, clamped to 500-50 000.
- * `fps` comes from {@link parseFramerate} (30 when unset or unparsable).
+ * `fps` comes from {@link parseFramerate} (25 when unset or unparsable).
  *
  * 720p30 → 4000, 1080p50 → 13 300, 2160p60 → 40 000; `30000/1001` gives the base rate.
  */
