@@ -44,11 +44,14 @@ describe('tag names (A14)', () => {
 
 describe('GOP and label', () => {
   it.each([
-    [undefined, 30],
+    [undefined, 25],
+    ['', 25],
     ['25', 25],
+    ['30', 30],
+    ['30/1', 30],
     ['30000/1001', 30000 / 1001],
-    ['nonsense', 30],
-    ['0', 30],
+    ['nonsense', 25],
+    ['0', 25],
   ])('parseFramerate(%s)', (v, fps) => {
     expect(parseFramerate(v)).toBeCloseTo(fps, 6);
   });

@@ -136,6 +136,10 @@ interface Case {
  * before OL-93) and its expected flow is the OL-81 fixture with the OL-93 delta
  * applied ({@link withOl93Delta}): it activates as MPEG-TS at the storage
  * encode rule's bitrate, 4000 for 1280x720 @ 30000/1001.
+ *
+ * OL-101 (issue #711) then defaulted an unstored `multiview_framerate` to
+ * `25/1` on the mixer; both cases store only `pgm_framerate`, so the mixer
+ * gains `multiview_framerate: '25/1'` (also applied by {@link withOl93Delta}).
  */
 const CASES: Record<string, Case> = {
   'osc-program-two-sources': {
@@ -175,6 +179,7 @@ function withOl93Delta(flow: unknown, kbps: number): unknown {
   for (const b of f.blocks) {
     if (b.block_definition_id === 'builtin.tams_output') b.properties['container'] = 'mpegts';
     if (b.block_definition_id === 'builtin.videoenc' && b.id.startsWith('b-tams-')) b.properties['bitrate'] = kbps;
+    if (b.block_definition_id === 'builtin.vision_mixer') b.properties['multiview_framerate'] = '25/1';
   }
   return f;
 }

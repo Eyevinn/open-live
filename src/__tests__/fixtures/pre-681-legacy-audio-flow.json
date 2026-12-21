@@ -83,6 +83,8 @@
         "properties": {
           "num_inputs": "6",
           "pgm_resolution": "1280x720",
+          "pgm_framerate": "25/1",
+          "multiview_framerate": "25/1",
           "num_pips": "0",
           "input_0_label": "Cam src-a",
           "input_1_label": "Cam src-b",

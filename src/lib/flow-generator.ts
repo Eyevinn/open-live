@@ -23,7 +23,7 @@ import { inputRecordingDir, inputRecordingPrefix, planInputRecordings } from './
 import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reservation.js';
 import { listenerPortRequest } from '../services/listener-ports.js';
 import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
-import { buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
+import { DEFAULT_FRAMERATE, buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
 import { storageEncodeBitrateKbps } from './storage-encode-bitrate.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
 import { mergeFeeds, recordsProgram } from './output-feeds.js';
@@ -506,13 +506,16 @@ export async function activateStromFlow(
   const pgmBitrate = typeof production.values?.bitrate === 'number' ? production.values.bitrate : undefined;
   const multiviewBitrate = typeof production.values?.multiview_bitrate === 'number' ? production.values.multiview_bitrate : undefined;
   const viewerBitrate = typeof production.values?.viewer_bitrate === 'number' ? production.values.viewer_bitrate : undefined;
-  const pgmFramerate = typeof production.values?.pgm_framerate === 'string' ? production.values.pgm_framerate : undefined;
+  // 25 fps when the production stores no frame rate (OL-101, issue #711): Open
+  // Replay plays at 25/1 and Open Playout's default channel is 720p25, so the
+  // mixer must not fall back to Strom's 30 fps default. A stored value wins.
+  const pgmFramerate = typeof production.values?.pgm_framerate === 'string' ? production.values.pgm_framerate : DEFAULT_FRAMERATE;
   // One bitrate for every storage re-encode (OL-93, issue #683): each recorded
   // input and every TAMS capture encode, program and inputs, sized from program.
   // Program streams and the S3 program recording keep the production `bitrate`.
   const storageEncodeKbps = storageEncodeBitrateKbps(pgmResolution, pgmFramerate);
   const multiviewResolution = typeof production.values?.multiview_resolution === 'string' ? production.values.multiview_resolution : undefined;
-  const multiviewFramerate = typeof production.values?.multiview_framerate === 'string' ? production.values.multiview_framerate : undefined;
+  const multiviewFramerate = typeof production.values?.multiview_framerate === 'string' ? production.values.multiview_framerate : DEFAULT_FRAMERATE;
   const numAuxBuses = (() => {
     const v = production.values?.num_aux_buses;
     if (typeof v === 'number') return v;
@@ -554,9 +557,9 @@ export async function activateStromFlow(
     if (b['block_definition_id'] === 'builtin.vision_mixer') {
       props['pgm_resolution'] = pgmResolution;
       // num_inputs and input labels are set after source assignment is known (see below).
-      if (pgmFramerate !== undefined) props['pgm_framerate'] = pgmFramerate;
+      props['pgm_framerate'] = pgmFramerate;
       if (multiviewResolution !== undefined) props['multiview_resolution'] = multiviewResolution;
-      if (multiviewFramerate !== undefined) props['multiview_framerate'] = multiviewFramerate;
+      props['multiview_framerate'] = multiviewFramerate;
       // swap_pvw_pgm (PR #637): non-live property — only applied at pipeline build time.
       const swapPvwPgm = production.values?.swap_pvw_pgm === true || production.values?.swap_pvw_pgm === 'true';
       if (swapPvwPgm) props['swap_pvw_pgm'] = true;
@@ -1978,7 +1981,7 @@ export async function activateStromFlow(
             retentionS: tamsSettings.retentionS,
             videoBitrateKbps: storageEncodeKbps,
             connection: resolved.connection,
-            ...(pgmFramerate !== undefined ? { pgmFramerate } : {}),
+            pgmFramerate,
             program,
             inputs,
             position: { x: COL_OUTPUT + 800, y: ROW_START, rowHeight: ROW_H },

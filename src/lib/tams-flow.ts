@@ -34,18 +34,22 @@ export const TAMS_LABEL_MAX = 200;
 /** Leaky 1 s queue at the head of every TAMS branch (ADR-015 D5), as ISO recording uses. */
 const LEAKY_QUEUE = { leaky: 'downstream', 'max-size-buffers': 0, 'max-size-bytes': 0, 'max-size-time': 1_000_000_000 } as const;
 
+/** Program/multiview frame rate when a production stores none (OL-101, issue #711). */
+export const DEFAULT_FRAMERATE = '25/1';
+const DEFAULT_FPS = 25;
+
 /**
  * Frames per second from `pgm_framerate` (`"30"`, `"25"`, `"30000/1001"`);
- * 30 when absent or unparsable (spec §4.5).
+ * 25 when absent or unparsable, matching the mixer default (issue #711).
  */
 export function parseFramerate(value: string | undefined): number {
-  if (typeof value !== 'string' || value.trim() === '') return 30;
+  if (typeof value !== 'string' || value.trim() === '') return DEFAULT_FPS;
   const m = /^\s*(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?)\s*)?$/.exec(value);
-  if (!m) return 30;
+  if (!m) return DEFAULT_FPS;
   const num = Number(m[1]);
   const den = m[2] !== undefined ? Number(m[2]) : 1;
   const fps = num / den;
-  return Number.isFinite(fps) && fps > 0 ? fps : 30;
+  return Number.isFinite(fps) && fps > 0 ? fps : DEFAULT_FPS;
 }
 
 /** GOP length in frames: `max(1, round(segmentMs × fps / 1000))` (ADR-015 D5). */
