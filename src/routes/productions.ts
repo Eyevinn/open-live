@@ -43,6 +43,7 @@ import {
 import { activeIntercomConnection, intercomRecordMatches } from '../lib/intercom-connection.js';
 import { getIdleSince, getIdleExpiresAt, notifyProductionActivated, notifyProductionDeactivated } from '../services/idle-watchdog.js';
 import { outputErrorsFor, trackProductionFlow, untrackProductionFlow } from '../services/flow-health.js';
+import { clearProductionWhipIngest } from '../services/whip-ingest-relay.js';
 import { buildProductionStatusEvent, deriveOutputSnapshot, stoppedStatus, type OutputStatusEntry } from '../lib/production-health.js';
 import { settleOnStop, preserveGpuUsageOnDelete } from '../services/gpu-usage.js';
 import { checkProductionStartAllowed } from '../services/production-gate.js';
@@ -440,6 +441,11 @@ async function deactivate(productionId: string, log: FastifyBaseLogger, opts: De
   // #690). The upload runs in the background once the doc is written, so a
   // slow object store never holds up the stop. Best-effort, never throws.
   const { lastRecordingUpload, upload } = await stopFlowForDeactivate(doc, log);
+  // The flow is stopped: clear its WHIP sources (issue #440). The untrack above
+  // already did when the flow was tracked; an activation this deactivate
+  // aborted never tracked it, so nothing else clears a source the WHIP proxy
+  // marked `connected` meanwhile.
+  clearProductionWhipIngest(doc._id, doc.stromFlowId, doc.sources);
   try {
     // Tear down the Open Intercom talkback grouping (issue #302, #600, #617).
     await teardownIntercomForProduction(doc, log);
@@ -1351,6 +1357,10 @@ async function runActivationFlow(
     // flow never reached 'playing' (activatedAt was never set) or metering is off.
     const stopDoc = await getDb().get(productionId).catch(() => undefined);
     const settledGpuHours = stopDoc ? settleOnStop(stopDoc) : undefined;
+    // The flow may have reached PLAYING and taken a WHIP publisher before the
+    // failure, but it was never tracked, so no untrack clears the production's
+    // WHIP sources: clear them here (issue #440).
+    clearProductionWhipIngest(productionId, stromFlowId, stopDoc?.sources);
 
     // Reset production to inactive, clearing all flow-related fields
     await updateProductionDoc(productionId, {

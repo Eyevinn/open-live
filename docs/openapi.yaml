@@ -560,20 +560,20 @@ components:
         liveIngest:
           type: object
           description: >-
-            Read-only, server-observed WHIP live-ingest state (issue #439,
-            interim — parent #437). Separate from the client-writable `status`
-            field and NEVER overwrites it; clients cannot set `liveIngest`.
-            Present only once a WHIP offer/teardown has been observed for this
-            source and only for `whip` sources; absent otherwise. In-memory
-            only — resets on server restart. KNOWN INTERIM LIMITATION: a
-            publisher that drops without sending a WHIP DELETE stays
-            `connected`; a robust version keying off Strom session events is a
-            separate out-of-scope issue.
+            Read-only, server-observed WHIP live-ingest state (issues #439,
+            #440). Separate from the client-writable `status` field and NEVER
+            overwrites it; clients cannot set `liveIngest`. Driven by Strom's
+            WHIP session events (`connected` on session start, `stalled` while
+            a WHIP slot medium stops producing, `disconnected` when the session
+            ends for any reason, including Strom's own ICE-failure / idle
+            cleanup), with the WHIP proxy offer/DELETE as a fast-path. Present
+            only once a state has been observed for this source; absent
+            otherwise. In-memory only — resets on server restart.
           required: [state, changedAt]
           properties:
             state:
               type: string
-              enum: [connected, disconnected]
+              enum: [connected, stalled, disconnected]
             changedAt:
               type: string
               format: date-time

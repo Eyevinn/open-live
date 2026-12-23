@@ -206,6 +206,38 @@ export function outputErrorsFor(productionId: string): OutputError[] {
   return t ? listOutputErrors(t) : [];
 }
 
+/** A production's flow started or stopped being tracked (see {@link onTrackedFlowChange}). */
+export interface TrackedFlowChange {
+  kind: 'tracked' | 'untracked';
+  productionId: string;
+  flowId: string;
+}
+
+const trackListeners = new Set<(change: TrackedFlowChange) => void>();
+
+/**
+ * Be told, synchronously, whenever a production's flow starts or stops being
+ * tracked (the WHIP ingest relay, #440: it replays the WHIP events it buffered
+ * during activation, and clears the production's sources on a stop). Returns
+ * an unsubscribe function.
+ */
+export function onTrackedFlowChange(listener: (change: TrackedFlowChange) => void): () => void {
+  trackListeners.add(listener);
+  return () => {
+    trackListeners.delete(listener);
+  };
+}
+
+function notifyTrackListeners(change: TrackedFlowChange): void {
+  for (const listener of [...trackListeners]) {
+    try {
+      listener(change);
+    } catch (err) {
+      logger().warn({ err, ...change }, '[flow-health] tracked-flow listener failed');
+    }
+  }
+}
+
 /** Watch `stromFlowId` of the now-`active` production. Replaces an earlier flow. */
 export function trackProductionFlow(productionId: string, stromFlowId: string): void {
   const current = tracked.get(productionId);
@@ -213,6 +245,8 @@ export function trackProductionFlow(productionId: string, stromFlowId: string): 
   if (current) clearFatalTimer(current);
   tracked.set(productionId, { flowId: stromFlowId, trackedAt: Date.now() });
   ensureSubscribed();
+  if (current) notifyTrackListeners({ kind: 'untracked', productionId, flowId: current.flowId });
+  notifyTrackListeners({ kind: 'tracked', productionId, flowId: stromFlowId });
 }
 
 /** Stop watching the production's flow. Idempotent, never throws. */
@@ -222,6 +256,7 @@ export function untrackProductionFlow(productionId: string): void {
   clearFatalTimer(current);
   tracked.delete(productionId);
   if (tracked.size === 0) releaseSubscription();
+  notifyTrackListeners({ kind: 'untracked', productionId, flowId: current.flowId });
 }
 
 function clearFatalTimer(t: Tracked): void {
@@ -257,6 +292,14 @@ function releaseSubscription(): void {
 function productionForFlow(flowId: string): string | undefined {
   for (const [productionId, t] of tracked) if (t.flowId === flowId) return productionId;
   return undefined;
+}
+
+/**
+ * The `active` production running Strom flow `flowId`, if tracked. In memory,
+ * no Strom or DB call (the WHIP ingest relay routes Strom events by it, #440).
+ */
+export function productionForStromFlow(flowId: string): string | undefined {
+  return productionForFlow(flowId);
 }
 
 function handleFlowEvent(event: FlowLifecycleEvent): void {
@@ -523,6 +566,14 @@ function scheduleFatalCheck(productionId: string, t: Tracked, delayMs: number): 
   t.fatalTimer.unref?.();
 }
 
+/**
+ * True when Strom confirms the flow is not running (a 404 counts: it cannot
+ * run); false when it is running or Strom cannot be read. Never throws.
+ */
+export async function stromFlowStopped(flowId: string): Promise<boolean> {
+  return flowStopped(flowId);
+}
+
 /** True when Strom confirms the flow is not running (a 404 counts: it cannot run). */
 async function flowStopped(flowId: string): Promise<boolean> {
   try {
@@ -592,6 +643,7 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
         const retry: Tracked = { flowId, lastError: t.lastError, fatalError: t.fatalError };
         tracked.set(productionId, retry);
         ensureSubscribed();
+        notifyTrackListeners({ kind: 'tracked', productionId, flowId });
         // Strom may keep listing the failed flow as running: the poll would not retry it.
         if (retry.fatalError) scheduleFatalCheck(productionId, retry, POLL_INTERVAL_MS);
       }

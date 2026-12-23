@@ -1046,3 +1046,21 @@ failure of the mixer's own parts (`block_id` = the mixer block, `part: "input"`)
 `'stopped'` is sticky for the activation: a later `PipelineError` updates the entry's text and count
 but never reverts it. Look up `contained.block_id`, not the `source` prefix — they agree today, but
 `block_id` is the field Strom defines for this.
+
+## WHIP ingest status: Strom's `WhipSessionEnded` does not always follow `WhipSessionStarted`
+
+`src/services/whip-ingest-relay.ts` (issue #440) drives `liveIngest` / `SOURCE_INGEST_STATE` from
+Strom's `WhipSessionStarted` / `WhipSessionEnded` (strom#1702) and the `whip_medium` cause on
+`BlockHealthChanged` (strom#1586) — there is no `WhipSessionStalled`/`Resumed` event. A Strom
+shutdown sends no Ended, and an upstream register-vs-ICE-cleanup race (strom#1100) can leave a
+session with only a Started, so the relay never waits for the pair: a Started on an occupied
+`(flow, block, slot)` drops the old session, an unseen session's Ended is routed by `endpoint_id`,
+and `FlowStopped` drops the flow's sessions. New sessions are routed through flow-health's tracked
+flows (`productionForStromFlow`); every stop path untracks *before* stopping the flow, so the relay
+clears a production's sessions and WHIP sources on flow-health's `untracked` notification
+(`onTrackedFlowChange`) and ignores that flow's late `flow_stopped` Ended / `FlowStopped` — don't
+make the clear depend on those events. The reverse gap is activation: Strom serves WHIP from
+PLAYING but the flow is tracked only once the production is `active`, so the relay buffers WHIP
+events for an untracked flow (`RECENT_EVENT_TTL_MS`) and replays them on `tracked`. For the
+shutdown case, the relay's `onConnected` (after a drop, not the first connect) drops the sessions of
+flows that are untracked or that `flows.get` reports not running.

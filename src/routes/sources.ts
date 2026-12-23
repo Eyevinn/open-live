@@ -345,15 +345,14 @@ function toApi(doc: SourceDoc, strom?: SrtStromInfo) {
     api['auth'] = maskAuth(auth, authHeaderValueEnc);
   }
   // Read-only, separate from the client-writable `status` field: the observed
-  // WHIP live-ingest state (issue #439, interim — parent #437). Present only
-  // once a WHIP offer/teardown has been seen for this source; absent otherwise.
-  // Driven by `src/routes/whip.ts` and held in process memory (resets on
-  // restart). Clients may read it but CANNOT set it — a client-supplied
-  // `liveIngest` on create/patch is ignored (not in the input schemas), so this
-  // never overwrites `status`.
-  //
-  // KNOWN INTERIM LIMITATION: a publisher that drops without sending a WHIP
-  // DELETE stays `connected` here — see `src/services/whip-ingest-state.ts`.
+  // WHIP live-ingest state (issues #439, #440): connected | stalled |
+  // disconnected. Present only once a state has been observed for this source;
+  // absent otherwise. Driven by Strom's WHIP session events
+  // (`src/services/whip-ingest-relay.ts`) and the WHIP proxy fast-path
+  // (`src/routes/whip.ts`), held in process memory (resets on restart). Clients
+  // may read it but CANNOT set it — a client-supplied `liveIngest` on
+  // create/patch is ignored (not in the input schemas), so this never
+  // overwrites `status`.
   const liveIngest = getWhipIngestState(_id);
   if (liveIngest) {
     api['liveIngest'] = { state: liveIngest.state, changedAt: liveIngest.changedAt };
