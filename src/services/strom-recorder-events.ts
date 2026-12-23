@@ -38,6 +38,10 @@
  * (a subscriber catches up with its own `onConnected`). A `PipelineWarning`
  * goes the same way, but only when it carries Strom's `contained` marker
  * (issue #704, Eyevinn/strom#1527); an ordinary warning is dropped here.
+ *
+ * And the WHIP ingest events `WhipSessionStarted`, `WhipSessionEnded` and
+ * `BlockHealthChanged` (issue #440, strom#1702 / strom#1586), passed unchanged
+ * to subscribers' `onWhipEvent` for the WHIP ingest relay. Live-only as well.
  */
 import { config } from '../config.js';
 import { StromClient, type FlowEvent } from '../lib/strom.js';
@@ -130,6 +134,9 @@ export type FlowLifecycleEvent =
       source?: string;
     };
 
+/** The Strom frames the WHIP ingest relay consumes (issue #440). */
+export type WhipIngestFlowEvent = Extract<FlowEvent, { type: 'WhipSessionStarted' | 'WhipSessionEnded' | 'BlockHealthChanged' }>;
+
 export interface RecorderEventSubscriber {
   onFileChanged?(event: RecorderFileEvent): void;
   /** `TamsSegmentRegistered` / `TamsError` (spec tams-capture.md §4.6 step 4). */
@@ -141,6 +148,11 @@ export interface RecorderEventSubscriber {
    * `PipelineWarning` with `contained` (issue #704). Never replayed.
    */
   onFlowEvent?(event: FlowLifecycleEvent): void;
+  /**
+   * `WhipSessionStarted` / `WhipSessionEnded` / `BlockHealthChanged` (issue
+   * #440), as received; the subscriber validates the payload. Never replayed.
+   */
+  onWhipEvent?(event: WhipIngestFlowEvent): void;
   /**
    * Runs after every (re)connect of the shared socket, and at subscribe time
    * when the socket is already open. Events sent while it was down are lost.
@@ -340,7 +352,22 @@ function dispatchFlowEvent(flowEvent: FlowLifecycleEvent): void {
   }
 }
 
+function dispatchWhipEvent(event: WhipIngestFlowEvent): void {
+  for (const sub of [...subscribers]) {
+    if (!sub.onWhipEvent) continue;
+    try {
+      sub.onWhipEvent(event);
+    } catch (err) {
+      console.error(`[strom-recorder-events] subscriber failed on ${event.type}`, err);
+    }
+  }
+}
+
 function dispatch(event: FlowEvent): void {
+  if (event.type === 'WhipSessionStarted' || event.type === 'WhipSessionEnded' || event.type === 'BlockHealthChanged') {
+    dispatchWhipEvent(event);
+    return;
+  }
   if (event.type === 'FlowStopped' || event.type === 'FlowStateChanged' || event.type === 'PipelineError' || event.type === 'PipelineWarning') {
     const flowEvent = toFlowLifecycleEvent(event);
     if (flowEvent) dispatchFlowEvent(flowEvent);

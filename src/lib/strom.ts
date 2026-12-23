@@ -189,6 +189,28 @@ export interface BlockHealthReport {
   causes?: unknown
 }
 
+/**
+ * Why a WHIP Input session ended (Strom `WhipSessionEndReason`, `snake_case` on
+ * the wire, `types/src/events.rs` @ 3110f1ae). `error` has no producer upstream
+ * yet. Open Live maps every reason to the `disconnected` ingest state.
+ */
+export type WhipSessionEndReason = 'client_delete' | 'ice_failed' | 'idle_reaped' | 'displaced' | 'flow_stopped' | 'error'
+
+/**
+ * The `whip_medium` entry of `BlockHealthReport.causes` (Strom
+ * `BlockHealthCause::WhipMedium`, `types/src/flow.rs` @ 3110f1ae, strom#1586;
+ * internally tagged by `kind`): one medium of a WHIP Input slot stopped
+ * producing usable media. It goes away when the medium produces again or the
+ * session ends. Other `kind`s may appear and must be ignored.
+ */
+export interface WhipMediumCause {
+  kind: 'whip_medium'
+  /** Slot index within the WHIP Input block, from 0 (matches `WhipSessionStarted.slot`). */
+  slot: number
+  medium: 'audio' | 'video'
+  fault: 'publisher_stopped' | 'flow_stalled'
+}
+
 export interface FlowResponse {
   flow: Flow
 }
@@ -855,6 +877,22 @@ export type FlowEvent =
   | {
       type: 'MpegTsSrtAudioMap'
       data: { flow_id: string; block_id: string; outputs: Array<{ pid: number | null; fallback: boolean }> }
+    }
+  // WHIP Input session lifecycle (issue #440, spec whip-ingest-status.md §2.3).
+  // Shapes verified against Strom `types/src/events.rs` on `main` @ 3110f1ae
+  // (Eyevinn/strom#1702): same `{ type, data }` envelope; `slot` is 0-based;
+  // `session_id` is the WHIP resource id from the session's `Location` URL;
+  // `endpoint_id` is the configured WHIP endpoint id (`whip-{pad}-{suffix}`,
+  // see `stromWhipEndpointId`). Started is sent when a session claims its slot,
+  // Ended once per session however it was torn down — but a server shutdown
+  // sends no Ended, and a narrow upstream register-vs-ICE-cleanup race can
+  // leave a Started with no Ended, so consumers must not rely on the pair.
+  // Stalled/resumed are NOT session events: they arrive as `BlockHealthChanged`
+  // with a `whip_medium` cause (see {@link WhipMediumCause}).
+  | { type: 'WhipSessionStarted'; data: { flow_id: string; block_id: string; endpoint_id: string; session_id: string; slot: number } }
+  | {
+      type: 'WhipSessionEnded'
+      data: { flow_id: string; block_id: string; endpoint_id: string; session_id: string; slot: number; reason: WhipSessionEndReason }
     }
   | { type: 'ping' }
 

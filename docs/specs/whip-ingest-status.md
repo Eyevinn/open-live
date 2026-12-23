@@ -3,7 +3,7 @@
 **Issue**: Eyevinn/open-live#440 (split from epic #437; classification: cross-service)
 **Depends on**: ADR-008 (`docs/decisions/ADR-008-whip-ingest-status-strom-session-events.md`)
 **Supersedes the interim**: issue #439 (shipped) — see §"Relationship to the interim #439 implementation"
-**Status**: Draft — Phase 1 (epic-workflow.md). BLOCKED on an upstream Strom dependency that does not exist yet (see §6).
+**Status**: Implemented (issue #440). Unblocked 2026-12-23: the upstream contract is Strom `main` @ `3110f1ae` (Eyevinn/strom#1702 for `WhipSessionStarted`/`WhipSessionEnded`, Eyevinn/strom#1586 for the `whip_medium` cause on `BlockHealthChanged`). §2.3 and §6 reflect the merged contract.
 
 ---
 
@@ -106,58 +106,68 @@ and replayed on connect from `src/ws/controller.ts:3565-3570`), widened `state`:
 
 No new inbound (client→server) message is introduced; ingest state is server-observed only.
 
-### 2.3 REQUIRED upstream Strom WHIP session-event contract (the dependency)
+### 2.3 Upstream Strom WHIP session-event contract (verified)
 
-This is the contract `open-live` is built *against* and is a **requirement on upstream Strom**,
-not something `open-live` can satisfy itself. It does not exist in Strom today (§6). The shape
-below follows the precedent already set in this repo for a not-yet-merged Strom event — the
-`PipelineError` consumer (`src/lib/strom.ts:708-721`), whose own comment notes "the Strom
-companion change that emits it is not yet merged, so field names follow the issue, not a
-verified `events.rs` variant." The `WhipSession*` names/fields here are **proposed** on the same
-footing and must be reconciled with Strom's actual `types/src/events.rs` before implementation.
-
-Strom already exposes a flow-event WebSocket at `/api/ws`
-(`StromClient.connectWebSocket`, `src/lib/strom.ts:1170-1194`). Every frame uses the
-externally-tagged envelope `#[serde(tag = "type", content = "data")]` →
-`{ "type": "<Variant>", "data": { ... } }` (confirmed for existing variants at
-`src/lib/strom.ts:683-722`). The new variants join the `FlowEvent` union on that same socket:
+Verified against Strom `types/src/events.rs` and `types/src/flow.rs` on `main` @ `3110f1ae`
+(Eyevinn/strom#1702, merged 2026-12-23; the stall cause is from Eyevinn/strom#1586). Every frame
+on Strom's `/api/ws` uses the adjacently-tagged envelope `#[serde(tag = "type", content = "data")]`
+→ `{ "type": "<Variant>", "data": { ... } }`. There is **no** `WhipSessionStalled` /
+`WhipSessionResumed` variant and **no** `resource_id` field: a session is keyed by `session_id`
+(the WHIP resource id from its `Location` URL) plus `endpoint_id`, and stall/resume is reported
+through block health.
 
 ```ts
-// PROPOSED additions to FlowEvent (src/lib/strom.ts) — pending a verified Strom events.rs variant.
-| { type: 'WhipSessionStarted';   data: { endpoint_id: string; resource_id?: string; flow_id?: string } }
-| { type: 'WhipSessionStalled';   data: { endpoint_id: string; resource_id?: string; flow_id?: string } }
-| { type: 'WhipSessionResumed';   data: { endpoint_id: string; resource_id?: string; flow_id?: string } }
-| { type: 'WhipSessionEnded';     data: { endpoint_id: string; resource_id?: string; flow_id?: string;
-                                          reason?: 'client' | 'ice-failure' | 'idle-timeout' | 'error' } }
+// FlowEvent additions (src/lib/strom.ts)
+| { type: 'WhipSessionStarted'; data: { flow_id: string; block_id: string; endpoint_id: string;
+                                        session_id: string; slot: number } }
+| { type: 'WhipSessionEnded';   data: { flow_id: string; block_id: string; endpoint_id: string;
+                                        session_id: string; slot: number;
+                                        reason: 'client_delete' | 'ice_failed' | 'idle_reaped'
+                                              | 'displaced' | 'flow_stopped' | 'error' } }
+// Existing variant, new cause kind (internally tagged by `kind`, snake_case):
+| { type: 'BlockHealthChanged'; data: { flow_id: string; block_id: string; status: 'ok' | 'failed';
+                                        detail: string | null;
+                                        causes?: Array<{ kind: 'whip_medium'; slot: number;
+                                                         medium: 'audio' | 'video';
+                                                         fault: 'publisher_stopped' | 'flow_stalled' }
+                                                       | { kind: string }> } }
 ```
 
-Hard requirements on the Strom event (what makes it "robust"):
+Upstream semantics `open-live` relies on:
 
-1. **`endpoint_id` is mandatory** and is the WHIP endpoint id Strom serves, i.e. the final path
-   segment `open-live` already constructs in `resolveStromWhipUrl()`
-   (`src/routes/whip.ts:92-97`): `whip-{padIndex}-{endpointSuffix}`. This is the join key back to
-   a production + mixerInput + source (§3.2). Without it the event cannot be routed.
-2. **End events must fire for sessions Strom cleans up itself** — ICE failure, the ~10 s
-   inactivity reaper (repo-patterns.md §"Strom ends a WHIP publish only on the session
-   RESOURCE…"), and any internal error — not only for a client/proxy-driven DELETE. This is the
-   entire point of the dependency; a `WhipSessionEnded` that only fired on explicit DELETE would
-   add nothing over #439.
-3. **Stall/resume semantics must be defined by Strom** (what RTP-timeout / keyframe-gap
-   threshold constitutes a stall, and whether a resume is guaranteed before an end). `open-live`
-   treats them as opaque edges and must not assume a stall is always followed by a resume or an
-   end. The exact threshold is an upstream decision (§6, OQ-2).
+1. **`endpoint_id`** is the configured WHIP endpoint id, i.e. the `whip-{padIndex}-{endpointSuffix}`
+   id `open-live` gives the `builtin.whip_input` block (`stromWhipEndpointId()`,
+   `src/services/whip-ingest-state.ts`, also used by `resolveStromWhipUrl()`). `flow_id` is always
+   present (block ids are unique only within a flow), so OQ-3's collision is disambiguated by flow.
+2. **`WhipSessionStarted`** is sent when a session claims its slot (a refused session sends
+   nothing). **`WhipSessionEnded`** is sent once per session however it was torn down, including
+   Strom's own cleanup: `ice_failed`, `idle_reaped` (inactivity watchdog), `displaced` (takeover),
+   `flow_stopped`. `error` exists but nothing sends it yet.
+3. **Ended does not always follow Started.** A Strom server shutdown releases no session and sends
+   no Ended (the socket just closes), and a narrow register-vs-ICE-cleanup race in Strom
+   (strom#1100, parked) can register a session whose watchdog never runs, so it gets a Started and
+   no Ended until a DELETE or a flow stop.
+4. **Stall/resume** is `BlockHealthChanged` for the WHIP Input block with a
+   `{ kind: 'whip_medium', slot, medium, fault }` cause per stalled medium. It is sent on a change of
+   `status` and on a change of `causes` while the block stays failed; the cause goes away when the
+   medium produces again or the session ends. Unknown cause `kind`s must be ignored.
 
-State-transition mapping `open-live` applies (see §3.1 for the enum):
+State-transition mapping `open-live` applies (`src/services/whip-ingest-relay.ts`):
 
-| Strom event           | `open-live` ingest state |
-|-----------------------|--------------------------|
-| `WhipSessionStarted`  | `connected`              |
-| `WhipSessionResumed`  | `connected`              |
-| `WhipSessionStalled`  | `stalled`                |
-| `WhipSessionEnded`    | `disconnected`           |
+| Strom event | Match | `open-live` ingest state |
+|---|---|---|
+| `WhipSessionStarted` | `flow_id` → active production; `endpoint_id` → mixerInput → `sourceId` | `connected` |
+| `BlockHealthChanged` with a `whip_medium` cause for the session's slot | `(flow_id, block_id, slot)` of a tracked session | `stalled` |
+| `BlockHealthChanged` for the same `(flow_id, block_id)` without that slot's cause (incl. `ok`) | same | `connected` (resumed) |
+| `WhipSessionEnded`, **any** `reason` | `session_id` (+ `flow_id`); else `endpoint_id` | `disconnected` |
+| `FlowStopped` | `flow_id` | `disconnected` for every session of the flow still tracked |
 
-`reason` on `WhipSessionEnded`, if Strom provides it, is logged for diagnostics but does not
-change the resulting `disconnected` state in v1 (it could later annotate the broadcast — OQ-4).
+`reason` is logged for diagnostics only (OQ-4). Because the registry is per source, a source's state
+is derived from every live session mapped to it: any session not stalled → `connected`, only
+stalled ones → `stalled`, none → `disconnected`. Missing-Ended handling: a Started on a
+`(flow, block, slot)` that already holds another session drops that older session; an Ended for a
+session never seen (or superseded) is routed by `endpoint_id` and still clears the source unless
+another live session maps to it; `FlowStopped` drops every session of the flow.
 
 ---
 
@@ -218,7 +228,9 @@ in §7 / OQ-3 rather than introduced here.
 The WHIP session events arrive on the **same Strom `/api/ws` flow-event socket** the meter and
 clip relays already consume (`src/services/meter-relay.ts:48`, `src/services/clip-relay.ts:193`,
 one ref-counted, auto-reconnecting WS per production). The robust consumer is modelled on those
-relays: a `whip-ingest-relay` that subscribes to the `WhipSession*` variants, resolves
+relays: `src/services/whip-ingest-relay.ts` subscribes to `WhipSessionStarted`,
+`WhipSessionEnded`, `BlockHealthChanged` and `FlowStopped` on the shared Strom event socket
+(`src/services/strom-recorder-events.ts`), resolves `flow_id → production` and
 `endpoint_id → sourceId`, updates the registry, and broadcasts on a real change.
 
 ```mermaid
@@ -232,7 +244,7 @@ sequenceDiagram
 
     Note over Pub,Strom: Media path (ICE/RTP) — Strom owns the session
     Pub->>Strom: RTP media flowing
-    Strom-->>Relay: { type: "WhipSessionStarted", data: { endpoint_id, flow_id } }
+    Strom-->>Relay: { type: "WhipSessionStarted", data: { flow_id, block_id, endpoint_id, session_id, slot } }
     Relay->>Relay: resolve endpoint_id → production + mixerInput → sourceId
     Relay->>Reg: setWhipIngestState(sourceId, "connected")
     Reg-->>Relay: changed = true
@@ -241,14 +253,14 @@ sequenceDiagram
 
     Note over Pub,Strom: Media stalls (no RTP) — publisher never sends DELETE
     Pub--xStrom: RTP stops (tab frozen / network loss)
-    Strom-->>Relay: { type: "WhipSessionStalled", data: { endpoint_id } }
+    Strom-->>Relay: { type: "BlockHealthChanged", data: { flow_id, block_id, status:"failed", causes:[{ kind:"whip_medium", slot, ... }] } }
     Relay->>Reg: setWhipIngestState(sourceId, "stalled")
     Reg-->>Relay: changed = true
     Relay->>WS: broadcast SOURCE_INGEST_STATE { state:"stalled" }
     WS-->>Op: SOURCE_INGEST_STATE stalled
 
     Note over Strom: Strom reaps the session itself (ICE failure / idle timeout)
-    Strom-->>Relay: { type: "WhipSessionEnded", data: { endpoint_id, reason:"ice-failure" } }
+    Strom-->>Relay: { type: "WhipSessionEnded", data: { flow_id, block_id, endpoint_id, session_id, slot, reason:"ice_failed" } }
     Relay->>Reg: setWhipIngestState(sourceId, "disconnected")
     Relay->>WS: broadcast SOURCE_INGEST_STATE { state:"disconnected" }
     WS-->>Op: SOURCE_INGEST_STATE disconnected
@@ -289,33 +301,29 @@ No new required configuration. The relay reuses the existing Strom connection co
 Proposed optional env (nice-to-have, default-off so behaviour is unchanged until Strom ships the
 event — can be deferred to implementation):
 
-- `WHIP_INGEST_STALL_GRACE_MS` — optional debounce before a `WhipSessionStalled` is surfaced as
-  `stalled`, to avoid flapping on a brief RTP gap. Default `0` (surface immediately) if the
-  Strom-side threshold (OQ-2) already debounces.
+- `WHIP_INGEST_STALL_GRACE_MS` — optional debounce before a `whip_medium` stall is surfaced as
+  `stalled`. **Not implemented**: Strom's block health scan already reports on a change only, so a
+  stall is surfaced immediately (OQ-2).
 
-**Strom JSON shape**: the only Strom-side "shape" is the new `WhipSession*` event envelope
-defined in §2.3 — which is upstream Strom's to define/emit (§6). `open-live` adds no new request
+**Strom JSON shape**: the only Strom-side shapes are the `WhipSessionStarted` / `WhipSessionEnded`
+events and the `whip_medium` block-health cause in §2.3. `open-live` adds no new request
 body to Strom.
 
 ---
 
 ## 6. Open Questions
 
-**OQ-1 (BLOCKING — the central question). The Strom WHIP session event does not exist today.**
-Its exact contract (variant names, `data` fields, `endpoint_id` format guarantee, stall/resume
-semantics, and whether end events truly fire for Strom-internal cleanup) must be **defined and
-confirmed upstream in `Eyevinn/strom`** and merged before any `open-live` implementation can be
-validated against a real event. Strom is an external, NON-board repository; the agent team cannot
-land this change there. This needs **upstream Strom work plus human / product sign-off** and is
-the gate for the whole epic (#437 is unblocked only once this dependency is resolved — the spec
-PR deliberately does **not** close #440). The §2.3 names/fields are a *proposal* on the same
-not-yet-verified footing as the existing `PipelineError` consumer (`src/lib/strom.ts:708-721`)
-and will change to match Strom's actual `types/src/events.rs`.
+**OQ-1 (RESOLVED 2026-12-23).** The upstream contract exists: Eyevinn/strom#1702 (merged, `main` @
+`3110f1ae`) adds `WhipSessionStarted` / `WhipSessionEnded`; stall/resume is the `whip_medium` cause on
+`BlockHealthChanged` (Eyevinn/strom#1586). §2.3 is reconciled with `types/src/events.rs`: no
+`WhipSessionStalled`, no `resource_id`; sessions keyed by `session_id` + `endpoint_id`; stalls
+matched by `(flow_id, block_id, slot)`. No Strom release is needed; live end-to-end verification
+needs the beta Strom rebuilt from `main` ≥ `3110f1ae`.
 
-**OQ-2.** What exactly constitutes a *stall* in Strom (RTP inactivity window? keyframe gap?), and
-is a `WhipSessionResumed` guaranteed to precede a `WhipSessionEnded` after a stall, or can a
-stalled session go straight to ended? This determines whether `open-live` needs its own
-`WHIP_INGEST_STALL_GRACE_MS` debounce (§5). Upstream decision.
+**OQ-2 (RESOLVED).** A stall is a WHIP slot medium that stopped producing usable media (Strom's
+definition, strom#1586); it is reported only for a session that has carried audio and never for a
+medium the publisher stopped on purpose. A stalled session can go straight to Ended without a
+resume — `open-live` handles that (Ended → `disconnected` regardless). No `open-live` debounce.
 
 **OQ-3.** `resolveStromWhipUrl` truncates the production id to 8 chars
 (`productionId.slice(0,8)`, `src/routes/whip.ts:95`), so `endpoint_id` is not guaranteed unique
@@ -323,7 +331,9 @@ across productions (collision for two productions sharing the first 8 id chars a
 This is **pre-existing** (it already affects WHIP publish routing, not just status), but the robust
 status feature makes a mis-route visible. Do we (a) accept the astronomically-low collision risk,
 (b) lengthen the suffix, or (c) have Strom echo `flow_id` so we disambiguate by the owning flow?
-Option (c) is cheap if Strom includes `flow_id` (already proposed optional in §2.3).
+Option (c) is cheap if Strom includes `flow_id`. **Resolved by (c):** Strom always sends `flow_id`,
+and the relay routes by flow first (only the `active` production running that flow), then by
+`endpoint_id` within it.
 
 **OQ-4.** Should `WhipSessionEnded.reason` (ice-failure / idle-timeout / client / error) be
 surfaced to the operator (e.g. an optional `reason` on `SOURCE_INGEST_STATE` and `liveIngest`) so
@@ -337,6 +347,8 @@ Strom's event; removing it makes Strom the single source of truth. Recommendatio
 
 **OQ-6.** Relay lifetime — option (A) controller-scoped vs (B) instance-wide (§4). Recommended
 (B); confirm with team-lead given the small always-on Strom WS cost.
+**Implemented as (B):** the relay subscribes at startup (`startWhipIngestRelay()`, `src/main.ts`)
+for the process lifetime; the #439 proxy fast-path is kept (OQ-5).
 
 ---
 
@@ -354,8 +366,8 @@ Drawn from `docs/repo-patterns.md` and the lifecycle-health precedent:
   **without** `degraded` precisely because "there is no code-verified source for a per-output
   `degraded` distinction." The `stalled` value here is only justified *because* the Strom session
   event is defined to carry a stall edge — so `stalled` must not ship until that upstream signal
-  is real (OQ-1/OQ-2). Shipping `stalled` with no event behind it would repeat the mistake that
-  rejection avoided.
+  is real (OQ-1/OQ-2). That signal now exists (`whip_medium`, strom#1586), so `stalled` ships with a
+  verified source.
 - **Over-spread leak hazard.** The `liveIngest` field is injected explicitly in `toApi()`
   (`src/routes/sources.ts:286-289`), not via the `...rest` spread that leaks secret-bearing fields
   (repo-patterns.md §"`toApi()` spreads the whole doc"). Keep it explicit; it carries no secret but
@@ -388,7 +400,7 @@ Drawn from `docs/repo-patterns.md` and the lifecycle-health precedent:
 | States | `connected` \| `disconnected` | `connected` \| `stalled` \| `disconnected` |
 | Registry | `src/services/whip-ingest-state.ts` (in-memory) | same module, widened enum |
 | REST field / WS message | `liveIngest` / `SOURCE_INGEST_STATE` | same, widened `state` |
-| Blocking dependency | none | **upstream Strom event (does not exist)** |
+| Blocking dependency | none | Strom `main` ≥ `3110f1ae` (strom#1702, #1586) |
 
 The interim stays in place and functional; this epic replaces its *signal source* with the Strom
 event once that exists, reusing every surface (registry, REST field, WS message, connect-snapshot

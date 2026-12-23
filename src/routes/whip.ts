@@ -6,7 +6,7 @@ import { config, isGuestCallingEnabled } from '../config.js'
 import { getDb, getGuestSessionsDb } from '../db/index.js'
 import type { ProductionDoc, ProductionSourceAssignment } from '../db/types.js'
 import { broadcast } from '../services/tally.service.js'
-import { getWhipIngestState, setWhipIngestState, type WhipIngestState } from '../services/whip-ingest-state.js'
+import { getWhipIngestState, setWhipIngestState, stromWhipEndpointId, type WhipIngestState } from '../services/whip-ingest-state.js'
 
 /**
  * Validates that a session URL belongs to the configured Strom host.
@@ -90,10 +90,7 @@ function resolveWhipSessionTarget(opts: {
 
 /** Derives the Strom WHIP endpoint URL for a given production + mixerInput. */
 export function resolveStromWhipUrl(productionId: string, mixerInput: string): string {
-  const padMatch = /video_in_(\d+)$/.exec(mixerInput)
-  const padIndex = padMatch ? parseInt(padMatch[1], 10) : 0
-  const endpointSuffix = productionId.replace(/^prod-/, '').slice(0, 8)
-  return `${config.stromUrl}/whip/whip-${padIndex}-${endpointSuffix}`
+  return `${config.stromUrl}/whip/${stromWhipEndpointId(productionId, mixerInput)}`
 }
 
 /**
@@ -107,10 +104,9 @@ export function resolveStromWhipUrl(productionId: string, mixerInput: string): s
  * WHIP proxy itself, so every error (DB unavailable, unassigned slot) is
  * swallowed.
  *
- * KNOWN INTERIM LIMITATION: `disconnected` is only reached via the proxy DELETE,
- * so a publisher that drops without sending DELETE stays `connected`. See
- * `src/services/whip-ingest-state.ts` for the full rationale and the robust
- * (Strom-session-event) follow-up that is out of scope here.
+ * This is the optimistic fast-path: Strom's WHIP session events
+ * (`src/services/whip-ingest-relay.ts`, issue #440) are authoritative and also
+ * catch a publisher that drops without sending DELETE.
  */
 async function reflectWhipIngestState(
   productionId: string,

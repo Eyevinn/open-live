@@ -259,6 +259,14 @@ function productionForFlow(flowId: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The `active` production running Strom flow `flowId`, if tracked. In memory,
+ * no Strom or DB call (the WHIP ingest relay routes Strom events by it, #440).
+ */
+export function productionForStromFlow(flowId: string): string | undefined {
+  return productionForFlow(flowId);
+}
+
 function handleFlowEvent(event: FlowLifecycleEvent): void {
   const productionId = productionForFlow(event.flowId);
   if (!productionId) return;
