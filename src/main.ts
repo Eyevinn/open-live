@@ -1,7 +1,7 @@
 import { config, objectStorageMissingVars } from './config.js';
 import { startIdleWatchdog } from './services/idle-watchdog.js';
 import { startFlowHealth } from './services/flow-health.js';
-import { startWhipIngestRelay } from './services/whip-ingest-relay.js';
+import { startWhipIngestRelay, stopWhipIngestRelay } from './services/whip-ingest-relay.js';
 import { startGpuUsageSweep, stopGpuUsageSweep } from './services/gpu-usage.js';
 import { stopTamsCredentialSweep } from './services/tams-credential-sweep.js';
 import { startPortReservation, stopPortReservation } from './services/port-reservation.js';
@@ -151,6 +151,7 @@ async function main() {
     setTimeout(() => process.exit(1), 5000).unref();
     void (async () => {
       stopGpuUsageSweep();
+      stopWhipIngestRelay();
       stopTamsCredentialSweep();
       stopDbConnectRetry();
       await stopPortReservation(app.log);

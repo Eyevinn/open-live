@@ -30,9 +30,29 @@ vi.mock('../db/index.js', () => ({
 }));
 
 const flowToProduction = new Map<string, string>();
+const trackListeners = new Set<(change: { kind: 'tracked' | 'untracked'; productionId: string; flowId: string }) => void>();
+/** Flows Strom reports not running (or unknown) on a `stromFlowStopped` read. */
+const stoppedOnStrom = new Set<string>();
 vi.mock('../services/flow-health.js', () => ({
   productionForStromFlow: (flowId: string) => flowToProduction.get(flowId),
+  onTrackedFlowChange: (listener: (change: { kind: 'tracked' | 'untracked'; productionId: string; flowId: string }) => void) => {
+    trackListeners.add(listener);
+    return () => trackListeners.delete(listener);
+  },
+  stromFlowStopped: async (flowId: string) => stoppedOnStrom.has(flowId),
 }));
+
+/** What flow-health's trackProductionFlow / untrackProductionFlow do, as the relay sees it. */
+function track(productionId: string, flowId: string): Promise<void> {
+  flowToProduction.set(flowId, productionId);
+  for (const l of trackListeners) l({ kind: 'tracked', productionId, flowId });
+  return whipIngestRelayIdle();
+}
+function untrack(productionId: string, flowId: string): Promise<void> {
+  flowToProduction.delete(flowId);
+  for (const l of trackListeners) l({ kind: 'untracked', productionId, flowId });
+  return whipIngestRelayIdle();
+}
 
 const broadcasts: Array<{ productionId: string; message: Record<string, unknown> }> = [];
 vi.mock('../services/tally.service.js', () => ({
@@ -41,9 +61,11 @@ vi.mock('../services/tally.service.js', () => ({
 
 import { setRecorderSocketFactory, resetRecorderEvents, type RecorderSocketHandlers } from '../services/strom-recorder-events.js';
 import { startWhipIngestRelay, whipIngestRelayIdle, __resetWhipIngestRelayForTests } from '../services/whip-ingest-relay.js';
-import { clearWhipIngestState, getWhipIngestState, stromWhipEndpointId } from '../services/whip-ingest-state.js';
+import { clearWhipIngestState, getWhipIngestState, setWhipIngestState, stromWhipEndpointId } from '../services/whip-ingest-state.js';
+import { RECENT_EVENT_TTL_MS } from '../services/strom-recorder-events.js';
 
 let socket: RecorderSocketHandlers | undefined;
+let connects = 0;
 
 async function send(type: string, data: Record<string, unknown>): Promise<void> {
   socket!.onEvent({ type, data } as never);
@@ -69,6 +91,8 @@ const states = () => broadcasts.map((b) => [b.message.sourceId, b.message.state]
 beforeEach(async () => {
   productions.clear();
   flowToProduction.clear();
+  stoppedOnStrom.clear();
+  connects = 0;
   broadcasts.length = 0;
   clearWhipIngestState();
   productions.set(PROD, {
@@ -84,6 +108,7 @@ beforeEach(async () => {
   flowToProduction.set(FLOW, PROD);
   setRecorderSocketFactory(async (h) => {
     socket = h;
+    connects++;
     queueMicrotask(() => h.onOpen());
     return () => {};
   });
@@ -92,6 +117,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   __resetWhipIngestRelayForTests();
   resetRecorderEvents();
   setRecorderSocketFactory(undefined);
@@ -222,6 +248,124 @@ describe('WHIP ingest relay', () => {
       await started('s1');
       await started('s1');
       expect(states()).toEqual([[SRC0, 'connected']]);
+    });
+  });
+
+  describe('Strom socket reconnect (Strom restart: no Ended is sent)', () => {
+    const PROD2 = 'prod-99887766aa';
+    const FLOW2 = 'flow-2';
+
+    async function dropAndReconnect(): Promise<void> {
+      vi.useFakeTimers();
+      const before = connects;
+      socket!.onClose();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(connects).toBe(before + 1);
+      await whipIngestRelayIdle();
+      vi.useRealTimers();
+    }
+
+    beforeEach(() => {
+      productions.set(PROD2, {
+        _id: PROD2,
+        type: 'production',
+        status: 'active',
+        stromFlowId: FLOW2,
+        sources: [{ sourceId: 'src-other', mixerInput: 'video_in_0' }],
+      });
+      flowToProduction.set(FLOW2, PROD2);
+    });
+
+    it('drops sessions of a flow Strom no longer runs, keeps those of a running flow', async () => {
+      await started('s1', 0, EP0);
+      await send('WhipSessionStarted', { flow_id: FLOW2, block_id: BLOCK, endpoint_id: 'whip-0-99887766', session_id: 'o1', slot: 0 });
+      expect(getWhipIngestState('src-other')?.state).toBe('connected');
+      broadcasts.length = 0;
+
+      stoppedOnStrom.add(FLOW);
+      await dropAndReconnect();
+
+      expect(states()).toEqual([[SRC0, 'disconnected']]);
+      expect(getWhipIngestState(SRC0)?.state).toBe('disconnected');
+      expect(getWhipIngestState('src-other')?.state).toBe('connected');
+    });
+
+    it('drops sessions of a flow no longer tracked', async () => {
+      await started('s1', 0, EP0);
+      flowToProduction.delete(FLOW);
+      await dropAndReconnect();
+      expect(getWhipIngestState(SRC0)?.state).toBe('disconnected');
+    });
+
+    it('the first connect drops nothing', async () => {
+      // beforeEach already connected once; a session started now survives a
+      // reconnect only while its flow runs.
+      await started('s1', 0, EP0);
+      await dropAndReconnect();
+      expect(getWhipIngestState(SRC0)?.state).toBe('connected');
+    });
+  });
+
+  describe('activation: events before flow-health tracks the flow', () => {
+    beforeEach(() => {
+      flowToProduction.delete(FLOW);
+    });
+
+    it('buffers a Started (and a stall) until the flow is tracked, then replays them in order', async () => {
+      await started('s1', 0, EP0);
+      await started('s2', 1, EP1);
+      await health('failed', [stall(1)]);
+      expect(broadcasts).toEqual([]);
+
+      await track(PROD, FLOW);
+      expect(getWhipIngestState(SRC0)?.state).toBe('connected');
+      expect(getWhipIngestState(SRC1)?.state).toBe('stalled');
+
+      // The session is tracked now: its stall and its Ended are seen.
+      await health('ok');
+      expect(getWhipIngestState(SRC1)?.state).toBe('connected');
+      await ended('s1');
+      expect(getWhipIngestState(SRC0)?.state).toBe('disconnected');
+    });
+
+    it('a Started and its Ended both before tracking leave the source disconnected', async () => {
+      await started('s1');
+      await ended('s1', 'ice_failed');
+      await track(PROD, FLOW);
+      expect(states()).toEqual([
+        [SRC0, 'connected'],
+        [SRC0, 'disconnected'],
+      ]);
+    });
+
+    it('does not replay a buffered event older than RECENT_EVENT_TTL_MS', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      await started('s1');
+      vi.setSystemTime(Date.now() + RECENT_EVENT_TTL_MS + 1);
+      await track(PROD, FLOW);
+      expect(getWhipIngestState(SRC0)).toBeUndefined();
+    });
+
+    it('a stop clears the replayed session, and a proxy-marked source, without any Ended', async () => {
+      await started('s1', 0, EP0);
+      await track(PROD, FLOW);
+      // The WHIP proxy fast-path marked the guest connected; Strom's Started never reached us.
+      setWhipIngestState(SRC1, 'connected');
+      broadcasts.length = 0;
+
+      // Every stop path untracks before it stops the flow.
+      await untrack(PROD, FLOW);
+      expect(states().sort()).toEqual([
+        [SRC0, 'disconnected'],
+        [SRC1, 'disconnected'],
+      ]);
+
+      // The late flow_stopped Ended and FlowStopped change nothing and are not buffered.
+      broadcasts.length = 0;
+      await ended('s1', 'flow_stopped');
+      await send('FlowStopped', { flow_id: FLOW });
+      await track(PROD, FLOW);
+      expect(broadcasts).toEqual([]);
     });
   });
 });

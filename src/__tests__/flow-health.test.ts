@@ -90,6 +90,8 @@ import { subscribe, unsubscribe } from '../services/tally.service.js';
 import { deactivateProduction } from '../services/idle-watchdog.js';
 import { reconcileProductionStatuses } from '../services/reconcile.js';
 import {
+  onTrackedFlowChange,
+  untrackProductionFlow,
   trackProductionFlow,
   trackedProductionFlow,
   pollOnce,
@@ -186,6 +188,26 @@ async function watchActive(over: Partial<ProductionDoc> = {}): Promise<void> {
   // Let the connect-time catch-up poll finish while the flow still runs.
   await new Promise((r) => setTimeout(r, 10));
 }
+
+describe('flow-health: tracked-flow listeners (issue #440)', () => {
+  it('are told when a flow is tracked, replaced and untracked', async () => {
+    const changes: unknown[] = [];
+    const off = onTrackedFlowChange((c) => changes.push(c));
+    await watchActive();
+    trackProductionFlow(PROD, FLOW); // same flow: no change
+    trackProductionFlow(PROD, 'flow-next');
+    untrackProductionFlow(PROD);
+    untrackProductionFlow(PROD); // idempotent
+    off();
+    trackProductionFlow(PROD, FLOW);
+    expect(changes).toEqual([
+      { kind: 'tracked', productionId: PROD, flowId: FLOW },
+      { kind: 'untracked', productionId: PROD, flowId: FLOW },
+      { kind: 'tracked', productionId: PROD, flowId: 'flow-next' },
+      { kind: 'untracked', productionId: PROD, flowId: 'flow-next' },
+    ]);
+  });
+});
 
 describe('flow-health: a flow that stops on its own ends the production', () => {
   it('FlowStopped ends it with flow-error and broadcasts the reason and the last PipelineError', async () => {

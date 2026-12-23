@@ -161,6 +161,8 @@ State-transition mapping `open-live` applies (`src/services/whip-ingest-relay.ts
 | `BlockHealthChanged` for the same `(flow_id, block_id)` without that slot's cause (incl. `ok`) | same | `connected` (resumed) |
 | `WhipSessionEnded`, **any** `reason` | `session_id` (+ `flow_id`); else `endpoint_id` | `disconnected` |
 | `FlowStopped` | `flow_id` | `disconnected` for every session of the flow still tracked |
+| flow-health stops tracking the flow (every stop path, before the flow is stopped) | `flow_id` → production | `disconnected` for every session of the flow and every WHIP source of the production still `connected`/`stalled` (also one only the proxy marked); later events for that flow are ignored |
+| Strom socket reconnects after a drop | each flow holding a session | `disconnected` for the sessions of a flow that is untracked, or that `flows.get` reports not running / 404 |
 
 `reason` is logged for diagnostics only (OQ-4). Because the registry is per source, a source's state
 is derived from every live session mapped to it: any session not stalled → `connected`, only
@@ -168,6 +170,19 @@ stalled ones → `stalled`, none → `disconnected`. Missing-Ended handling: a S
 `(flow, block, slot)` that already holds another session drops that older session; an Ended for a
 session never seen (or superseded) is routed by `endpoint_id` and still clears the source unless
 another live session maps to it; `FlowStopped` drops every session of the flow.
+
+Strom shutdown / restart (item 3): after the shared socket reconnects from a drop, the relay drops
+every session whose flow flow-health no longer tracks, or that Strom's `flows.get` reports not
+running (404 included), and publishes those sources. A flow Strom still runs keeps its sessions (a
+network blip ends no WHIP session); a read error keeps them too, and flow-health's own reconnect
+poll ends the production — and so clears its sources — if the flow really stopped.
+
+Activation: Strom serves the WHIP endpoint from PLAYING, before flow-health tracks the flow (only
+once the production is `active`), so a waiting publisher's `WhipSessionStarted` can arrive first.
+WHIP events for a flow not yet tracked are buffered per flow (`RECENT_EVENT_TTL_MS`, at most
+`RECENT_EVENT_MAX`, like the recorder events' replay buffer) and replayed in order when
+flow-health starts tracking it (`onTrackedFlowChange`). The buffer is cleared on a socket
+reconnect.
 
 ---
 

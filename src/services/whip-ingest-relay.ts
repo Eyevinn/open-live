@@ -19,7 +19,20 @@
  * in-memory tracking, so another instance's flow is ignored) →
  * `endpoint_id` matched against `stromWhipEndpointId(productionId,
  * mixerInput)` of each `video_in_N` assignment → that assignment's `sourceId`.
- * An unknown flow, endpoint or session is ignored.
+ * An unknown endpoint or session is ignored.
+ *
+ * Activation: Strom serves the WHIP endpoint from PLAYING, but flow-health
+ * only tracks the flow once the production is `active`, so a publisher that
+ * is already retrying claims its slot first. A WHIP event for a flow nobody
+ * tracks yet is therefore buffered (per flow, {@link RECENT_EVENT_TTL_MS},
+ * at most {@link RECENT_EVENT_MAX} over every flow, like the recorder
+ * events' replay buffer) and replayed in order when flow-health starts
+ * tracking that flow ({@link onTrackedFlowChange}). When flow-health stops
+ * tracking a flow (every stop path untracks before it stops the flow), its
+ * sessions are dropped and every WHIP source of that production that still
+ * reads `connected` / `stalled` — including one only the proxy fast-path
+ * marked — becomes `disconnected`; the flow's buffered and late events
+ * (`flow_stopped` Ended, `FlowStopped`) are then ignored.
  *
  * A source's state is derived from every live session mapped to it: any
  * session not stalled → `connected`; only stalled ones → `stalled`; none →
@@ -36,9 +49,14 @@
  *  - an `Ended` for a session never seen (started before this relay
  *    subscribed, or superseded above) is routed by its `endpoint_id` and still
  *    clears the source unless another live session maps to it;
- *  - a `FlowStopped` drops every session of that flow.
- * Events sent while the Strom socket was down are lost; the proxy fast-path in
- * `routes/whip.ts` and the next event correct the state.
+ *  - a `FlowStopped` drops every session of that flow;
+ *  - after the shared Strom socket reconnects from a drop (a Strom restart, or
+ *    a network blip), the buffer is cleared and every session whose flow is no
+ *    longer tracked, or that Strom reports not running (or unknown), is
+ *    dropped and its source published. A flow Strom still runs keeps its
+ *    sessions: a socket blip does not end WHIP sessions.
+ * Other events sent while the socket was down are lost; the proxy fast-path
+ * in `routes/whip.ts` and the next event correct the state.
  *
  * Lifetime (ADR-008 decision 4): subscribed for the process lifetime from
  * {@link startWhipIngestRelay}, independent of controller connections, so a
@@ -48,8 +66,15 @@
 import type { FastifyBaseLogger } from 'fastify';
 import { getDb } from '../db/index.js';
 import type { ProductionDoc } from '../db/types.js';
-import { productionForStromFlow } from './flow-health.js';
-import { subscribeRecorderEvents, type FlowLifecycleEvent, type WhipIngestFlowEvent } from './strom-recorder-events.js';
+import type { WhipMediumCause } from '../lib/strom.js';
+import { onTrackedFlowChange, productionForStromFlow, stromFlowStopped, type TrackedFlowChange } from './flow-health.js';
+import {
+  RECENT_EVENT_MAX,
+  RECENT_EVENT_TTL_MS,
+  subscribeRecorderEvents,
+  type FlowLifecycleEvent,
+  type WhipIngestFlowEvent,
+} from './strom-recorder-events.js';
 import { broadcast } from './tally.service.js';
 import { getWhipIngestState, setWhipIngestState, stromWhipEndpointId, type WhipIngestState } from './whip-ingest-state.js';
 
@@ -62,9 +87,22 @@ interface Session {
   stalled: boolean;
 }
 
+/** A WHIP event received for a flow nobody tracked yet, kept for replay. */
+interface Pending {
+  event: WhipIngestFlowEvent;
+  receivedAtMs: number;
+}
+
 /** `flowId\nsessionId` → live session. */
 const sessions = new Map<string, Session>();
+/** flowId → WHIP events received before flow-health tracked the flow, oldest first. */
+let pending = new Map<string, Pending[]>();
+/** flowId → when flow-health stopped tracking it: its late events are ignored, never buffered. */
+const retired = new Map<string, number>();
 let unsubscribe: (() => void) | undefined;
+let unsubscribeTracking: (() => void) | undefined;
+/** Whether the shared socket has connected once since {@link startWhipIngestRelay}. */
+let everConnected = false;
 let log: FastifyBaseLogger | undefined;
 let chain: Promise<void> = Promise.resolve();
 
@@ -146,15 +184,22 @@ async function onEnded(data: Record<string, unknown>): Promise<void> {
   publish(target.productionId, target.sourceId);
 }
 
-/** `whip_medium` slots in a `BlockHealthChanged` `causes` list; other kinds are ignored. */
+function isWhipMediumCause(c: unknown): c is WhipMediumCause {
+  if (!c || typeof c !== 'object') return false;
+  const { kind, slot } = c as Partial<Record<keyof WhipMediumCause, unknown>>;
+  return kind === 'whip_medium' && isSlot(slot);
+}
+
+/**
+ * `whip_medium` slots in a `BlockHealthChanged` `causes` list; other kinds are
+ * ignored. A `failed` block with no `whip_medium` cause (e.g. empty `causes`
+ * after a pad-task stop) stalls no slot, so it un-stalls that block's sessions:
+ * Strom's own semantics, the cause list is the full current set.
+ */
 function stalledSlots(status: unknown, causes: unknown): Set<number> {
   const slots = new Set<number>();
   if (status !== 'failed' || !Array.isArray(causes)) return slots;
-  for (const c of causes as unknown[]) {
-    if (!c || typeof c !== 'object') continue;
-    const { kind, slot } = c as { kind?: unknown; slot?: unknown };
-    if (kind === 'whip_medium' && isSlot(slot)) slots.add(slot);
-  }
+  for (const c of causes as unknown[]) if (isWhipMediumCause(c)) slots.add(c.slot);
   return slots;
 }
 
@@ -174,38 +219,151 @@ function onBlockHealth(data: Record<string, unknown>): void {
 }
 
 function onFlowStopped(flowId: string): void {
+  pending.delete(flowId);
+  dropSessions((s) => s.flowId === flowId);
+}
+
+/** Drops every session matching `drop` and publishes the sources they mapped to. */
+function dropSessions(drop: (s: Session) => boolean): void {
   const touched = new Map<string, string>();
   for (const [k, s] of sessions) {
-    if (s.flowId !== flowId) continue;
+    if (!drop(s)) continue;
     sessions.delete(k);
     touched.set(s.sourceId, s.productionId);
   }
   for (const [sourceId, productionId] of touched) publish(productionId, sourceId);
 }
 
-function handleWhipEvent(event: WhipIngestFlowEvent): void {
+function pruneBuffers(now: number): void {
+  let total = 0;
+  for (const [flowId, events] of pending) {
+    const fresh = events.filter((p) => now - p.receivedAtMs <= RECENT_EVENT_TTL_MS);
+    if (fresh.length === 0) pending.delete(flowId);
+    else pending.set(flowId, fresh);
+    total += fresh.length;
+  }
+  // Over the cap: the flow first buffered goes first (Map order).
+  for (const [flowId, events] of pending) {
+    if (total <= RECENT_EVENT_MAX) break;
+    const cut = Math.min(events.length, total - RECENT_EVENT_MAX);
+    total -= cut;
+    if (cut === events.length) pending.delete(flowId);
+    else pending.set(flowId, events.slice(cut));
+  }
+  for (const [flowId, at] of retired) if (now - at > RECENT_EVENT_TTL_MS) retired.delete(flowId);
+}
+
+function processWhipEvent(event: WhipIngestFlowEvent): Promise<void> | void {
   const data = (event.data ?? {}) as unknown as Record<string, unknown>;
-  if (event.type === 'WhipSessionStarted') enqueue(() => onStarted(data));
-  else if (event.type === 'WhipSessionEnded') enqueue(() => onEnded(data));
-  else if (event.type === 'BlockHealthChanged') enqueue(() => onBlockHealth(data));
+  const flowId = data.flow_id;
+  if (!isStr(flowId)) return;
+  if (!productionForStromFlow(flowId)) {
+    // A stopped flow's late Ended / health events (its `flow_stopped` Ended)
+    // are ignored: the untrack already cleared its sources. Anything else is
+    // kept until activation tracks the flow.
+    const now = Date.now();
+    pruneBuffers(now);
+    if (retired.has(flowId) && event.type !== 'WhipSessionStarted') return;
+    // A known session's Ended still routes by the cached session.
+    if (event.type === 'WhipSessionEnded' && isStr(data.session_id) && sessions.has(sessionKey(flowId, data.session_id))) {
+      return onEnded(data);
+    }
+    const events = pending.get(flowId) ?? [];
+    events.push({ event, receivedAtMs: now });
+    pending.set(flowId, events);
+    pruneBuffers(now);
+    return;
+  }
+  if (event.type === 'WhipSessionStarted') return onStarted(data);
+  if (event.type === 'WhipSessionEnded') return onEnded(data);
+  if (event.type === 'BlockHealthChanged') return onBlockHealth(data);
+}
+
+function handleWhipEvent(event: WhipIngestFlowEvent): void {
+  enqueue(() => processWhipEvent(event));
 }
 
 function handleFlowEvent(event: FlowLifecycleEvent): void {
   if (event.kind === 'stopped') enqueue(() => onFlowStopped(event.flowId));
 }
 
+/** A flow became tracked: replay what was buffered for it, in arrival order. */
+async function onFlowTracked(flowId: string): Promise<void> {
+  retired.delete(flowId);
+  pruneBuffers(Date.now());
+  const events = pending.get(flowId) ?? [];
+  pending.delete(flowId);
+  for (const p of events) await processWhipEvent(p.event);
+}
+
+/**
+ * A flow stopped being tracked (the production is stopping or ended): drop its
+ * sessions and clear every WHIP source of the production that still reads
+ * connected / stalled, including one only the proxy fast-path marked.
+ */
+async function onFlowUntracked(productionId: string, flowId: string): Promise<void> {
+  retired.set(flowId, Date.now());
+  pending.delete(flowId);
+  dropSessions((s) => s.flowId === flowId);
+  const production = (await getDb().get(productionId)) as ProductionDoc;
+  for (const a of production.sources ?? []) {
+    if (!/video_in_\d+$/.test(a.mixerInput)) continue;
+    const current = getWhipIngestState(a.sourceId)?.state;
+    if (current === undefined || current === 'disconnected') continue;
+    publish(productionId, a.sourceId);
+  }
+}
+
+function handleTrackedFlowChange(change: TrackedFlowChange): void {
+  if (change.kind === 'tracked') enqueue(() => onFlowTracked(change.flowId));
+  else enqueue(() => onFlowUntracked(change.productionId, change.flowId));
+}
+
+/**
+ * The shared socket (re)connected. After a drop, Strom may have restarted and
+ * sent no Ended for any session (upstream: "a server shutdown releases none
+ * and sends nothing"), and buffered events may be stale: clear the buffer and
+ * drop every session whose flow is untracked or not running on Strom.
+ */
+async function onSocketConnected(): Promise<void> {
+  if (!everConnected) {
+    everConnected = true;
+    return;
+  }
+  pending = new Map();
+  const flows = new Set([...sessions.values()].map((s) => s.flowId));
+  const gone = new Set<string>();
+  for (const flowId of flows) {
+    if (!productionForStromFlow(flowId) || (await stromFlowStopped(flowId))) gone.add(flowId);
+  }
+  if (gone.size === 0) return;
+  log?.info({ flows: [...gone] }, '[whip-ingest-relay] Strom socket reconnected: dropping WHIP sessions of flows no longer running');
+  dropSessions((s) => gone.has(s.flowId));
+}
+
 /** Subscribe to Strom's WHIP session events for the process lifetime. Idempotent. */
 export function startWhipIngestRelay(appLog?: FastifyBaseLogger): void {
   if (unsubscribe) return;
   log = appLog;
-  unsubscribe = subscribeRecorderEvents({ onWhipEvent: handleWhipEvent, onFlowEvent: handleFlowEvent });
+  everConnected = false;
+  unsubscribeTracking = onTrackedFlowChange(handleTrackedFlowChange);
+  unsubscribe = subscribeRecorderEvents({
+    onWhipEvent: handleWhipEvent,
+    onFlowEvent: handleFlowEvent,
+    onConnected: () => enqueue(onSocketConnected),
+  });
 }
 
-/** Unsubscribe and drop every tracked session. Idempotent. */
+/** Unsubscribe and drop every tracked session and buffered event. Idempotent. */
 export function stopWhipIngestRelay(): void {
   const release = unsubscribe;
+  const releaseTracking = unsubscribeTracking;
   unsubscribe = undefined;
+  unsubscribeTracking = undefined;
   sessions.clear();
+  pending = new Map();
+  retired.clear();
+  releaseTracking?.();
   release?.();
 }
 
