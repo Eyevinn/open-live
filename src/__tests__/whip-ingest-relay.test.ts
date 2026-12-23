@@ -60,7 +60,7 @@ vi.mock('../services/tally.service.js', () => ({
 }));
 
 import { setRecorderSocketFactory, resetRecorderEvents, type RecorderSocketHandlers } from '../services/strom-recorder-events.js';
-import { startWhipIngestRelay, whipIngestRelayIdle, __resetWhipIngestRelayForTests } from '../services/whip-ingest-relay.js';
+import { clearProductionWhipIngest, startWhipIngestRelay, whipIngestRelayIdle, __resetWhipIngestRelayForTests } from '../services/whip-ingest-relay.js';
 import { clearWhipIngestState, getWhipIngestState, setWhipIngestState, stromWhipEndpointId } from '../services/whip-ingest-state.js';
 import { RECENT_EVENT_TTL_MS } from '../services/strom-recorder-events.js';
 
@@ -366,6 +366,69 @@ describe('WHIP ingest relay', () => {
       await send('FlowStopped', { flow_id: FLOW });
       await track(PROD, FLOW);
       expect(broadcasts).toEqual([]);
+    });
+
+    describe('a stop before the flow was ever tracked (finding B)', () => {
+      /** The WHIP proxy marked SRC0 connected; Strom's Started and its flow_stopped Ended are buffered. */
+      async function proxyMarkedThenFlowStopped(): Promise<void> {
+        setWhipIngestState(SRC0, 'connected');
+        await started('s1');
+        await ended('s1', 'flow_stopped');
+        await send('FlowStopped', { flow_id: FLOW });
+        broadcasts.length = 0;
+      }
+
+      it('without a clear, the buffered events are dropped and the proxy-marked source stays connected', async () => {
+        await proxyMarkedThenFlowStopped();
+        expect(getWhipIngestState(SRC0)?.state).toBe('connected');
+      });
+
+      it('aborted activation: the deactivate clear disconnects the proxy-marked source', async () => {
+        await proxyMarkedThenFlowStopped();
+        clearProductionWhipIngest(PROD, FLOW);
+        await whipIngestRelayIdle();
+        expect(getWhipIngestState(SRC0)?.state).toBe('disconnected');
+        expect(states()).toEqual([[SRC0, 'disconnected']]);
+      });
+
+      it('aborted activation whose flow id the deactivate never read: clears by production', async () => {
+        setWhipIngestState(SRC0, 'connected');
+        setWhipIngestState(SRC1, 'stalled');
+        await started('s1');
+        clearProductionWhipIngest(PROD);
+        await whipIngestRelayIdle();
+        expect(getWhipIngestState(SRC0)?.state).toBe('disconnected');
+        expect(getWhipIngestState(SRC1)?.state).toBe('disconnected');
+      });
+
+      it('failed activation: a clear before the flow stops retires the flow, so its late events change nothing', async () => {
+        setWhipIngestState(SRC0, 'connected');
+        await started('s1');
+        broadcasts.length = 0;
+        clearProductionWhipIngest(PROD, FLOW);
+        await whipIngestRelayIdle();
+        expect(states()).toEqual([[SRC0, 'disconnected']]);
+
+        broadcasts.length = 0;
+        await ended('s1', 'flow_stopped');
+        await send('FlowStopped', { flow_id: FLOW });
+        // A later activation reusing the id would replay nothing of the dead one.
+        await track(PROD, FLOW);
+        expect(broadcasts).toEqual([]);
+        expect(getWhipIngestState(SRC0)?.state).toBe('disconnected');
+      });
+
+      it('is a no-op with nothing to clear, and tolerates a production doc that is gone', async () => {
+        clearProductionWhipIngest(PROD, FLOW);
+        await whipIngestRelayIdle();
+        expect(broadcasts).toEqual([]);
+
+        setWhipIngestState(SRC0, 'connected');
+        productions.delete(PROD);
+        clearProductionWhipIngest(PROD, FLOW);
+        await whipIngestRelayIdle();
+        expect(broadcasts).toEqual([]);
+      });
     });
   });
 });

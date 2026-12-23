@@ -3688,11 +3688,11 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
 
       // Replay the current WHIP live-ingest state for this production's assigned
       // sources, so a freshly-connected controller immediately knows which WHIP
-      // publishers are sending (issue #439, interim — parent #437). Only sources
-      // with a recorded state (offer/teardown already observed) are emitted; the
-      // state is in-memory only and resets on server restart. KNOWN INTERIM
-      // LIMITATION: a `connected` here may be stale if a publisher dropped
-      // without sending DELETE — see `src/services/whip-ingest-state.ts`.
+      // publishers are sending (issues #439 and #440). Only sources with a
+      // recorded state are emitted; the state is in-memory only and resets on
+      // server restart. Strom's WHIP session events (`whip-ingest-relay.ts`)
+      // keep it current, including a publisher that dropped without sending
+      // DELETE — see `src/services/whip-ingest-state.ts`.
       if (connectDoc) {
         for (const assignment of connectDoc.sources) {
           const liveIngest = getWhipIngestState(assignment.sourceId);

@@ -32,7 +32,10 @@
  * sessions are dropped and every WHIP source of that production that still
  * reads `connected` / `stalled` — including one only the proxy fast-path
  * marked — becomes `disconnected`; the flow's buffered and late events
- * (`flow_stopped` Ended, `FlowStopped`) are then ignored.
+ * (`flow_stopped` Ended, `FlowStopped`) are then ignored. A stop path that
+ * ends before the flow was tracked (an activation aborted by a deactivate, or
+ * one that failed after PLAYING) calls {@link clearProductionWhipIngest} for
+ * the same clear.
  *
  * A source's state is derived from every live session mapped to it: any
  * session not stalled → `connected`; only stalled ones → `stalled`; none →
@@ -268,6 +271,12 @@ function processWhipEvent(event: WhipIngestFlowEvent): Promise<void> | void {
     if (event.type === 'WhipSessionEnded' && isStr(data.session_id) && sessions.has(sessionKey(flowId, data.session_id))) {
       return onEnded(data);
     }
+    // Every untracked flow on the shared Strom is buffered, other instances'
+    // and tenants' flows included: the flow id of this instance's activation
+    // is only known once `flows.start` returns, after Strom already serves
+    // WHIP. The buffer is bounded (RECENT_EVENT_MAX / RECENT_EVENT_TTL_MS),
+    // so a very busy shared Strom can evict an activation's early events; the
+    // proxy fast-path and the next event then correct the state.
     const events = pending.get(flowId) ?? [];
     events.push({ event, receivedAtMs: now });
     pending.set(flowId, events);
@@ -301,17 +310,51 @@ async function onFlowTracked(flowId: string): Promise<void> {
  * sessions and clear every WHIP source of the production that still reads
  * connected / stalled, including one only the proxy fast-path marked.
  */
-async function onFlowUntracked(productionId: string, flowId: string): Promise<void> {
-  retired.set(flowId, Date.now());
-  pending.delete(flowId);
-  dropSessions((s) => s.flowId === flowId);
-  const production = (await getDb().get(productionId)) as ProductionDoc;
-  for (const a of production.sources ?? []) {
+function onFlowUntracked(productionId: string, flowId: string): Promise<void> {
+  return clearProduction(productionId, flowId);
+}
+
+/**
+ * Retires `flowId` (if known), drops its buffered events and sessions, then
+ * publishes every WHIP source of the production that still reads connected /
+ * stalled. `sources` are the production's assignments when the caller holds
+ * them; otherwise the doc is read, and one that cannot be read (deleted)
+ * clears nothing more.
+ */
+async function clearProduction(
+  productionId: string,
+  flowId: string | undefined,
+  sources?: ProductionDoc['sources'],
+): Promise<void> {
+  if (flowId !== undefined) {
+    retired.set(flowId, Date.now());
+    pending.delete(flowId);
+    dropSessions((s) => s.flowId === flowId);
+  }
+  const assignments = sources ?? ((await getDb().get(productionId).catch(() => undefined)) as ProductionDoc | undefined)?.sources;
+  for (const a of assignments ?? []) {
     if (!/video_in_\d+$/.test(a.mixerInput)) continue;
     const current = getWhipIngestState(a.sourceId)?.state;
     if (current === undefined || current === 'disconnected') continue;
     publish(productionId, a.sourceId);
   }
+}
+
+/**
+ * Clear a production's WHIP ingest state on a stop path flow-health never saw
+ * (issue #440, finding B): an activation aborted by a deactivate, or one that
+ * failed after the flow reached PLAYING, ends before the flow was tracked, so
+ * no `untracked` change fires and the buffered `flow_stopped` Ended /
+ * `FlowStopped` are discarded unrouted. Does what an untrack does: retires
+ * `flowId` (when known) so its late events are ignored, drops its buffered
+ * events and sessions, and makes every WHIP source of the production that
+ * still reads connected / stalled — including one only the proxy fast-path
+ * marked — `disconnected`. Pass the production's `sources` when at hand to
+ * skip the doc read. Queued behind the events received so far; a no-op when
+ * there is nothing to clear, so calling it after an untrack is harmless.
+ */
+export function clearProductionWhipIngest(productionId: string, flowId?: string, sources?: ProductionDoc['sources']): void {
+  enqueue(() => clearProduction(productionId, flowId, sources));
 }
 
 function handleTrackedFlowChange(change: TrackedFlowChange): void {
