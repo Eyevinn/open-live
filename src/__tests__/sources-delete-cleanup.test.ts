@@ -225,7 +225,9 @@ describe('DELETE /api/v1/sources/:id — clip loaded in a slot it is not assigne
   });
 
   const cue = (clipId: string) => {
-    store.productions.get('prod-1')!['clipCues'] = { video_in_0: { clipId, positionMs: 0 } };
+    const doc = store.productions.get('prod-1')!;
+    doc['clipCues'] = { video_in_0: { clipId, positionMs: 0 } };
+    doc['clipPlayerBlockIds'] = { video_in_0: 'player-0' };
   };
   const del = async () => {
     const app = await buildServer();
@@ -243,12 +245,36 @@ describe('DELETE /api/v1/sources/:id — clip loaded in a slot it is not assigne
     expect(store.sources.has('src-clip')).toBe(true);
   });
 
+  it('refuses while activating, before the clip players are stored', async () => {
+    seedProduction('activating', ['src-other']);
+    cue('src-clip');
+    delete store.productions.get('prod-1')!['clipPlayerBlockIds'];
+
+    expect((await del()).statusCode).toBe(409);
+  });
+
+  it('deletes it when its cue is left over in a slot that has no clip player any more', async () => {
+    seedProduction('active', ['src-other']);
+    cue('src-clip');
+    store.productions.get('prod-1')!['clipPlayerBlockIds'] = { video_in_1: 'player-1' };
+
+    expect((await del()).statusCode).toBe(204);
+    expect(store.sources.has('src-clip')).toBe(false);
+  });
+
   it('refuses while it is playing without a persisted cue', async () => {
     seedProduction('active', ['src-other']);
     setClipStateEntry('prod-1', { mixerInput: 'video_in_0', state: 'playing', clipId: 'src-clip' });
 
     expect((await del()).statusCode).toBe(409);
     expect(store.sources.has('src-clip')).toBe(true);
+  });
+
+  it('deletes it once stopped, though the player reports paused', async () => {
+    seedProduction('active', ['src-other']);
+    setClipStateEntry('prod-1', { mixerInput: 'video_in_0', state: 'paused', clipId: 'src-clip' });
+
+    expect((await del()).statusCode).toBe(204);
   });
 
   it('deletes it once the slot holds another clip', async () => {

@@ -304,18 +304,22 @@ async function clipSourcePlayingIn(sourceId: string): Promise<string | null> {
 }
 
 /**
- * Name of an active production whose clip player has the source loaded (cued,
- * paused or playing) in any slot, or null. `clipCues` holds what is loaded until
- * Stop or completion and survives a restart; the registry covers a clip that is
- * playing without a persisted cue.
+ * Name of an active production that has the clip source cued, or playing, in any
+ * slot, or null. A cue lasts until Stop or completion and survives a restart; the
+ * registry covers a clip replayed after completion, which has no persisted cue.
+ * Only its `playing` state counts, as a stopped player can still report `paused`.
+ * A cue also outlives a deactivate, so in an `active` production one whose slot
+ * has no clip player any more is ignored. An `activating` production may not have
+ * stored its players yet, so every cue counts.
  */
 async function clipSourceLoadedIn(sourceId: string): Promise<string | null> {
-  const active = await getDb().findTrusted({
+  const running = await getDb().findTrusted({
     selector: { type: 'production', status: { $in: ['active', 'activating'] } },
-    fields: ['_id', 'name', 'clipCues'],
+    fields: ['_id', 'name', 'status', 'clipCues', 'clipPlayerBlockIds'],
   });
-  for (const p of active.docs as unknown as Array<Pick<ProductionDoc, '_id' | 'name' | 'clipCues'>>) {
-    const cued = Object.values(p.clipCues ?? {}).some((cue) => cue.clipId === sourceId);
+  for (const p of running.docs as unknown as Array<Pick<ProductionDoc, '_id' | 'name' | 'status' | 'clipCues' | 'clipPlayerBlockIds'>>) {
+    const cued = Object.entries(p.clipCues ?? {}).some(([mixerInput, cue]) =>
+      cue.clipId === sourceId && (p.status === 'activating' || p.clipPlayerBlockIds?.[mixerInput] !== undefined));
     if (cued || isClipPlaying(p._id, sourceId)) return p.name;
   }
   return null;
