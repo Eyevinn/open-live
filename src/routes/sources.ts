@@ -303,6 +303,24 @@ async function clipSourcePlayingIn(sourceId: string): Promise<string | null> {
   return null;
 }
 
+/**
+ * Name of an active production whose clip player has the source loaded (cued,
+ * paused or playing) in any slot, or null. `clipCues` holds what is loaded until
+ * Stop or completion and survives a restart; the registry covers a clip that is
+ * playing without a persisted cue.
+ */
+async function clipSourceLoadedIn(sourceId: string): Promise<string | null> {
+  const active = await getDb().findTrusted({
+    selector: { type: 'production', status: { $in: ['active', 'activating'] } },
+    fields: ['_id', 'name', 'clipCues'],
+  });
+  for (const p of active.docs as unknown as Array<Pick<ProductionDoc, '_id' | 'name' | 'clipCues'>>) {
+    const cued = Object.values(p.clipCues ?? {}).some((cue) => cue.clipId === sourceId);
+    if (cued || isClipPlaying(p._id, sourceId)) return p.name;
+  }
+  return null;
+}
+
 async function gatewayExists(gatewayId: string): Promise<boolean> {
   try {
     await getGatewaysDb().get(gatewayId);
@@ -805,6 +823,15 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       if (activeProductions.docs.length > 0) {
         const prod = activeProductions.docs[0] as unknown as Pick<ProductionDoc, '_id' | 'name'>;
         return reply.status(409).send({ error: `Source is in use by active production "${prod.name}"` });
+      }
+
+      // A clip can be loaded in a slot it is not assigned to, which the check
+      // above does not see.
+      if (doc.streamType === 'clip') {
+        const loadedIn = await clipSourceLoadedIn(doc._id);
+        if (loadedIn !== null) {
+          return reply.status(409).send({ error: `Clip source is loaded in active production "${loadedIn}"; stop it before deleting it` });
+        }
       }
 
       // Remove references from every production that is not on air — `inactive`

@@ -10,6 +10,7 @@
  *   stale snapshot and the retry re-wrote that stale array, so the later write
  *   put the first-deleted id back.
  * - The `active`/`activating` refusal is unchanged.
+ * - A clip loaded in a slot it is not assigned to is refused too.
  *
  * CouchDB is replaced by a small in-memory fake that enforces `_rev` (409 on a
  * stale revision), so the lost-update path is exercised for real.
@@ -18,6 +19,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ProductionDoc } from '../db/types.js';
 import { buildServer } from '../server.js';
+import { clearClipState, setClipStateEntry } from '../services/clip-state.service.js';
 
 type Doc = Record<string, unknown> & { _id: string; _rev?: string };
 
@@ -207,5 +209,61 @@ describe('DELETE /api/v1/sources/:id — production cleanup (#633)', () => {
         { type: 'source', name: 'Camera 2' },
       ]),
     );
+  });
+});
+
+describe('DELETE /api/v1/sources/:id — clip loaded in a slot it is not assigned to', () => {
+  beforeEach(() => {
+    store.productions.clear();
+    store.sources.clear();
+    store.getGate = null;
+    clearClipState('prod-1');
+    store.sources.set('src-clip', {
+      _id: 'src-clip', _rev: '1-a', type: 'source', name: 'Intro', streamType: 'clip',
+      address: JSON.stringify({ type: 'url', url: 'https://example.com/intro.mp4' }),
+    });
+  });
+
+  const cue = (clipId: string) => {
+    store.productions.get('prod-1')!['clipCues'] = { video_in_0: { clipId, positionMs: 0 } };
+  };
+  const del = async () => {
+    const app = await buildServer();
+    return app.inject({ method: 'DELETE', url: '/api/v1/sources/src-clip' });
+  };
+
+  it.each(['active', 'activating'] as const)('refuses while an %s production has it cued', async (status) => {
+    seedProduction(status, ['src-other']);
+    cue('src-clip');
+
+    const res = await del();
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toContain('Demo Production');
+    expect(store.sources.has('src-clip')).toBe(true);
+  });
+
+  it('refuses while it is playing without a persisted cue', async () => {
+    seedProduction('active', ['src-other']);
+    setClipStateEntry('prod-1', { mixerInput: 'video_in_0', state: 'playing', clipId: 'src-clip' });
+
+    expect((await del()).statusCode).toBe(409);
+    expect(store.sources.has('src-clip')).toBe(true);
+  });
+
+  it('deletes it once the slot holds another clip', async () => {
+    seedProduction('active', ['src-other']);
+    cue('src-other');
+
+    expect((await del()).statusCode).toBe(204);
+    expect(store.sources.has('src-clip')).toBe(false);
+  });
+
+  it('deletes it when only a production that is not running has it cued', async () => {
+    seedProduction('ended', ['src-other']);
+    cue('src-clip');
+
+    expect((await del()).statusCode).toBe(204);
+    expect(store.sources.has('src-clip')).toBe(false);
   });
 });
