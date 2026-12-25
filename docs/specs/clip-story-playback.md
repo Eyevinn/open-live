@@ -163,6 +163,10 @@ clip is chosen at Cue time.
   `address` while the source is assigned or cued in an active production; the change takes effect
   at the **next Cue** (the player keeps what it already loaded). It is rejected with 409 only while
   that source is currently `playing` in a slot (as tracked in the in-memory clip-state registry).
+- **Deleting a clip source while in use.** `DELETE /api/v1/sources/:id` on a `clip` source is
+  rejected with 409 while an active production has it assigned, or cued or playing in any slot that
+  has a clip player. A cue lasts until the slot is stopped or the clip completes. A clip replayed
+  after completing has no cue, so it is protected only while `playing`.
 - **Listing clips.** `GET /api/v1/sources?streamType=clip` returns the available clip sources.
 
 ### WebSocket — commands and events

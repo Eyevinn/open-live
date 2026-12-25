@@ -303,6 +303,28 @@ async function clipSourcePlayingIn(sourceId: string): Promise<string | null> {
   return null;
 }
 
+/**
+ * Name of an active production that has the clip source cued, or playing, in any
+ * slot, or null. A cue lasts until Stop or completion and survives a restart; the
+ * registry covers a clip replayed after completion, which has no persisted cue.
+ * Only its `playing` state counts, as a stopped player can still report `paused`.
+ * A cue also outlives a deactivate, so in an `active` production one whose slot
+ * has no clip player any more is ignored. An `activating` production may not have
+ * stored its players yet, so every cue counts.
+ */
+async function clipSourceLoadedIn(sourceId: string): Promise<string | null> {
+  const running = await getDb().findTrusted({
+    selector: { type: 'production', status: { $in: ['active', 'activating'] } },
+    fields: ['_id', 'name', 'status', 'clipCues', 'clipPlayerBlockIds'],
+  });
+  for (const p of running.docs as unknown as Array<Pick<ProductionDoc, '_id' | 'name' | 'status' | 'clipCues' | 'clipPlayerBlockIds'>>) {
+    const cued = Object.entries(p.clipCues ?? {}).some(([mixerInput, cue]) =>
+      cue.clipId === sourceId && (p.status === 'activating' || p.clipPlayerBlockIds?.[mixerInput] !== undefined));
+    if (cued || isClipPlaying(p._id, sourceId)) return p.name;
+  }
+  return null;
+}
+
 async function gatewayExists(gatewayId: string): Promise<boolean> {
   try {
     await getGatewaysDb().get(gatewayId);
@@ -805,6 +827,15 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       if (activeProductions.docs.length > 0) {
         const prod = activeProductions.docs[0] as unknown as Pick<ProductionDoc, '_id' | 'name'>;
         return reply.status(409).send({ error: `Source is in use by active production "${prod.name}"` });
+      }
+
+      // A clip can be loaded in a slot it is not assigned to, which the check
+      // above does not see.
+      if (doc.streamType === 'clip') {
+        const loadedIn = await clipSourceLoadedIn(doc._id);
+        if (loadedIn !== null) {
+          return reply.status(409).send({ error: `Clip source is loaded in active production "${loadedIn}"; stop it before deleting it` });
+        }
       }
 
       // Remove references from every production that is not on air — `inactive`
