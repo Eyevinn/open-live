@@ -212,6 +212,23 @@ export type { ActivationWarning, AudioStreamNotAppliedReason };
 export const MAX_APPLIED_AUDIO_STREAM_INDEX = 7;
 
 /**
+ * Strom's `builtin.whep_output` accepts `num_audio_tracks` in 0..=8 (issue #717).
+ * Track 0 is PGM, track 1 is MON (when the audio mixer is present) and the rest
+ * carry crew aux buses — so at most 6 crew aux buses fit on a WHEP output.
+ */
+export const MAX_WHEP_AUDIO_TRACKS = 8;
+
+/**
+ * How many crew aux buses fit on a shared WHEP output after PGM (and MON, when
+ * present): `min(numCrewAuxBuses, MAX_WHEP_AUDIO_TRACKS - 1 - (monitor ? 1 : 0))`.
+ * Aux buses beyond that still exist on the mixer; they are just not fanned out
+ * to the WHEP outputs, so no link ever targets a WHEP pad Strom did not create.
+ */
+export function whepAuxTrackCount(numCrewAuxBuses: number, hasMonitor: boolean): number {
+  return Math.max(0, Math.min(numCrewAuxBuses, MAX_WHEP_AUDIO_TRACKS - 1 - (hasMonitor ? 1 : 0)));
+}
+
+/**
  * Decide whether an SRT/EFP source's selected audio stream can be applied
  * (spec §5.4). Returns `null` when nothing needs reporting (k = 0, or applied),
  * otherwise the reason the input is clamped to the first stream. A `null` for
@@ -690,7 +707,8 @@ export async function activateStromFlow(
     if (mainAudioSource) {
       // Crew aux buses only — return buses are excluded from the every-aux→every-WHEP
       // fan-out (they carry one guest's mix-minus to that guest's own output).
-      const auxCount = numCrewAuxBuses;
+      // Capped at Strom's WHEP track limit (issue #717).
+      const auxCount = whepAuxTrackCount(numCrewAuxBuses, monitorAudioSource !== null);
       props['num_audio_tracks'] = 1 + (monitorAudioSource ? 1 : 0) + auxCount;
       b['properties'] = props;
       flow.links.push({ from: mainAudioSource, to: `${whepId}:audio_in` });
@@ -1580,7 +1598,8 @@ export async function activateStromFlow(
       } else if (outputDoc.outputType === 'whep') {
         const endpointId = `whep-out-${idSlug}-${endpointSuffix}`;
         // Crew aux buses only — return buses stay off the shared WHEP outputs.
-        const auxCount = numCrewAuxBuses;
+        // Capped at Strom's WHEP track limit (issue #717).
+        const auxCount = whepAuxTrackCount(numCrewAuxBuses, monitorAudioSource !== null);
         flow.blocks.push({
           id: blockId,
           block_definition_id: 'builtin.whep_output',
