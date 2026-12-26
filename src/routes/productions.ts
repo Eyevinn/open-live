@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger, FastifyPluginAsync, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb, getOutputsDb, getSourcesDb } from '../db/index.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES, audioChannelLayoutPatch, loadAudioChannels } from '../lib/audio-channels.js';
@@ -1424,7 +1424,7 @@ const RESOLUTION_VALUE_KEYS = ['pgm_resolution', 'multiview_resolution'] as cons
 const FRAMERATE_VALUE_KEYS = ['pgm_framerate', 'multiview_framerate'] as const;
 
 const ProductionValues = z
-  .record(z.union([z.string(), z.number(), z.boolean()]))
+  .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
   .superRefine((values, ctx) => {
     for (const key of RESOLUTION_VALUE_KEYS) {
       const v = values[key];

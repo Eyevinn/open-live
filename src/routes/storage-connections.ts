@@ -26,7 +26,7 @@
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import {
   getStorageConnectionsDb,
   getSourcesDb,

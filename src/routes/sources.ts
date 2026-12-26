@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getSourcesDb, getGatewaysDb, getDb, getStorageConnectionsDb } from '../db/index.js';
 import { type SourceDoc, type ProductionDoc, type HtmlSourceAuth, storageKind } from '../db/types.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';

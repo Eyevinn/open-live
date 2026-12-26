@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getGatewaysDb, getSourcesDb, getDb } from '../db/index.js';
 import type { GatewayDoc, SourceDoc, ProductionDoc } from '../db/types.js';
 import { generateGatewayToken } from '../lib/gateway-token.js';

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getGatewaysDb } from '../db/index.js';
 import type { GatewayDoc, GatewayInputStatus } from '../db/types.js';
 import { verifyGatewayToken } from '../lib/gateway-token.js';
@@ -66,30 +66,30 @@ function send(socket: WebSocket, gatewayId: string, frame: Record<string, unknow
 
 // ---------------------------------------------------------------------------
 // Inbound status-frame validation. Forward-compat rule (inherited from #209):
-// unknown frame types and unknown fields are ignored. `.passthrough()` keeps
+// unknown frame types and unknown fields are ignored. `z.looseObject` keeps
 // unknown fields; `.catchall` on the union is handled by the dispatch below.
 // ---------------------------------------------------------------------------
-const UplinkSchema = z.object({
+const UplinkSchema = z.looseObject({
   bitrateKbps: z.number(),
   rtt_ms: z.number(),
   dropped: z.number(),
-}).passthrough();
+});
 
-const InputSchema = z.object({
+const InputSchema = z.looseObject({
   inputId: z.string(),
   name: z.string(),
   flowState: z.enum(['idle', 'playing', 'paused']),
   sourceId: z.string().nullable().default(null),
   uplink: UplinkSchema.nullable().default(null),
-}).passthrough();
+});
 
-const OnlineOrHeartbeatSchema = z.object({
+const OnlineOrHeartbeatSchema = z.looseObject({
   host: z.string().optional(),
   stromVersion: z.string().optional(),
   deviceCount: z.number().optional(),
   streamingCount: z.number().optional(),
   inputs: z.array(InputSchema).optional(),
-}).passthrough();
+});
 
 /** The snapshot fields a HEARTBEAT/GATEWAY_ONLINE frame can update on the doc. */
 interface Snapshot {

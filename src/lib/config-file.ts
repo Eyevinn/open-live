@@ -28,7 +28,7 @@
  */
 
 import { readFileSync } from 'fs';
-import { z } from 'zod';
+import { z } from './zod.js';
 import {
   MULTI_FEED_OUTPUT_TYPES,
   PROGRAM_FLAG_OUTPUT_TYPES,
@@ -288,18 +288,18 @@ export const MacroActionItemSchema = z.object({
 export const ProductionItemSchema = z.object({
   ref,
   name,
-  values: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   sources: z.array(ProductionSourceAssignmentItemSchema),
   graphicAssignments: z.array(z.object({ graphicRef: ref, dskInput: z.string().min(1).max(20) })),
   /** The production's own overlays. `active` is not saved: they restore as off. */
-  graphics: z.array(z.object({ ref, name: z.string(), template: z.string(), params: z.record(z.unknown()) })),
+  graphics: z.array(z.object({ ref, name: z.string(), template: z.string(), params: z.record(z.string(), z.unknown()) })),
   outputAssignments: z.array(OutputAssignmentItemSchema),
   /** Kept as stored: zones and transforms use mixer input numbers from the template, not ids. */
   pipConfigs: z.array(
     z.object({
       bg: z.number().nullable(),
-      zones: z.array(z.record(z.unknown())),
-      transforms: z.record(z.unknown()).optional(),
+      zones: z.array(z.record(z.string(), z.unknown())),
+      transforms: z.record(z.string(), z.unknown()).optional(),
     }),
   ),
   macros: z.array(
@@ -312,7 +312,7 @@ export const ProductionItemSchema = z.object({
     }),
   ),
   /** Per audio element (`ch1`, `main`, …): stage → parameters. */
-  audioProcessing: z.record(z.record(z.record(z.unknown()))).optional(),
+  audioProcessing: z.record(z.string(), z.record(z.string(), z.record(z.string(), z.unknown()))).optional(),
 });
 
 const envelope = {

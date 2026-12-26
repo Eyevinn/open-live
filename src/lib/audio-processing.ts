@@ -24,7 +24,7 @@
  *     complete values and a never-touched production reports nothing.
  */
 
-import { z } from 'zod';
+import { z } from './zod.js';
 
 // ---------------------------------------------------------------------------
 // Stages and parameter schemas (ranges mirror Strom @8fce2ee exactly)

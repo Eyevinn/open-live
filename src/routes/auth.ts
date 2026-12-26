@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify'
-import { z } from 'zod'
+import { z } from '../lib/zod.js'
 import { config } from '../config.js'
 import { exchangeServiceToken, TokenExchangeError } from '../lib/osc-token.js'
 

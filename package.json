@@ -20,10 +20,9 @@
     "@fastify/swagger-ui": "^6.0.0",
     "@fastify/websocket": "^11.0.2",
     "fastify": "^5.12.9",
-    "fastify-type-provider-zod": "^4.0.2",
     "nano": "^10.1.4",
     "ws": "^8.23.0",
-    "zod": "^3.24.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/nano": "^7.0.0",

@@ -15,7 +15,7 @@
  *   `timerange`.
  */
 
-import { z } from 'zod';
+import { z } from './zod.js';
 import { httpUrlOnly } from './url-validation.js';
 import type {
   ClipReference,

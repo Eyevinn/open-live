@@ -16,7 +16,7 @@
  *   no clip cued on play, 502/503 Strom unreachable.
  */
 import type { FastifyPluginAsync } from 'fastify';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb, getSourcesDb } from '../db/index.js';
 import type { ProductionDoc } from '../db/types.js';
 import { StromClient, StromClientError } from '../lib/strom.js';

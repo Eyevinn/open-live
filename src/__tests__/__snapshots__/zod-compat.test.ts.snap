@@ -1,0 +1,881 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`surfaces that forward zod messages (#722) > audio-processing stage params reason 1`] = `
+[
+  {
+    "error": "gain: Expected number, received string",
+    "ok": false,
+  },
+  {
+    "error": "gain: Number must be less than or equal to 20",
+    "ok": false,
+  },
+  {
+    "error": "Unrecognized key(s) in object: 'extra'",
+    "ok": false,
+  },
+  {
+    "error": "Expected object, received string",
+    "ok": false,
+  },
+]
+`;
+
+exports[`surfaces that forward zod messages (#722) > config import apply request reason 1`] = `
+{
+  "error": "Invalid request: resolutions.a: Expected 'keepExisting' | 'replace' | 'keepBoth', received object",
+  "ok": false,
+  "statusCode": 400,
+}
+`;
+
+exports[`surfaces that forward zod messages (#722) > config import apply request reason 2`] = `
+{
+  "error": "Invalid request: resolutions: Expected object, received array",
+  "ok": false,
+  "statusCode": 400,
+}
+`;
+
+exports[`surfaces that forward zod messages (#722) > config import plan reasons and envelope error 1`] = `
+[
+  [
+    "stconn-clips",
+    "kind: Invalid discriminator value. Expected 's3' | 'tams'",
+  ],
+  [
+    "src-srt",
+    "streamType: Invalid enum value. Expected 'srt' | 'efp' | 'whip' | 'html' | 'clip' | 'test1' | 'test2', received 'bogus'",
+  ],
+  [
+    "src-efp",
+    "name: Expected string, received number",
+  ],
+  [
+    "src-clip",
+    "clip.storageRef "stconn-clips" points at an invalid item",
+  ],
+]
+`;
+
+exports[`surfaces that forward zod messages (#722) > config import plan reasons and envelope error 2`] = `
+{
+  "error": "Invalid config file: exportedAt: Invalid datetime",
+  "ok": false,
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > array got object 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "array",
+      "message": "Expected array, received object",
+      "path": [],
+      "received": "object",
+    },
+  ],
+  "messages": [
+    "Expected array, received object",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > boolean got string 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "boolean",
+      "message": "Expected boolean, received string",
+      "path": [],
+      "received": "string",
+    },
+  ],
+  "messages": [
+    "Expected boolean, received string",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > coerced number got garbage 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "number",
+      "message": "Expected number, received nan",
+      "path": [],
+      "received": "nan",
+    },
+  ],
+  "messages": [
+    "Expected number, received nan",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > datetime 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_string",
+      "message": "Invalid datetime",
+      "path": [],
+      "validation": "datetime",
+    },
+  ],
+  "messages": [
+    "Invalid datetime",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > discriminated union bad discriminator 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_union_discriminator",
+      "message": "Invalid discriminator value. Expected 'A' | 'B'",
+      "options": [
+        "A",
+        "B",
+      ],
+      "path": [
+        "type",
+      ],
+    },
+  ],
+  "messages": [
+    "Invalid discriminator value. Expected 'A' | 'B'",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > discriminated union missing discriminator 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_union_discriminator",
+      "message": "Invalid discriminator value. Expected 'A' | 'B'",
+      "options": [
+        "A",
+        "B",
+      ],
+      "path": [
+        "type",
+      ],
+    },
+  ],
+  "messages": [
+    "Invalid discriminator value. Expected 'A' | 'B'",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > discriminated union not an object 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "object",
+      "message": "Expected object, received string",
+      "path": [],
+      "received": "string",
+    },
+  ],
+  "messages": [
+    "Expected object, received string",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > enum 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_enum_value",
+      "message": "Invalid enum value. Expected 'a' | 'b', received 'c'",
+      "options": [
+        "a",
+        "b",
+      ],
+      "path": [],
+      "received": "c",
+    },
+  ],
+  "messages": [
+    "Invalid enum value. Expected 'a' | 'b', received 'c'",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > enum got number 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "'a' | 'b'",
+      "message": "Expected 'a' | 'b', received number",
+      "path": [],
+      "received": "number",
+    },
+  ],
+  "messages": [
+    "Expected 'a' | 'b', received number",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > int got Infinity 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "integer",
+      "message": "Expected integer, received float",
+      "path": [],
+      "received": "float",
+    },
+  ],
+  "messages": [
+    "Expected integer, received float",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > int got float 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "integer",
+      "message": "Expected integer, received float",
+      "path": [],
+      "received": "float",
+    },
+  ],
+  "messages": [
+    "Expected integer, received float",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > literal 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_literal",
+      "expected": "x",
+      "message": "Invalid literal value, expected "x"",
+      "path": [],
+      "received": "y",
+    },
+  ],
+  "messages": [
+    "Invalid literal value, expected "x"",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > literal false 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_literal",
+      "expected": false,
+      "message": "Invalid literal value, expected false",
+      "path": [],
+      "received": true,
+    },
+  ],
+  "messages": [
+    "Invalid literal value, expected false",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > max array 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_big",
+      "exact": false,
+      "inclusive": true,
+      "maximum": 1,
+      "message": "Array must contain at most 1 element(s)",
+      "path": [],
+      "type": "array",
+    },
+  ],
+  "messages": [
+    "Array must contain at most 1 element(s)",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > max number 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_big",
+      "exact": false,
+      "inclusive": true,
+      "maximum": 3,
+      "message": "Number must be less than or equal to 3",
+      "path": [],
+      "type": "number",
+    },
+  ],
+  "messages": [
+    "Number must be less than or equal to 3",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > max string 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_big",
+      "exact": false,
+      "inclusive": true,
+      "maximum": 2,
+      "message": "String must contain at most 2 character(s)",
+      "path": [],
+      "type": "string",
+    },
+  ],
+  "messages": [
+    "String must contain at most 2 character(s)",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > min array 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_small",
+      "exact": false,
+      "inclusive": true,
+      "message": "Array must contain at least 1 element(s)",
+      "minimum": 1,
+      "path": [],
+      "type": "array",
+    },
+  ],
+  "messages": [
+    "Array must contain at least 1 element(s)",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > min number 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_small",
+      "exact": false,
+      "inclusive": true,
+      "message": "Number must be greater than or equal to 3",
+      "minimum": 3,
+      "path": [],
+      "type": "number",
+    },
+  ],
+  "messages": [
+    "Number must be greater than or equal to 3",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > min string 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_small",
+      "exact": false,
+      "inclusive": true,
+      "message": "String must contain at least 2 character(s)",
+      "minimum": 2,
+      "path": [],
+      "type": "string",
+    },
+  ],
+  "messages": [
+    "String must contain at least 2 character(s)",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > nested path 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "number",
+      "message": "Expected number, received string",
+      "path": [
+        "a",
+        1,
+        "b",
+      ],
+      "received": "string",
+    },
+  ],
+  "messages": [
+    "Expected number, received string",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > nullable union 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_union",
+      "message": "Invalid input",
+      "path": [],
+      "unionErrors": [
+        {
+          "issues": [
+            {
+              "code": "invalid_type",
+              "expected": "string",
+              "message": "Expected string, received number",
+              "path": [],
+              "received": "number",
+            },
+          ],
+          "name": "ZodError",
+        },
+        {
+          "issues": [
+            {
+              "code": "invalid_type",
+              "expected": "null",
+              "message": "Expected null, received number",
+              "path": [],
+              "received": "number",
+            },
+          ],
+          "name": "ZodError",
+        },
+      ],
+    },
+  ],
+  "messages": [
+    "Invalid input",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > number got NaN 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "number",
+      "message": "Expected number, received nan",
+      "path": [],
+      "received": "nan",
+    },
+  ],
+  "messages": [
+    "Expected number, received nan",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > number got string 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "number",
+      "message": "Expected number, received string",
+      "path": [],
+      "received": "string",
+    },
+  ],
+  "messages": [
+    "Expected number, received string",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > object got string 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "object",
+      "message": "Expected object, received string",
+      "path": [],
+      "received": "string",
+    },
+  ],
+  "messages": [
+    "Expected object, received string",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > optional enum got undefined is fine, got null 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "'a' | 'b'",
+      "message": "Expected 'a' | 'b', received null",
+      "path": [],
+      "received": "null",
+    },
+  ],
+  "messages": [
+    "Expected 'a' | 'b', received null",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > positive got 0 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_small",
+      "exact": false,
+      "inclusive": false,
+      "message": "Number must be greater than 0",
+      "minimum": 0,
+      "path": [],
+      "type": "number",
+    },
+  ],
+  "messages": [
+    "Number must be greater than 0",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > record key too long 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_big",
+      "exact": false,
+      "inclusive": true,
+      "maximum": 3,
+      "message": "String must contain at most 3 character(s)",
+      "path": [
+        "p",
+        "abcd",
+      ],
+      "type": "string",
+    },
+  ],
+  "messages": [
+    "String must contain at most 3 character(s)",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > record key too short 1`] = `
+{
+  "issues": [
+    {
+      "code": "too_small",
+      "exact": false,
+      "inclusive": true,
+      "message": "String must contain at least 1 character(s)",
+      "minimum": 1,
+      "path": [
+        "p",
+        "",
+      ],
+      "type": "string",
+    },
+  ],
+  "messages": [
+    "String must contain at least 1 character(s)",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > record value 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "number",
+      "message": "Expected number, received string",
+      "path": [
+        "k",
+      ],
+      "received": "string",
+    },
+  ],
+  "messages": [
+    "Expected number, received string",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > refine default message 1`] = `
+{
+  "issues": [
+    {
+      "code": "custom",
+      "message": "Invalid input",
+      "path": [],
+    },
+  ],
+  "messages": [
+    "Invalid input",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > refine object message 1`] = `
+{
+  "issues": [
+    {
+      "code": "custom",
+      "message": "too low",
+      "path": [],
+    },
+  ],
+  "messages": [
+    "too low",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > refine string message 1`] = `
+{
+  "issues": [
+    {
+      "code": "custom",
+      "message": "too low",
+      "path": [],
+    },
+  ],
+  "messages": [
+    "too low",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > regex 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_string",
+      "message": "Invalid",
+      "path": [],
+      "validation": "regex",
+    },
+  ],
+  "messages": [
+    "Invalid",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > regex custom message 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_string",
+      "message": "must be a",
+      "path": [],
+      "validation": "regex",
+    },
+  ],
+  "messages": [
+    "must be a",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > required string 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "string",
+      "message": "Required",
+      "path": [
+        "a",
+      ],
+      "received": "undefined",
+    },
+  ],
+  "messages": [
+    "Required",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > string got array 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "string",
+      "message": "Expected string, received array",
+      "path": [],
+      "received": "array",
+    },
+  ],
+  "messages": [
+    "Expected string, received array",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > string got boolean 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "string",
+      "message": "Expected string, received boolean",
+      "path": [],
+      "received": "boolean",
+    },
+  ],
+  "messages": [
+    "Expected string, received boolean",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > string got null 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "string",
+      "message": "Expected string, received null",
+      "path": [],
+      "received": "null",
+    },
+  ],
+  "messages": [
+    "Expected string, received null",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > string got number 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "string",
+      "message": "Expected string, received number",
+      "path": [],
+      "received": "number",
+    },
+  ],
+  "messages": [
+    "Expected string, received number",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > string got object 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_type",
+      "expected": "string",
+      "message": "Expected string, received object",
+      "path": [],
+      "received": "object",
+    },
+  ],
+  "messages": [
+    "Expected string, received object",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > superRefine custom issue with path 1`] = `
+{
+  "issues": [
+    {
+      "code": "custom",
+      "message": "bad a",
+      "path": [
+        "a",
+      ],
+    },
+  ],
+  "messages": [
+    "bad a",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > union 1`] = `
+{
+  "issues": [
+    {
+      "code": "invalid_union",
+      "message": "Invalid input",
+      "path": [],
+      "unionErrors": [
+        {
+          "issues": [
+            {
+              "code": "invalid_type",
+              "expected": "string",
+              "message": "Expected string, received boolean",
+              "path": [],
+              "received": "boolean",
+            },
+          ],
+          "name": "ZodError",
+        },
+        {
+          "issues": [
+            {
+              "code": "invalid_type",
+              "expected": "number",
+              "message": "Expected number, received boolean",
+              "path": [],
+              "received": "boolean",
+            },
+          ],
+          "name": "ZodError",
+        },
+      ],
+    },
+  ],
+  "messages": [
+    "Invalid input",
+  ],
+}
+`;
+
+exports[`zod validation messages and client issue shape (#722) > unrecognized keys 1`] = `
+{
+  "issues": [
+    {
+      "code": "unrecognized_keys",
+      "keys": [
+        "b",
+        "c",
+      ],
+      "message": "Unrecognized key(s) in object: 'b', 'c'",
+      "path": [],
+    },
+  ],
+  "messages": [
+    "Unrecognized key(s) in object: 'b', 'c'",
+  ],
+}
+`;
