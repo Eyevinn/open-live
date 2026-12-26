@@ -1064,3 +1064,23 @@ PLAYING but the flow is tracked only once the production is `active`, so the rel
 events for an untracked flow (`RECENT_EVENT_TTL_MS`) and replays them on `tracked`. For the
 shutdown case, the relay's `onConnected` (after a drop, not the first connect) drops the sessions of
 flows that are untracked or that `flows.get` reports not running.
+
+## zod: import `z` from `src/lib/zod.ts`, never from `'zod'` — the issue output is pinned to zod 3
+
+Since #722 the repo runs zod 4, but validation messages and issue shapes are part of the API: the
+REST 400 body sends `issues` (the studio shows `path` + `message`), and the WS `ERROR` frame, the
+recordings list 400, the audio-processing reason and the config-import reasons forward
+`issue.message`. `src/lib/zod.ts` installs a global `customError` that rewrites every zod 4 issue
+into its zod 3 code, fields, key order and message (`Required`, `Invalid enum value. …`,
+`invalid_union_discriminator`, …), and the server's error handler passes issues through
+`toClientIssues()` (schema-supplied messages skip the error map; `unionErrors` get full paths).
+A module that imports `z` from `'zod'` directly still gets the map once `src/lib/zod.ts` has loaded,
+but a unit test that loads only that module does not — so always import from `src/lib/zod.ts`.
+`src/__tests__/validation-error-contract.test.ts` and `zod-compat.test.ts` hold snapshots recorded
+on zod 3: a diff there is a client-visible change, not a snapshot to update. Never set
+`reportInput`. Other zod 4 traps: `z.record()` needs a key schema (`z.record(z.string(), X)`);
+`.default()` inside `.optional()` now fills the default (write `.optional()` and default in the
+handler if absent must stay `undefined`); `.passthrough()` is `z.looseObject`; `z.number()` now
+rejects `±Infinity` and `.int()` rejects integers beyond `Number.MAX_SAFE_INTEGER`; and the
+config-import `unknownFields` walker reads zod internals (`ZodPipe`/`ZodTransform` for a preprocess,
+`_zod.propValues` for a discriminated-union option) — revisit it on the next zod major.

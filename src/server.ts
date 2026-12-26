@@ -6,7 +6,7 @@ import websocket from '@fastify/websocket';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
 import { timingSafeEqual } from 'crypto';
-import { ZodError } from 'zod';
+import { ZodError, toClientIssues } from './lib/zod.js';
 import { config, isGuestCallingEnabled } from './config.js';
 import { isExposableError } from './lib/config-error.js';
 import {
@@ -556,7 +556,8 @@ export async function buildServer(opts: BuildServerOptions = {}) {
   // Error handler — never leak internal details (stack traces, DB errors, Strom internals) on 5xx
   fastify.setErrorHandler((error: Error & { statusCode?: number }, _req, reply) => {
     if (error instanceof ZodError) {
-      return reply.status(400).send({ error: 'Validation error', issues: error.issues, statusCode: 400 });
+      // Issues keep their zod 3 client shape (src/lib/zod.ts, issue #722).
+      return reply.status(400).send({ error: 'Validation error', issues: toClientIssues(error.issues), statusCode: 400 });
     }
     const statusCode = error.statusCode ?? 500;
     fastify.log.error(error);

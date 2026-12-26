@@ -32,7 +32,7 @@
  * exported from this instance plans as all `identical`.
  */
 
-import { z, type ZodTypeAny } from 'zod';
+import { z, type ZodTypeAny } from './zod.js';
 import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES, type OutputType, type ProductionDoc } from '../db/types.js';
 import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
 import {
@@ -173,7 +173,7 @@ function formatPath(path: ReadonlyArray<string | number>): string {
 function zodReason(error: z.ZodError, prefix: ReadonlyArray<string | number> = []): string {
   return error.issues
     .map((i) => {
-      const path = formatPath([...prefix, ...i.path]);
+      const path = formatPath([...prefix, ...(i.path as Array<string | number>)]);
       return path ? `${path}: ${i.message}` : i.message;
     })
     .join('; ');
@@ -185,16 +185,18 @@ function zodReason(error: z.ZodError, prefix: ReadonlyArray<string | number> = [
  * alongside the schema.
  */
 export function unknownFields(schema: ZodTypeAny, value: unknown, path: ReadonlyArray<string | number> = [], out: string[] = []): string[] {
-  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable || schema instanceof z.ZodDefault) {
     return unknownFields(schema.unwrap() as ZodTypeAny, value, path, out);
   }
-  if (schema instanceof z.ZodDefault) return unknownFields(schema._def.innerType as ZodTypeAny, value, path, out);
-  if (schema instanceof z.ZodEffects) {
-    // A preprocess (the storage item's absent-`kind` default) runs first, so
-    // the inner schema sees the value it will parse.
-    const effect = schema._def.effect as { type: string; transform?: (v: unknown, ctx: unknown) => unknown };
-    const inner = effect.type === 'preprocess' && effect.transform ? effect.transform(value, { addIssue: () => undefined, path: [] }) : value;
-    return unknownFields(schema.innerType() as ZodTypeAny, inner, path, out);
+  if (schema instanceof z.ZodPipe) {
+    // A preprocess (the storage item's absent-`kind` default) is a pipe from a
+    // transform, which runs first, so the output schema sees the value it will parse.
+    const input = schema.in as ZodTypeAny;
+    if (input instanceof z.ZodTransform) {
+      const transform = input.def.transform as (v: unknown, ctx: unknown) => unknown;
+      return unknownFields(schema.out as ZodTypeAny, transform(value, { addIssue: () => undefined, issues: [], value }), path, out);
+    }
+    return unknownFields(input, value, path, out);
   }
   if (schema instanceof z.ZodArray) {
     if (Array.isArray(value)) value.forEach((v, i) => unknownFields(schema.element as ZodTypeAny, v, [...path, i], out));
@@ -202,12 +204,16 @@ export function unknownFields(schema: ZodTypeAny, value: unknown, path: Readonly
   }
   if (schema instanceof z.ZodDiscriminatedUnion) {
     if (!isPlainObject(value)) return out;
-    const option = (schema.optionsMap as Map<unknown, ZodTypeAny>).get(value[schema.discriminator as string]);
+    const discriminator = schema.def.discriminator;
+    const option = (schema.options as ZodTypeAny[]).find((o) => {
+      const values = (o as ZodTypeAny & { _zod: { propValues?: Record<string, Set<unknown>> } })._zod.propValues?.[discriminator];
+      return values?.has(value[discriminator]) ?? false;
+    });
     return option ? unknownFields(option, value, path, out) : out;
   }
   if (schema instanceof z.ZodRecord) {
     if (isPlainObject(value)) {
-      for (const [k, v] of Object.entries(value)) unknownFields(schema.valueSchema as ZodTypeAny, v, [...path, k], out);
+      for (const [k, v] of Object.entries(value)) unknownFields(schema.valueType as ZodTypeAny, v, [...path, k], out);
     }
     return out;
   }

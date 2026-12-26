@@ -1,17 +1,17 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getConfigsDb } from '../db/index.js';
 import type { ProductionConfigDoc } from '../db/types.js';
 
 const ConfigInput = z.object({
   name: z.string().min(1).max(256),
-  values: z.record(z.union([z.string(), z.number(), z.boolean()])),
+  values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
 });
 
 const ConfigPatch = z.object({
   name: z.string().min(1).max(256).optional(),
-  values: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+  values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
 });
 
 function toApi(doc: ProductionConfigDoc) {

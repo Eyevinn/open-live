@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb, getGuestSessionsDb } from '../db/index.js';
 import type { GuestSessionDoc, ProductionDoc, ProductionSourceAssignment } from '../db/types.js';
 import { getStromToken } from '../lib/strom-token.js';
