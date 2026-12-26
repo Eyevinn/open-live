@@ -35,7 +35,7 @@
 
 import { randomUUID } from 'crypto';
 import type { FastifyBaseLogger } from 'fastify';
-import { z } from 'zod';
+import { z } from './zod.js';
 import {
   getDb,
   getGatewaysDb,
@@ -110,7 +110,7 @@ export type Resolution = z.infer<typeof ResolutionSchema>;
 
 export const ApplyRequestSchema = z.object({
   file: z.unknown(),
-  resolutions: z.record(ResolutionSchema).optional(),
+  resolutions: z.record(z.string(), ResolutionSchema).optional(),
   production: z
     .object({
       mode: z.enum(['new', 'replace']).default('new'),

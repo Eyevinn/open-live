@@ -19,7 +19,7 @@
  */
 
 import type { FastifyPluginAsync, FastifyReply } from 'fastify';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getIntercomConnectionDb } from '../db/index.js';
 import type { IntercomConnectionDoc } from '../db/types.js';
 import { config } from '../config.js';

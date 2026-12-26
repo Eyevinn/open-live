@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb } from '../db/index.js';
 import type { Macro, ProductionDoc } from '../db/types.js';
 

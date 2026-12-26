@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import { randomUUID } from 'crypto';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getGraphicsDb, getDb } from '../db/index.js';
 import type { GraphicDoc, ProductionDoc } from '../db/types.js';
 import { mutateProductionDoc, IDLE_PRODUCTION_STATUSES } from './productions.js';

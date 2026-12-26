@@ -19,7 +19,7 @@
  */
 
 import { config } from '../config.js';
-import { z } from 'zod';
+import { z } from './zod.js';
 import type { TamsStorageConnectionDoc } from '../db/types.js';
 import { isEncrypted } from './srt-passphrase-crypto.js';
 import { encryptStorageSecret, decryptStorageSecret } from './storage-connection-crypto.js';

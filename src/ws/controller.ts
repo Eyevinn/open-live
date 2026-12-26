@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type { WebSocket } from '@fastify/websocket';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb, getSourcesDb, getGuestSessionsDb, getGuestInvitesDb } from '../db/index.js';
 import { recordingStateMessage } from '../lib/input-recording.js';
 import { updateProductionDoc } from '../routes/productions.js';
@@ -511,7 +511,7 @@ const InboundMessageSchema = z.discriminatedUnion('type', [
       z.string().min(1).max(64),                   // param key
       z.string().max(1024),                        // param value (opaque to Open Live)
     ),
-    mode: z.enum(['replace', 'merge']).default('merge').optional(),
+    mode: z.enum(['replace', 'merge']).optional(), // absent = 'merge' (the handler defaults it)
     cmdId: cmdIdSchema,
   }),
   // Clip cue/play control (epic #206, issue #278). Reuses mixerInputSchema;

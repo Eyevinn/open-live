@@ -24,7 +24,7 @@
  * `playbackUnavailable` says why instead.
  */
 import type { FastifyBaseLogger, FastifyPluginAsync } from 'fastify';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb, getRecordingsDb } from '../db/index.js';
 import type { RecordingDoc } from '../db/types.js';
 import { config } from '../config.js';

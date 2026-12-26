@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from 'fastify';
-import { z } from 'zod';
+import { z } from '../lib/zod.js';
 import { getDb, getGuestInvitesDb, getGuestSessionsDb } from '../db/index.js';
 import { audioChannelLabel, loadAudioChannels } from '../lib/audio-channels.js';
 import { guestSlotDefaultLabel } from '../lib/guest-slot-label.js';
