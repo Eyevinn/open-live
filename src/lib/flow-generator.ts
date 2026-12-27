@@ -218,8 +218,8 @@ function mapSharedEncoders(flow: FlowTopology, map: Record<string, OutputBlockRe
 }
 
 /** Default maximum bounding box for the shared viewer/return encode (`Enc View`). */
-export const DEFAULT_VIEWER_MAX_WIDTH = 1280;
-export const DEFAULT_VIEWER_MAX_HEIGHT = 720;
+export const DEFAULT_VIEWER_MAX_WIDTH = 1920;
+export const DEFAULT_VIEWER_MAX_HEIGHT = 1080;
 
 function parseResolution(raw: string): [number, number] | null {
   const m = /^\s*(\d+)\s*[xX]\s*(\d+)\s*$/.exec(raw);
@@ -234,11 +234,11 @@ function parseResolution(raw: string): [number, number] | null {
  * Target resolution for `Enc View` (WHEP viewers and guest returns).
  *
  * When `viewer_resolution` is explicitly configured, use it (setting it equal
- * to `pgmResolution` opts out of downscaling). Otherwise cap inside 1280x720
- * (or 720x1280 for portrait programs), preserving aspect ratio with even
- * dimensions, so 1080p/1440p/4K productions do not run a second
- * full-resolution hardware encode solely for the 4 Mbit/s viewer feed while
- * 720p and smaller programs pass through unchanged with no extra scaler block.
+ * to `pgmResolution` opts out of downscaling). Otherwise cap inside 1920x1080
+ * (or 1080x1920 for portrait programs), preserving aspect ratio with even
+ * dimensions, so 1440p/4K productions do not run a second full-resolution
+ * hardware encode solely for the 4 Mbit/s viewer feed while 1080p and smaller
+ * programs pass through unchanged with no extra scaler block.
  */
 export function resolveViewerResolution(
   pgmResolution: string,
@@ -696,8 +696,8 @@ export async function activateStromFlow(
   }
 
   // Insert a Format View scaler ahead of Enc View whenever the target viewer
-  // resolution differs from pgmResolution (e.g. capping 1080p/1440p/4K program
-  // feeds to 720p for the 4 Mbit/s WHEP viewer encode, or applying an explicit
+  // resolution differs from pgmResolution (e.g. capping 1440p/4K program feeds
+  // to 1080p for the 4 Mbit/s WHEP viewer encode, or applying an explicit
   // viewer_resolution override). Inserted AFTER the template loop above so
   // Format View's resolution is not overwritten with pgmResolution. Omit
   // `framerate` so Strom scales purely in GLMemory without needing videorate.
