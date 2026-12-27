@@ -277,11 +277,11 @@ export function isDeactivationInFlight(productionId: string): boolean {
 /**
  * Which stop path is ending the production: an explicit Deactivate, the idle
  * watchdog (issue #625), or the flow-health service finding the Strom flow
- * stopped on an error (issue #697). Only the recorded `endedReason` /
+ * stopped on an error (issue #697) or gone from Strom. Only the recorded `endedReason` /
  * `endedError` and the `autoDeactivated` flag differ; the cleared live-session
  * fields are the same.
  */
-export type StopTrigger = 'deactivated' | 'idle' | 'flow-error';
+export type StopTrigger = 'deactivated' | 'idle' | 'flow-error' | 'flow-lost';
 
 /** The text recorded as `endedError` when a flow stopped without a PipelineError (issue #697). */
 export const GENERIC_FLOW_ERROR = 'Media pipeline stopped unexpectedly';
@@ -359,14 +359,14 @@ function deactivatedDoc(
 /** How {@link runDeactivation} ends the production. */
 export interface DeactivateOptions {
   /** Defaults to an explicit `'deactivated'`. */
-  trigger?: Extract<StopTrigger, 'deactivated' | 'flow-error'>;
+  trigger?: Extract<StopTrigger, 'deactivated' | 'flow-error' | 'flow-lost'>;
   /** With `'flow-error'`: the text stored as `endedError`. */
   endedError?: string;
 }
 
 /**
  * Stop a production: the explicit Deactivate and the flow-health service's
- * flow-error stop (issue #697) share this teardown.
+ * flow-error (issue #697) and flow-lost stops share this teardown.
  *
  * Idempotent: a call that arrives while another deactivation of the same
  * production is still running (the VOD upload alone can take tens of seconds)

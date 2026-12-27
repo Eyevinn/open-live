@@ -1001,12 +1001,13 @@ event cannot bring a warning back after a stop.
 
 `src/services/flow-health.ts` (issue #697) ends an `active` production with
 `endedReason: 'flow-error'` when Strom reports its flow stopped (`FlowStopped`, a
-non-`Playing` `FlowStateChanged`, or `running: false` on the 5 s flow-list poll). Strom
+non-`Playing` `FlowStateChanged`, or `running: false` on the 5 s flow-list poll), and with
+`'flow-lost'` when Strom no longer has the flow. Strom
 sends `FlowStopped` for **our own** stops too, and the doc stays `active` on that flow
 until the stop's final write. So every stop path calls `untrackProductionFlow(id)`
 before it stops or deletes the flow — the explicit deactivate (`runDeactivation`), the
 idle watchdog and production delete all do. A new stop path that skips it races into a
-second, `flow-error` deactivation. The explicit deactivate is additionally covered by
+second deactivation, recorded as `flow-error` or `flow-lost`. The explicit deactivate is additionally covered by
 `isDeactivationInFlight`. The flow-health watch is also one more subscriber on the
 shared Strom event socket while any production is active, so a test that asserts
 `recorderEventSubscriberCount()` or leaves a production active across tests must
