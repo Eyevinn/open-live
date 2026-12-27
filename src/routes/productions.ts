@@ -5,7 +5,7 @@ import { getDb, getOutputsDb, getSourcesDb } from '../db/index.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES, audioChannelLayoutPatch, loadAudioChannels } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
-import { MULTI_FEED_OUTPUT_TYPES, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
+import { MULTI_FEED_OUTPUT_TYPES, PGM_CODECS, PGM_QUALITY_PRESETS, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
 import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun, RecordingUploadJobDir, RecordingUploadProgress, OutputError } from '../db/types.js';
 import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
@@ -1416,9 +1416,12 @@ const ProductionInput = z.object({
 // - framerate keys  (pgm_framerate, multiview_framerate)   → e.g. "30" or "30000/1001"
 //   (fractions must allow NTSC-style rates like 30000/1001, so up to 6 digits/side)
 // - clock → forwarded as the flow-level `clock_type` property; fixed set only.
+// - pgm_codec / pgm_quality_preset → forwarded to `Enc PGM` (`""` resets to default).
 const RESOLUTION_RE = /^\d{3,5}x\d{3,5}$/;
 const FRAMERATE_RE = /^\d{1,6}\/\d{1,6}$|^\d{1,3}$/;
 const CLOCK_TYPES = new Set(['ntp', 'gst', 'system']);
+const PGM_CODEC_SET = new Set<string>(PGM_CODECS);
+const PGM_QUALITY_PRESET_SET = new Set<string>(PGM_QUALITY_PRESETS);
 
 const RESOLUTION_VALUE_KEYS = ['pgm_resolution', 'multiview_resolution'] as const;
 const FRAMERATE_VALUE_KEYS = ['pgm_framerate', 'multiview_framerate'] as const;
@@ -1452,6 +1455,29 @@ const ProductionValues = z
         code: z.ZodIssueCode.custom,
         path: ['clock'],
         message: `clock must be one of: ${[...CLOCK_TYPES].join(', ')}`,
+      });
+    }
+    const pgmCodec = values['pgm_codec'];
+    if (
+      pgmCodec !== undefined &&
+      (typeof pgmCodec !== 'string' || (pgmCodec !== '' && !PGM_CODEC_SET.has(pgmCodec)))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['pgm_codec'],
+        message: `pgm_codec must be one of: ${PGM_CODECS.join(', ')}`,
+      });
+    }
+    const pgmQualityPreset = values['pgm_quality_preset'];
+    if (
+      pgmQualityPreset !== undefined &&
+      (typeof pgmQualityPreset !== 'string' ||
+        (pgmQualityPreset !== '' && !PGM_QUALITY_PRESET_SET.has(pgmQualityPreset)))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['pgm_quality_preset'],
+        message: `pgm_quality_preset must be one of: ${PGM_QUALITY_PRESETS.join(', ')}`,
       });
     }
   });

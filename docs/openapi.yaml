@@ -2400,6 +2400,7 @@ components:
         - $ref: '#/components/schemas/SourceMissingWarning'
         - $ref: '#/components/schemas/TamsCaptureUnavailableWarning'
         - $ref: '#/components/schemas/TamsCaptureSkippedWarning'
+        - $ref: '#/components/schemas/PgmCodecNotAppliedWarning'
       discriminator:
         propertyName: type
         mapping:
@@ -2412,6 +2413,29 @@ components:
           source-missing: '#/components/schemas/SourceMissingWarning'
           tams-capture-unavailable: '#/components/schemas/TamsCaptureUnavailableWarning'
           tams-capture-skipped: '#/components/schemas/TamsCaptureSkippedWarning'
+          pgm-codec-not-applied: '#/components/schemas/PgmCodecNotAppliedWarning'
+
+    PgmCodecNotAppliedWarning:
+      type: object
+      description: >-
+        `values.pgm_codec` requested a codec (e.g. `h265`) incompatible with an
+        assigned output (`rtmp` requires H.264 in FLV), so `Enc PGM` fell back
+        to H.264 to keep the broadcast on air.
+      required: [type, requestedCodec, appliedCodec, reason, message]
+      properties:
+        type:
+          type: string
+          enum: [pgm-codec-not-applied]
+        requestedCodec:
+          type: string
+        appliedCodec:
+          type: string
+          enum: [h264]
+        reason:
+          type: string
+          enum: [rtmp-requires-h264]
+        message:
+          type: string
 
     TamsCaptureUnavailableWarning:
       type: object

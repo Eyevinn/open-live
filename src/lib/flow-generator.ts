@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { PGM_CODECS, PGM_QUALITY_PRESETS } from '../db/types.js';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
   RecorderType, ActiveInputRecording, RecordingAudioTrack, TamsCaptureRun, OutputFeeds, ProductionSourceAssignment,
@@ -156,6 +157,12 @@ export interface ActivationResult {
 
 /** The fixed `outputName` of the virtual `__whep__` output, which has no OutputDoc (issue #701). */
 export const VIRTUAL_WHEP_OUTPUT_NAME = 'WHEP Output';
+
+function parseAllowedEnum<T extends string>(raw: unknown, allowed: readonly T[]): T | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  return (allowed as readonly string[]).includes(normalized) ? (normalized as T) : undefined;
+}
 
 /** Key of one output part: `(outputId, mixerInput)`. */
 function outputPartKey(ref: Pick<OutputBlockRef, 'outputId' | 'mixerInput'>): string {
@@ -521,6 +528,8 @@ export async function activateStromFlow(
   })();
 
   const pgmBitrate = typeof production.values?.bitrate === 'number' ? production.values.bitrate : undefined;
+  const requestedPgmCodec = parseAllowedEnum(production.values?.pgm_codec, PGM_CODECS);
+  const pgmQualityPreset = parseAllowedEnum(production.values?.pgm_quality_preset, PGM_QUALITY_PRESETS);
   const multiviewBitrate = typeof production.values?.multiview_bitrate === 'number' ? production.values.multiview_bitrate : undefined;
   const viewerBitrate = typeof production.values?.viewer_bitrate === 'number' ? production.values.viewer_bitrate : undefined;
   // 25 fps when the production stores no frame rate (OL-101, issue #711): Open
@@ -1527,7 +1536,7 @@ export async function activateStromFlow(
           // Live Recorder (spec §4.2): fragmented MP4 through a live muxer, so a
           // quiet track never stalls the recording. It encodes raw audio to AAC
           // itself, so main_out is linked raw — no builtin.audioenc, and no
-          // recording-no-audio case. Video arrives H.264 from Enc PGM.
+          // recording-no-audio case. Video arrives encoded from Enc PGM.
           flow.blocks.push({
             id: blockId,
             block_definition_id: 'builtin.liverecorder',
@@ -1864,6 +1873,40 @@ export async function activateStromFlow(
 
   // All outputs are wired: drop Enc PGM if none of them feeds from it (#684).
   dropUnusedEncPgm(flow);
+  // Apply optional Enc PGM codec / quality_preset after outputs are wired so we
+  // know whether an RTMP output (which requires H.264 in FLV) is present.
+  if (requestedPgmCodec !== undefined || pgmQualityPreset !== undefined) {
+    const encPgm = flow.blocks.find(
+      (b) =>
+        (b as Record<string, unknown>)['block_definition_id'] === 'builtin.videoenc' &&
+        (b as Record<string, unknown>)['name'] === 'Enc PGM',
+    ) as Record<string, unknown> | undefined;
+    if (encPgm) {
+      const props = (encPgm['properties'] ?? {}) as Record<string, unknown>;
+      if (pgmQualityPreset !== undefined) {
+        props['quality_preset'] = pgmQualityPreset;
+      }
+      if (requestedPgmCodec === 'h265') {
+        const hasRtmpOutput = flow.blocks.some(
+          (b) => (b as Record<string, unknown>)['block_definition_id'] === 'builtin.rtmp_output',
+        );
+        if (hasRtmpOutput) {
+          warnings.push({
+            type: 'pgm-codec-not-applied',
+            requestedCodec: 'h265',
+            appliedCodec: 'h264',
+            reason: 'rtmp-requires-h264',
+            message: 'Program codec h265 cannot be used with RTMP outputs (RTMP requires H.264); using H.264 instead.',
+          });
+        } else {
+          props['codec'] = 'h265';
+        }
+      } else if (requestedPgmCodec !== undefined) {
+        props['codec'] = requestedPgmCodec;
+      }
+      encPgm['properties'] = props;
+    }
+  }
   // ...and map the shared encoders to the output parts they feed (issue #701).
   mapSharedEncoders(flow, outputBlocks);
 

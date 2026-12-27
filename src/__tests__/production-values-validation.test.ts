@@ -94,20 +94,50 @@ describe('PATCH /api/v1/productions/:id — values validation (issue #88)', () =
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
-  it('accepts valid forwarded values (resolution, framerate, clock)', async () => {
+  it('rejects a pgm_codec outside the fixed allowlist with 400', async () => {
+    const res = await patchValues({ pgm_codec: 'av1' });
+    expect(res.statusCode).toBe(400);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-string pgm_codec values with 400', async () => {
+    for (const bad of [265, true]) {
+      const res = await patchValues({ pgm_codec: bad });
+      expect(res.statusCode).toBe(400);
+      expect(mockInsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects a pgm_quality_preset outside the fixed allowlist with 400', async () => {
+    const res = await patchValues({ pgm_quality_preset: 'placebo' });
+    expect(res.statusCode).toBe(400);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-string pgm_quality_preset values with 400', async () => {
+    for (const bad of [4, false]) {
+      const res = await patchValues({ pgm_quality_preset: bad });
+      expect(res.statusCode).toBe(400);
+      expect(mockInsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts valid forwarded values (resolution, framerate, clock, pgm_codec, pgm_quality_preset)', async () => {
     const res = await patchValues({
       pgm_resolution: '1920x1080',
       pgm_framerate: '30000/1001',
       multiview_resolution: '1280x720',
       multiview_framerate: '25',
       clock: 'ntp',
+      pgm_codec: 'h265',
+      pgm_quality_preset: 'medium',
     });
     expect(res.statusCode).toBe(200);
     expect(mockInsert).toHaveBeenCalledOnce();
   });
 
-  it('accepts an empty clock (treated as "use template default")', async () => {
-    const res = await patchValues({ clock: '' });
+  it('accepts empty clock, pgm_codec, and pgm_quality_preset (treated as "use template default")', async () => {
+    const res = await patchValues({ clock: '', pgm_codec: '', pgm_quality_preset: '' });
     expect(res.statusCode).toBe(200);
     expect(mockInsert).toHaveBeenCalledOnce();
   });
