@@ -421,3 +421,130 @@ describe('flow-generator — Enc PGM codec and quality_preset', () => {
     expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
   });
 });
+
+describe('flow-generator — Enc View resolution cap (viewer_resolution)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ['640x360', undefined, '640x360'],
+    ['1280x720', undefined, '1280x720'],
+    ['1920x1080', undefined, '1920x1080'],
+    ['2560x1440', undefined, '1920x1080'],
+    ['3840x2160', undefined, '1920x1080'],
+    ['1080x1920', undefined, '1080x1920'],
+    ['2160x3840', undefined, '1080x1920'],
+    ['2048x1536', undefined, '1440x1080'],
+    ['2160x2160', undefined, '1080x1080'],
+    ['3840x2160', '1280x720', '1280x720'],
+    ['1920x1080', '1280x720', '1280x720'],
+    ['3840x2160', '3840x2160', '3840x2160'],
+    ['3840x2160', '', '1920x1080'],
+    ['3840x2160', '   ', '1920x1080'],
+    ['3840x2160', ' 1280X720 ', '1280x720'],
+    [' 1920x1080 ', undefined, '1920x1080'],
+    ['1280x720', '640x360', '640x360'],
+  ])('resolveViewerResolution(%s, %s) → %s', async (pgm, explicit, expected) => {
+    const { resolveViewerResolution } = await import('../lib/flow-generator.js');
+    expect(resolveViewerResolution(pgm, explicit)).toBe(expected);
+  });
+
+  it.each(['1280x720', '1920x1080'])(
+    'does not insert Format View when pgm_resolution is %s (1080p or smaller)',
+    async (pgmResolution) => {
+      const { activateStromFlow } = await import('../lib/flow-generator.js');
+      const strom = makeStromClient();
+      const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+        pgm_resolution: pgmResolution,
+      });
+
+      await activateStromFlow(production as never, strom as never);
+      const flow = strom.capturedFlows[0]!;
+      const blocks = flow['blocks'] as Block[];
+      const links = flow['links'] as Link[];
+
+      expect(blocks.some((b) => b['name'] === 'Format View')).toBe(false);
+      const mixerId = blocks.find((b) => b['block_definition_id'] === 'builtin.vision_mixer')!['id'] as string;
+      const encViewId = byName(blocks, 'Enc View')!['id'] as string;
+      expect(feedFor(links, encViewId)!['from']).toBe(`${mixerId}:pgm_out`);
+      expectEveryLinkEndpointInFlow({ blocks, elements: flow['elements'] as Block[], links });
+    },
+  );
+
+  it.each(['2560x1440', '3840x2160'])(
+    'inserts Format View at 1920x1080 before Enc View for %s while keeping Enc PGM direct',
+    async (pgmResolution) => {
+      const { activateStromFlow } = await import('../lib/flow-generator.js');
+      const strom = makeStromClient();
+      const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+        pgm_resolution: pgmResolution,
+        pgm_framerate: '60000/1001',
+      });
+
+      await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+        { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+      ] as never);
+
+      const flow = strom.capturedFlows[0]!;
+      const blocks = flow['blocks'] as Block[];
+      const links = flow['links'] as Link[];
+
+      const formatView = blocks.find(
+        (b) => b['block_definition_id'] === 'builtin.videoformat' && b['name'] === 'Format View',
+      );
+      expect(formatView).toBeDefined();
+      expect(formatView!['properties']).toEqual({ resolution: '1920x1080' });
+
+      const mixerId = blocks.find((b) => b['block_definition_id'] === 'builtin.vision_mixer')!['id'] as string;
+      const formatViewId = formatView!['id'] as string;
+      const encViewId = byName(blocks, 'Enc View')!['id'] as string;
+      const encPgmId = byName(blocks, 'Enc PGM')!['id'] as string;
+
+      // Mixer pgm_out → Format View → Enc View; Mixer pgm_out → Enc PGM stays direct.
+      expect(feedFor(links, formatViewId)!['from']).toBe(`${mixerId}:pgm_out`);
+      expect(feedFor(links, encViewId)!['from']).toBe(`${formatViewId}:video_out`);
+      expect(feedFor(links, encPgmId)!['from']).toBe(`${mixerId}:pgm_out`);
+      expectEveryLinkEndpointInFlow({ blocks, elements: flow['elements'] as Block[], links });
+    },
+  );
+
+  it('honors an explicit viewer_resolution override (e.g. 720p)', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_resolution: '3840x2160',
+      viewer_resolution: '1280x720',
+    });
+
+    await activateStromFlow(production as never, strom as never);
+    const flow = strom.capturedFlows[0]!;
+    const blocks = flow['blocks'] as Block[];
+    const links = flow['links'] as Link[];
+
+    const formatView = blocks.find(
+      (b) => b['block_definition_id'] === 'builtin.videoformat' && b['name'] === 'Format View',
+    );
+    expect(formatView).toBeDefined();
+    expect(formatView!['properties']).toEqual({ resolution: '1280x720' });
+    expectEveryLinkEndpointInFlow({ blocks, elements: flow['elements'] as Block[], links });
+  });
+
+  it('omits Format View when viewer_resolution explicitly matches pgm_resolution', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_resolution: '3840x2160',
+      viewer_resolution: '3840x2160',
+    });
+
+    await activateStromFlow(production as never, strom as never);
+    const flow = strom.capturedFlows[0]!;
+    const blocks = flow['blocks'] as Block[];
+    const links = flow['links'] as Link[];
+
+    expect(blocks.some((b) => b['name'] === 'Format View')).toBe(false);
+    const mixerId = blocks.find((b) => b['block_definition_id'] === 'builtin.vision_mixer')!['id'] as string;
+    const encViewId = byName(blocks, 'Enc View')!['id'] as string;
+    expect(feedFor(links, encViewId)!['from']).toBe(`${mixerId}:pgm_out`);
+    expectEveryLinkEndpointInFlow({ blocks, elements: flow['elements'] as Block[], links });
+  });
+});

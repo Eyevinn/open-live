@@ -1412,7 +1412,8 @@ const ProductionInput = z.object({
 // values are rejected with a 400 (via the global ZodError handler) rather than
 // being injected into Strom flow properties (issue #88).
 //
-// - resolution keys (pgm_resolution, multiview_resolution) → e.g. "1280x720"
+// - resolution keys (pgm_resolution, multiview_resolution, viewer_resolution) → e.g. "1280x720"
+//   (`viewer_resolution` also allows "" to clear an override back to the default cap)
 // - framerate keys  (pgm_framerate, multiview_framerate)   → e.g. "30" or "30000/1001"
 //   (fractions must allow NTSC-style rates like 30000/1001, so up to 6 digits/side)
 // - clock → forwarded as the flow-level `clock_type` property; fixed set only.
@@ -1423,7 +1424,7 @@ const CLOCK_TYPES = new Set(['ntp', 'gst', 'system']);
 const PGM_CODEC_SET = new Set<string>(PGM_CODECS);
 const PGM_QUALITY_PRESET_SET = new Set<string>(PGM_QUALITY_PRESETS);
 
-const RESOLUTION_VALUE_KEYS = ['pgm_resolution', 'multiview_resolution'] as const;
+const RESOLUTION_VALUE_KEYS = ['pgm_resolution', 'multiview_resolution', 'viewer_resolution'] as const;
 const FRAMERATE_VALUE_KEYS = ['pgm_framerate', 'multiview_framerate'] as const;
 
 const ProductionValues = z
@@ -1431,7 +1432,7 @@ const ProductionValues = z
   .superRefine((values, ctx) => {
     for (const key of RESOLUTION_VALUE_KEYS) {
       const v = values[key];
-      if (typeof v === 'string' && !RESOLUTION_RE.test(v)) {
+      if (typeof v === 'string' && !(key === 'viewer_resolution' && v === '') && !RESOLUTION_RE.test(v)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [key],

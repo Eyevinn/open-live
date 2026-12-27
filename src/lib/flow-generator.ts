@@ -200,7 +200,66 @@ function mapSharedEncoders(flow: FlowTopology, map: Record<string, OutputBlockRe
         addOutputBlock(map, encId, ref);
       }
     }
+    // When Enc View is preceded by a Format View downscaler, attribute any
+    // Format View failure to the same WHEP outputs that Enc View feeds.
+    if (name === 'Enc View' && map[encId]?.length) {
+      const feedLink = flow.links.find(
+        (l) => ((l as Record<string, unknown>)['to'] as string | undefined) === `${encId}:video_in`,
+      ) as Record<string, unknown> | undefined;
+      const upstreamId = ((feedLink?.['from'] as string | undefined) ?? '').split(':')[0];
+      const upstream = upstreamId
+        ? (flow.blocks.find((b) => (b as Record<string, unknown>)['id'] === upstreamId) as Record<string, unknown> | undefined)
+        : undefined;
+      if (upstream && upstream['block_definition_id'] === 'builtin.videoformat') {
+        for (const ref of map[encId]!) addOutputBlock(map, upstreamId!, ref);
+      }
+    }
   }
+}
+
+/** Default maximum bounding box for the shared viewer/return encode (`Enc View`). */
+export const DEFAULT_VIEWER_MAX_WIDTH = 1920;
+export const DEFAULT_VIEWER_MAX_HEIGHT = 1080;
+
+function parseResolution(raw: string): [number, number] | null {
+  const m = /^\s*(\d+)\s*[xX]\s*(\d+)\s*$/.exec(raw);
+  if (!m) return null;
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+  return [w, h];
+}
+
+/**
+ * Target resolution for `Enc View` (WHEP viewers and guest returns).
+ *
+ * When `viewer_resolution` is explicitly configured, use it (setting it equal
+ * to `pgmResolution` opts out of downscaling). Otherwise cap inside 1920x1080
+ * (or 1080x1920 for portrait programs), preserving aspect ratio with even
+ * dimensions, so 1440p/4K productions do not run a second full-resolution
+ * hardware encode solely for the 4 Mbit/s viewer feed while 1080p and smaller
+ * programs pass through unchanged with no extra scaler block.
+ */
+export function resolveViewerResolution(
+  pgmResolution: string,
+  explicitViewerResolution?: string,
+): string {
+  const trimmedExplicit = typeof explicitViewerResolution === 'string' ? explicitViewerResolution.trim() : '';
+  if (trimmedExplicit !== '') {
+    const parsed = parseResolution(trimmedExplicit);
+    return parsed ? `${parsed[0]}x${parsed[1]}` : trimmedExplicit;
+  }
+  const parsed = parseResolution(pgmResolution);
+  if (!parsed) return pgmResolution.trim();
+  const [w, h] = parsed;
+  const portrait = w < h;
+  const maxW = portrait ? DEFAULT_VIEWER_MAX_HEIGHT : DEFAULT_VIEWER_MAX_WIDTH;
+  const maxH = portrait ? DEFAULT_VIEWER_MAX_WIDTH : DEFAULT_VIEWER_MAX_HEIGHT;
+  if (w <= maxW && h <= maxH) return `${w}x${h}`;
+  const scale = Math.min(maxW / w, maxH / h);
+  const scaledW = Math.max(2, Math.round((w * scale) / 2) * 2);
+  const scaledH = Math.max(2, Math.round((h * scale) / 2) * 2);
+  return `${scaledW}x${scaledH}`;
 }
 
 /** Optional inputs of {@link activateStromFlow}. */
@@ -532,6 +591,11 @@ export async function activateStromFlow(
   const pgmQualityPreset = parseAllowedEnum(production.values?.pgm_quality_preset, PGM_QUALITY_PRESETS);
   const multiviewBitrate = typeof production.values?.multiview_bitrate === 'number' ? production.values.multiview_bitrate : undefined;
   const viewerBitrate = typeof production.values?.viewer_bitrate === 'number' ? production.values.viewer_bitrate : undefined;
+  const viewerResolution =
+    typeof production.values?.viewer_resolution === 'string' && production.values.viewer_resolution.trim() !== ''
+      ? production.values.viewer_resolution.trim()
+      : undefined;
+  const targetViewerResolution = resolveViewerResolution(pgmResolution, viewerResolution);
   // 25 fps when the production stores no frame rate (OL-101, issue #711): Open
   // Replay plays at 25/1 and Open Playout's default channel is 720p25, so the
   // mixer must not fall back to Strom's 30 fps default. A stored value wins.
@@ -628,6 +692,40 @@ export async function activateStromFlow(
         props['endpoint_id'] = `${props['endpoint_id']}-${endpointSuffix}`;
       }
       b['properties'] = props;
+    }
+  }
+
+  // Insert a Format View scaler ahead of Enc View whenever the target viewer
+  // resolution differs from pgmResolution (e.g. capping 1440p/4K program feeds
+  // to 1080p for the 4 Mbit/s WHEP viewer encode, or applying an explicit
+  // viewer_resolution override). Inserted AFTER the template loop above so
+  // Format View's resolution is not overwritten with pgmResolution. Omit
+  // `framerate` so Strom scales purely in GLMemory without needing videorate.
+  const pgmDims = parseResolution(pgmResolution);
+  const normalizedPgmResolution = pgmDims ? `${pgmDims[0]}x${pgmDims[1]}` : pgmResolution.trim();
+  if (targetViewerResolution.toLowerCase() !== normalizedPgmResolution.toLowerCase()) {
+    const encView = flow.blocks.find(
+      (b) =>
+        (b as Record<string, unknown>)['block_definition_id'] === 'builtin.videoenc' &&
+        (b as Record<string, unknown>)['name'] === 'Enc View',
+    ) as Record<string, unknown> | undefined;
+    if (encView) {
+      const encViewId = encView['id'] as string;
+      const feedLink = flow.links.find(
+        (l) => ((l as Record<string, unknown>)['to'] as string | undefined) === `${encViewId}:video_in`,
+      ) as Record<string, unknown> | undefined;
+      if (feedLink) {
+        const formatViewId = `b-fmt-view-${endpointSuffix}`;
+        flow.blocks.push({
+          id: formatViewId,
+          block_definition_id: 'builtin.videoformat',
+          name: 'Format View',
+          properties: { resolution: targetViewerResolution },
+          position: { x: 400.0, y: 300.0 },
+        });
+        feedLink['to'] = `${formatViewId}:video_in`;
+        flow.links.push({ from: `${formatViewId}:video_out`, to: `${encViewId}:video_in` });
+      }
     }
   }
 
