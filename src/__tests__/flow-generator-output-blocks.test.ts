@@ -68,7 +68,7 @@ function makeStrom(blockIds: string[]) {
 
 type Assignment = { sourceId: string; mixerInput: string; record?: 'transcode'; returnFeed?: { synced: 'program-minus' } };
 
-function production(sources: Assignment[], outputIds: string[]) {
+function production(sources: Assignment[], outputIds: string[], values: Record<string, unknown> = {}) {
   return {
     _id: 'prod-ob-1',
     _rev: '1-abc',
@@ -78,7 +78,7 @@ function production(sources: Assignment[], outputIds: string[]) {
     sources,
     outputAssignments: outputIds.map((outputId) => ({ outputId })),
     graphicAssignments: [],
-    values: {},
+    values,
     pipeline: { stromConfig: null, status: 'stopped' },
     graphics: [],
     macros: [],
@@ -101,9 +101,9 @@ const refOf = (o: OutputDoc, input?: Partial<OutputBlockRef>): OutputBlockRef =>
   outputId: o._id, outputType: o.outputType, outputName: o.name, mixerInput: null, sourceId: null, sourceName: null, ...input,
 });
 
-async function build(sources: Assignment[], outs: OutputDoc[], blockIds: string[]) {
+async function build(sources: Assignment[], outs: OutputDoc[], blockIds: string[], values: Record<string, unknown> = {}) {
   const { strom, captured } = makeStrom(blockIds);
-  const result = await activateStromFlow(production(sources, outs.map((o) => o._id)) as never, strom as never, 'http://localhost:7000', outs);
+  const result = await activateStromFlow(production(sources, outs.map((o) => o._id), values) as never, strom as never, 'http://localhost:7000', outs);
   return { result, flow: captured[0]! };
 }
 
@@ -193,5 +193,26 @@ describe('outputBlocks: owning blocks and helpers (spec §4.1)', () => {
   it('no output assigned: an empty map', async () => {
     const { result } = await build([{ sourceId: 'src-srt', mixerInput: 'video_in_0' }], [], []);
     expect(result.outputBlocks).toEqual({});
+  });
+
+  it('attributes Format View to WHEP outputs when Enc View is downscaled', async () => {
+    const whep = whepOut(); const rec = recOut();
+    const { result, flow } = await build(
+      [{ sourceId: 'src-srt', mixerInput: 'video_in_0' }],
+      [whep, rec],
+      ['builtin.recorder', 'builtin.audioenc'],
+      { pgm_resolution: '3840x2160' },
+    );
+    const fmtViewId = idOf(flow, 'b-fmt-view-');
+    expect(result.outputBlocks[fmtViewId]).toEqual([refOf(whep)]);
+
+    // Without any WHEP output, Format View is not attributed to recorder/SRT outputs.
+    const { result: recOnlyResult, flow: recOnlyFlow } = await build(
+      [{ sourceId: 'src-srt', mixerInput: 'video_in_0' }],
+      [rec],
+      ['builtin.recorder', 'builtin.audioenc'],
+      { pgm_resolution: '3840x2160' },
+    );
+    expect(recOnlyResult.outputBlocks[idOf(recOnlyFlow, 'b-fmt-view-')]).toBeUndefined();
   });
 });

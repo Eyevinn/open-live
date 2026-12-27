@@ -94,14 +94,29 @@ describe('PATCH /api/v1/productions/:id — values validation (issue #88)', () =
     expect(mockInsert).not.toHaveBeenCalled();
   });
 
+  it('rejects a malformed viewer_resolution with 400', async () => {
+    const res = await patchValues({ viewer_resolution: '1280x720; drop-block' });
+    expect(res.statusCode).toBe(400);
+    const body = JSON.parse(res.body);
+    expect(body.error).toBe('Validation error');
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
+
   it('accepts valid forwarded values (resolution, framerate, clock)', async () => {
     const res = await patchValues({
       pgm_resolution: '1920x1080',
       pgm_framerate: '30000/1001',
       multiview_resolution: '1280x720',
       multiview_framerate: '25',
+      viewer_resolution: '1280x720',
       clock: 'ntp',
     });
+    expect(res.statusCode).toBe(200);
+    expect(mockInsert).toHaveBeenCalledOnce();
+  });
+
+  it('accepts an empty viewer_resolution (treated as "use default cap")', async () => {
+    const res = await patchValues({ viewer_resolution: '' });
     expect(res.statusCode).toBe(200);
     expect(mockInsert).toHaveBeenCalledOnce();
   });
