@@ -55,11 +55,13 @@ let patchRejected: Record<string, { reason: string; current: unknown }> = {};
 // The new flow's main mute, returned with every write; undefined omits it.
 let stromMainMute: boolean | undefined = false;
 const propertyPatches: Array<Record<string, unknown>> = [];
+const pipWrites: string[] = [];
 const stromServer: Server = createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on('data', (c: Buffer) => chunks.push(c));
   req.on('end', () => {
     const url = req.url ?? '';
+    if (req.method !== 'GET' && url.includes('pip')) pipWrites.push(url);
     res.writeHead(200, { 'content-type': 'application/json' });
     if (req.method === 'GET' && /\/api\/flows\/[^/]+$/.test(url)) {
       res.end(JSON.stringify({ flow: { blocks: [{ id: 'audio-mixer-1', block_definition_id: 'builtin.mixer', properties: { num_channels: numChannels } }] } }));
@@ -84,8 +86,8 @@ await new Promise<void>((resolve) => stromServer.listen(0, '127.0.0.1', () => re
 process.env['STROM_URL'] = `http://127.0.0.1:${(stromServer.address() as AddressInfo).port}`;
 afterAll(() => stromServer.close());
 
-const { reinitConnectedControllers, clearAudioState } = await import('../ws/controller.js');
-const { subscribe, unsubscribe } = await import('../services/tally.service.js');
+const { reinitConnectedControllers, clearAudioState, clearPipState, hydratePipConfigsFromDoc } = await import('../ws/controller.js');
+const { subscribe, unsubscribe, setTally } = await import('../services/tally.service.js');
 
 const PROD = 'prod-reinit-01';
 
@@ -100,6 +102,8 @@ function activeDoc(): Record<string, unknown> {
 
 beforeEach(() => {
   propertyPatches.length = 0;
+  pipWrites.length = 0;
+  clearPipState(PROD);
   patchRejected = {};
   stromMainMute = false;
   clearAudioState(PROD); // simulate deactivate having wiped the registries
@@ -179,6 +183,38 @@ describe('reinitConnectedControllers', () => {
       // and reset channels the operator may have since changed.
       await reinitConnectedControllers(PROD);
       expect(propertyPatches).toHaveLength(1);
+    } finally {
+      unsubscribe(PROD, sock as never);
+    }
+  });
+
+  it('sends a socket that stayed open the tally and the saved PiP layout, and restores it in Strom', async () => {
+    const layout = [{ bg: 'video_in_1', zones: [], transforms: {} }];
+    productionDocs.set(PROD, { ...activeDoc(), mixerBlockId: 'vmix-1', pipConfigs: layout, values: { num_pips: 1 } });
+    setTally(PROD, { pgm: 'video_in_0', pvw: 'video_in_1' });
+    const sock = makeSocket();
+    subscribe(PROD, sock as never);
+    try {
+      await reinitConnectedControllers(PROD);
+
+      expect(sock.sent).toContainEqual(expect.objectContaining({ type: 'TALLY', pgm: 'video_in_0', pvw: 'video_in_1' }));
+      expect(sock.sent).toContainEqual(expect.objectContaining({ type: 'PIP_STATE', pgmPip: null, pvwPip: null, pips: layout }));
+      expect(pipWrites).toHaveLength(1);
+    } finally {
+      unsubscribe(PROD, sock as never);
+    }
+  });
+
+  it('writes the layout to the new flow when a connect while stopped had already loaded it', async () => {
+    const doc = { ...activeDoc(), mixerBlockId: 'vmix-1', pipConfigs: [{ bg: 'video_in_1', zones: [], transforms: {} }], values: { num_pips: 1 } };
+    productionDocs.set(PROD, doc);
+    hydratePipConfigsFromDoc(doc as never);
+    const sock = makeSocket();
+    subscribe(PROD, sock as never);
+    try {
+      await reinitConnectedControllers(PROD);
+
+      expect(pipWrites).toHaveLength(1);
     } finally {
       unsubscribe(PROD, sock as never);
     }

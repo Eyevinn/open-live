@@ -1175,8 +1175,8 @@ function relayHold(ws: WebSocket): RelayHold {
 }
 
 /**
- * Re-run first-connect audio init and restart the meter/clip relays for a
- * production that has just (re)activated with a NEW Strom flow, targeting the
+ * Resend tally and PiP state, re-run first-connect audio init and restart the
+ * meter/clip relays for a production that has just (re)activated with a NEW Strom flow, targeting the
  * controller operators that stayed connected across a deactivate→reactivate
  * cycle (issue #416).
  *
@@ -1212,6 +1212,22 @@ export async function reinitConnectedControllers(productionId: string): Promise<
   // Mark the new flow as current so a subsequent fresh connect does not treat it
   // as a pipeline change and wipe the state we are about to initialise.
   if (hasOperator) activeFlowIdByProduction.set(productionId, flowId);
+
+  // Activation resets the tally and deactivation clears the PiP state, and a
+  // socket that stayed open gets neither from a connect snapshot. As there, a
+  // watcher reads the doc's layout without caching it.
+  if (hasOperator) hydratePipConfigsFromDoc(doc);
+  broadcast(productionId, { type: 'TALLY', ...buildTallyPayload(productionId, getTally(productionId), doc) });
+  broadcast(productionId, {
+    type: 'PIP_STATE',
+    pgmPip: pgmPipByProduction.get(productionId) ?? null,
+    pvwPip: pvwPipByProduction.get(productionId) ?? null,
+    pips: pipConfigsByProduction.get(productionId) ?? pipConfigsFromDoc(doc).configs ?? [],
+  });
+  // The new flow's slots are empty even when the cache was already warm: a
+  // connect while the production was stopped fills it and writes nothing.
+  const cachedPipConfigs = hasOperator ? pipConfigsByProduction.get(productionId) : undefined;
+  if (cachedPipConfigs) await pushPipConfigsToStrom(doc, cachedPipConfigs);
 
   try {
     const strom = await makeStromClient();
@@ -1371,6 +1387,29 @@ export function hydratePipConfigsFromDoc(doc: ProductionDoc): PipConfig[] | null
   const { configs, persisted } = pipConfigsFromDoc(doc)
   if (configs) pipConfigsByProduction.set(doc._id, configs)
   return persisted ? configs : null
+}
+
+/** Writes a restored PiP layout into the flow's mixer (issue #177). */
+async function pushPipConfigsToStrom(doc: ProductionDoc, configs: PipConfig[]): Promise<void> {
+  const { stromFlowId: flowId, mixerBlockId } = doc
+  if (!flowId || !mixerBlockId) return
+  try {
+    const strom = await makeStromClient()
+    for (let i = 0; i < configs.length; i++) {
+      const cfg = configs[i]
+      // Skip empty slots — nothing to restore.
+      if (!cfg || (cfg.bg === null && cfg.zones.length === 0)) continue
+      await strom.mixer.updatePipConfig(flowId, mixerBlockId, i, {
+        // Persisted PiP layout is in STORED pad space — translate to COMPACT
+        // Strom pads for the re-push (issue #463).
+        bg: pipBgToStromPad(cfg.bg, doc.mixerInputMap),
+        zones: remapZonesToStromPads(cfg.zones, doc.mixerInputMap),
+        transforms: cfg.transforms,
+      }).catch((err) => console.warn('[controller] restore pipConfig error:', err))
+    }
+  } catch (err) {
+    console.warn('[controller] restore pipConfigs to Strom error:', err)
+  }
 }
 
 /** The PiP layout the doc implies, without touching the cache. */
@@ -3729,27 +3768,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       // On the first connect after (re)activation, Strom's PiP slots start empty
       // (flow-generator only sets num_pips). Re-push any restored persisted layout
       // to Strom so what the operator saved is actually rendered (issue #177).
-      if (restoredPipConfigs && connectDoc?.stromFlowId && connectDoc.mixerBlockId) {
-        try {
-          const strom = await makeStromClient();
-          const flowId = connectDoc.stromFlowId;
-          const mixerBlockId = connectDoc.mixerBlockId;
-          for (let i = 0; i < restoredPipConfigs.length; i++) {
-            const cfg = restoredPipConfigs[i];
-            // Skip empty slots — nothing to restore.
-            if (!cfg || (cfg.bg === null && cfg.zones.length === 0)) continue;
-            await strom.mixer.updatePipConfig(flowId, mixerBlockId, i, {
-              // Persisted PiP layout is in STORED pad space — translate to COMPACT
-              // Strom pads for the re-push (issue #463).
-              bg: pipBgToStromPad(cfg.bg, connectDoc.mixerInputMap),
-              zones: remapZonesToStromPads(cfg.zones, connectDoc.mixerInputMap),
-              transforms: cfg.transforms,
-            }).catch((err) => console.warn('[controller] restore pipConfig error:', err));
-          }
-        } catch (err) {
-          console.warn('[controller] restore pipConfigs to Strom error:', err);
-        }
-      }
+      if (restoredPipConfigs && connectDoc) await pushPipConfigsToStrom(connectDoc, restoredPipConfigs);
 
       const cachedDskLayers = dskLayersByProduction.get(id);
       if (cachedDskLayers) {
