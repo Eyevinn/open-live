@@ -254,3 +254,170 @@ describe('flow-generator — Enc PGM only when an output uses it (#684)', () => 
     expect(links.some((l) => l['from'] === `${encPgmId}:encoded_out`)).toBe(true);
   });
 });
+
+describe('flow-generator — Enc PGM codec and quality_preset', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('leaves Enc PGM properties unchanged when pgm_codec and pgm_quality_preset are unset', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }]);
+
+    const res = await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    const encPgmProps = byName(blocks, 'Enc PGM')!['properties'] as Block;
+    expect(encPgmProps['codec']).toBeUndefined();
+    expect(encPgmProps['quality_preset']).toBeUndefined();
+    expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
+  });
+
+  it('applies pgm_codec and pgm_quality_preset to Enc PGM only, leaving Enc View and Enc MV untouched', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_codec: 'h265',
+      pgm_quality_preset: 'medium',
+    });
+
+    const res = await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-srt-11112222', type: 'output', outputType: 'mpegtssrt', name: 'SRT Out', url: 'srt://example:6000', createdAt: '', updatedAt: '' },
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+      { _id: 'output-whep-def67890', type: 'output', outputType: whepOutput, name: 'Viewers', createdAt: '', updatedAt: '' },
+    ] as never);
+
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    const encPgmProps = byName(blocks, 'Enc PGM')!['properties'] as Block;
+    const encViewProps = byName(blocks, 'Enc View')!['properties'] as Block;
+    const encMvProps = byName(blocks, 'Enc MV')!['properties'] as Block;
+
+    expect(encPgmProps['codec']).toBe('h265');
+    expect(encPgmProps['quality_preset']).toBe('medium');
+    expect(encViewProps['codec']).toBeUndefined();
+    expect(encViewProps['quality_preset']).toBeUndefined();
+    expect(encMvProps['codec']).toBeUndefined();
+    expect(encMvProps['quality_preset']).toBeUndefined();
+    expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
+  });
+
+  it('falls back to H.264 with a warning when pgm_codec=h265 and an RTMP output is wired', async () => {
+    process.env['RTMP_CREDENTIALS_KEY'] = Buffer.alloc(32, 7).toString('base64');
+    const { encryptStreamKey } = await import('../lib/rtmp-credentials-crypto.js');
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_codec: 'h265',
+      pgm_quality_preset: 'fast',
+    });
+
+    const res = await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      {
+        _id: 'output-rtmp-aaaa1111',
+        type: 'output',
+        outputType: 'rtmp',
+        name: 'YouTube',
+        rtmp: { platform: 'youtube', ingestUrl: 'rtmp://a.rtmp.youtube.com/live2', streamKeyEnc: encryptStreamKey('yt-key-123456') },
+        createdAt: '',
+        updatedAt: '',
+      },
+    ] as never);
+
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    const encPgmProps = byName(blocks, 'Enc PGM')!['properties'] as Block;
+    expect(encPgmProps['codec']).toBeUndefined();
+    expect(encPgmProps['quality_preset']).toBe('fast');
+    expect(res.warnings).toContainEqual(
+      expect.objectContaining({
+        type: 'pgm-codec-not-applied',
+        requestedCodec: 'h265',
+        appliedCodec: 'h264',
+        reason: 'rtmp-requires-h264',
+      }),
+    );
+  });
+
+  it('normalizes whitespace and case for pgm_codec and pgm_quality_preset', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_codec: ' H265 ',
+      pgm_quality_preset: ' MEDIUM ',
+    });
+
+    await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    const encPgmProps = byName(blocks, 'Enc PGM')!['properties'] as Block;
+    expect(encPgmProps['codec']).toBe('h265');
+    expect(encPgmProps['quality_preset']).toBe('medium');
+  });
+
+  it('applies explicit pgm_codec=h264 cleanly without warnings', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_codec: 'h264',
+    });
+
+    const res = await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    const encPgmProps = byName(blocks, 'Enc PGM')!['properties'] as Block;
+    expect(encPgmProps['codec']).toBe('h264');
+    expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
+  });
+
+  it.each([
+    ['empty strings', { pgm_codec: '', pgm_quality_preset: '' }],
+    ['whitespace-only strings', { pgm_codec: '   ', pgm_quality_preset: '   ' }],
+    ['unknown enum values', { pgm_codec: 'av1', pgm_quality_preset: 'placebo' }],
+    ['non-string values', { pgm_codec: 265, pgm_quality_preset: true }],
+  ])('ignores %s without setting Enc PGM codec or quality_preset', async (_label, values) => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], values);
+
+    const res = await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rec-abc12345', type: 'output', outputType: recordingOutput, name: 'VOD', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    const encPgmProps = byName(blocks, 'Enc PGM')!['properties'] as Block;
+    expect(encPgmProps['codec']).toBeUndefined();
+    expect(encPgmProps['quality_preset']).toBeUndefined();
+    expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
+  });
+
+  it('emits no warning when pgm_codec=h265 and Enc PGM is dropped because no program outputs are assigned', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_codec: 'h265',
+      pgm_quality_preset: 'medium',
+    });
+
+    const res = await activateStromFlow(production as never, strom as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    expect(byName(blocks, 'Enc PGM')).toBeUndefined();
+    expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
+  });
+
+  it('applies pgm_codec=h265 when an unconfigured RTMP output is skipped alongside an SRT output', async () => {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {
+      pgm_codec: 'h265',
+    });
+
+    const res = await activateStromFlow(production as never, strom as never, 'http://localhost:7000', [
+      { _id: 'output-rtmp-empty000', type: 'output', outputType: 'rtmp', name: 'Unconfigured RTMP', createdAt: '', updatedAt: '' },
+      { _id: 'output-srt-11112222', type: 'output', outputType: 'mpegtssrt', name: 'SRT Out', url: 'srt://example:6000', createdAt: '', updatedAt: '' },
+    ] as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Block[];
+    expect(blocks.some((b) => b['block_definition_id'] === 'builtin.rtmp_output')).toBe(false);
+    expect((byName(blocks, 'Enc PGM')!['properties'] as Block)['codec']).toBe('h265');
+    expect(res.warnings.filter((w) => w.type === 'pgm-codec-not-applied')).toEqual([]);
+  });
+});

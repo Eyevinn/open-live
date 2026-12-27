@@ -1311,7 +1311,27 @@ export type ActivationWarning =
    * Sources chosen in the `tams` assignment's `feeds` that were left out
    * (OL-82 spec §5.2). `mixerInputs` are the pads concerned.
    */
-  | { type: 'tams-capture-skipped'; reason: 'capped' | 'not-in-flow'; sourceIds: string[]; mixerInputs: string[]; message: string };
+  | { type: 'tams-capture-skipped'; reason: 'capped' | 'not-in-flow'; sourceIds: string[]; mixerInputs: string[]; message: string }
+  /**
+   * `pgm_codec` requested a codec (e.g. `h265`) incompatible with an assigned
+   * output (`rtmp` requires H.264 in FLV), so `Enc PGM` fell back to H.264 to
+   * keep the broadcast on air.
+   */
+  | {
+      type: 'pgm-codec-not-applied';
+      requestedCodec: string;
+      appliedCodec: 'h264';
+      reason: 'rtmp-requires-h264';
+      message: string;
+    };
+
+/** Allowed `production.values.pgm_codec` values forwarded to `Enc PGM`. */
+export const PGM_CODECS = ['h264', 'h265'] as const;
+export type PgmCodec = (typeof PGM_CODECS)[number];
+
+/** Allowed `production.values.pgm_quality_preset` values forwarded to `Enc PGM`. */
+export const PGM_QUALITY_PRESETS = ['ultrafast', 'fast', 'medium', 'slow', 'veryslow'] as const;
+export type PgmQualityPreset = (typeof PGM_QUALITY_PRESETS)[number];
 
 /** Why TAMS capture is not built for a broadcast (`tams-capture-unavailable`, spec §4.4). */
 export type TamsCaptureUnavailableReason =
