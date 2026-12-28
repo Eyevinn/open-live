@@ -47,6 +47,7 @@ import { clearProductionWhipIngest } from '../services/whip-ingest-relay.js';
 import { buildProductionStatusEvent, deriveOutputSnapshot, stoppedStatus, type OutputStatusEntry } from '../lib/production-health.js';
 import { settleOnStop, preserveGpuUsageOnDelete } from '../services/gpu-usage.js';
 import { checkProductionStartAllowed } from '../services/production-gate.js';
+import { resolveOffsetBlockIdsByName } from '../lib/offset-block-names.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -231,12 +232,14 @@ export async function mutateProductionDoc(
  */
 export function toProductionView<T extends ProductionDoc>(
   doc: T,
-): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[] } {
+): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors' | 'sourceAudioTamsOffsetBlockIds'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[] } {
   // `outputBlocks` is internal (block ids, issue #701, spec output-failure-reporting.md
   // §4.1); `outputErrors` is derived below from flow-health, never echoed from the doc.
   const {
     activatedAt: _activatedAt, gpuHours: _gpuHours, tamsCredentialKeys: _tamsCredentialKeys,
-    outputBlocks: _outputBlocks, outputErrors: _storedOutputErrors, ...rest
+    outputBlocks: _outputBlocks, outputErrors: _storedOutputErrors,
+    // OL-105: TAMS audio offset block ids are internal (spec §6).
+    sourceAudioTamsOffsetBlockIds: _sourceAudioTamsOffsetBlockIds, ...rest
   } = doc;
   // Output parts of the running activation that reported a pipeline error (#701, spec §3.3):
   // present only while `active` and at least one part errored.
@@ -331,6 +334,7 @@ function deactivatedDoc(
     sourceOffsetBlockIds: undefined,
     sourceAudioOffsetBlockIds: undefined,
     sourceAudioTrackOffsetBlockIds: undefined,
+    sourceAudioTamsOffsetBlockIds: undefined,
     clipPlayerBlockIds: undefined,
     mixerInputMap: undefined,
     whepEndpoint: undefined,
@@ -1056,6 +1060,8 @@ async function runActivationFlow(
       ...(Object.keys(activation.sourceAudioOffsetBlockIds).length > 0 && { sourceAudioOffsetBlockIds: activation.sourceAudioOffsetBlockIds }),
       // Always written, as undefined without multi-track sources, so a stale map never leaks into this run.
       sourceAudioTrackOffsetBlockIds: Object.keys(activation.sourceAudioTrackOffsetBlockIds ?? {}).length > 0 ? activation.sourceAudioTrackOffsetBlockIds : undefined,
+      // OL-105: always written, as undefined without a passthrough input, so a stale map never leaks into this run.
+      sourceAudioTamsOffsetBlockIds: Object.keys(activation.sourceAudioTamsOffsetBlockIds ?? {}).length > 0 ? activation.sourceAudioTamsOffsetBlockIds : undefined,
       ...(Object.keys(activation.clipPlayerBlockIds).length > 0 && { clipPlayerBlockIds: activation.clipPlayerBlockIds }),
       ...(activation.returnBuses.length > 0 && { returnBuses: activation.returnBuses }),
       ...(Object.keys(activation.mixerInputMap).length > 0 && { mixerInputMap: activation.mixerInputMap }),
@@ -1113,48 +1119,23 @@ async function runActivationFlow(
         // Strategy: find all builtin.time_offset blocks and match their names to mixerInputs.
         // The flow generator names them "Offset V{padIndex}" where padIndex maps to video_in_{N},
         // so this is reliable without needing flow.links (which may be absent in the GET response).
-        const runningOffsetBlocks = (flow.blocks ?? []).filter(
-          (b) => b.block_definition_id === 'builtin.time_offset',
-        );
-        if (runningOffsetBlocks.length > 0) {
-          const resolvedOffsetBlockIds: Record<string, string> = {};
-          const resolvedAudioOffsetBlockIds: Record<string, string> = {};
-          // "Offset A{N}.{p}" → track position p (>= 1) of video_in_{N} (issue #681)
-          const resolvedTrackOffsetBlocks: Array<{ mixerInput: string; position: number; id: string }> = [];
-          for (const offsetBlock of runningOffsetBlocks) {
-            if (!offsetBlock.id) continue;
-            // "Offset V{N}" → video_in_{N}
-            const videoMatch = /^Offset V(\d+)$/.exec(offsetBlock.name ?? '');
-            if (videoMatch) {
-              resolvedOffsetBlockIds[`video_in_${videoMatch[1]}`] = offsetBlock.id;
-              continue;
-            }
-            // "Offset A{N}" → video_in_{N} (audio delay, keyed by the same mixerInput)
-            const audioMatch = /^Offset A(\d+)$/.exec(offsetBlock.name ?? '');
-            if (audioMatch) {
-              resolvedAudioOffsetBlockIds[`video_in_${audioMatch[1]}`] = offsetBlock.id;
-              continue;
-            }
-            const trackMatch = /^Offset A(\d+)\.(\d+)$/.exec(offsetBlock.name ?? '');
-            if (trackMatch) {
-              resolvedTrackOffsetBlocks.push({ mixerInput: `video_in_${trackMatch[1]}`, position: parseInt(trackMatch[2], 10), id: offsetBlock.id });
-            }
-          }
-          if (resolvedTrackOffsetBlocks.length > 0) {
-            const resolvedTrackOffsetBlockIds: Record<string, string[]> = {};
-            for (const b of resolvedTrackOffsetBlocks.sort((x, y) => x.position - y.position)) {
-              (resolvedTrackOffsetBlockIds[b.mixerInput] ??= []).push(b.id);
-            }
-            activation.sourceAudioTrackOffsetBlockIds = resolvedTrackOffsetBlockIds;
-          }
-          if (Object.keys(resolvedOffsetBlockIds).length > 0) {
-            activation.sourceOffsetBlockIds = resolvedOffsetBlockIds;
-            log.info({ productionId, resolvedOffsetBlockIds }, 'Re-resolved sourceOffsetBlockIds from running flow');
-          }
-          if (Object.keys(resolvedAudioOffsetBlockIds).length > 0) {
-            activation.sourceAudioOffsetBlockIds = resolvedAudioOffsetBlockIds;
-            log.info({ productionId, resolvedAudioOffsetBlockIds }, 'Re-resolved sourceAudioOffsetBlockIds from running flow');
-          }
+        // `TAMS Offset A{N}[.{p}]` names the TAMS passthrough offsets (OL-105 §6).
+        const resolved = resolveOffsetBlockIdsByName(flow.blocks ?? []);
+        if (Object.keys(resolved.audioTams).length > 0) {
+          activation.sourceAudioTamsOffsetBlockIds = resolved.audioTams;
+        }
+        if (Object.keys(resolved.audioTracks).length > 0) {
+          activation.sourceAudioTrackOffsetBlockIds = resolved.audioTracks;
+        }
+        if (Object.keys(resolved.video).length > 0) {
+          const resolvedOffsetBlockIds = resolved.video;
+          activation.sourceOffsetBlockIds = resolvedOffsetBlockIds;
+          log.info({ productionId, resolvedOffsetBlockIds }, 'Re-resolved sourceOffsetBlockIds from running flow');
+        }
+        if (Object.keys(resolved.audio).length > 0) {
+          const resolvedAudioOffsetBlockIds = resolved.audio;
+          activation.sourceAudioOffsetBlockIds = resolvedAudioOffsetBlockIds;
+          log.info({ productionId, resolvedAudioOffsetBlockIds }, 'Re-resolved sourceAudioOffsetBlockIds from running flow');
         }
 
         // Step 4: Retrieve WHEP multiview endpoint
@@ -1264,6 +1245,7 @@ async function runActivationFlow(
           ...(Object.keys(activation.sourceOffsetBlockIds).length > 0 && { sourceOffsetBlockIds: activation.sourceOffsetBlockIds }),
           ...(Object.keys(activation.sourceAudioOffsetBlockIds).length > 0 && { sourceAudioOffsetBlockIds: activation.sourceAudioOffsetBlockIds }),
           ...(Object.keys(activation.sourceAudioTrackOffsetBlockIds ?? {}).length > 0 && { sourceAudioTrackOffsetBlockIds: activation.sourceAudioTrackOffsetBlockIds }),
+          ...(Object.keys(activation.sourceAudioTamsOffsetBlockIds ?? {}).length > 0 && { sourceAudioTamsOffsetBlockIds: activation.sourceAudioTamsOffsetBlockIds }),
           ...(Object.keys(activation.clipPlayerBlockIds).length > 0 && { clipPlayerBlockIds: activation.clipPlayerBlockIds }),
         });
 

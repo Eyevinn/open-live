@@ -7,7 +7,7 @@
 `e96fdbc4`), Eyevinn/strom#1900 (step 1: AAC as it arrived stays in time with the picture),
 Eyevinn/strom#1701 (AAC encoder delay compensation), Eyevinn/strom#1350, #681, #682 (multi-track
 capture)
-**Status**: Proposed. Implementation follows the ticket list in §13 once `team-lead` passes the gate.
+**Status**: Approved (PR #740). T2 (open-live side) implemented; T1 (Strom) and T3 (beta measurement) pending.
 
 Sources read for this spec (2026-12-28): Eyevinn/open-live `7d98b70` (`src/lib/tams-flow.ts`,
 `src/lib/flow-generator.ts`, `src/lib/tams-capture.ts`, `src/ws/controller.ts`,

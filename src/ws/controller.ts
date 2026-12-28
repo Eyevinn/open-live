@@ -3371,10 +3371,13 @@ export async function handleMessage(
       } else if (!doc.sourceAudioOffsetBlockIds?.[mixerInput]) {
         console.warn(`[controller] SOURCE_AUDIO_OFFSET_SET: no audio offset block for ${mixerInput} — re-activate production to pick up time_offset blocks`);
       } else {
-        // All tracks of a multi-track source share the source's offset (issue #681).
+        // All tracks of a multi-track source share the source's offset (issue
+        // #681), and so do the TAMS offset blocks of an input that records its
+        // sound from the encoded outputs (OL-105 D2): main, tracks, TAMS.
         const offsetBlockIds = [
           doc.sourceAudioOffsetBlockIds[mixerInput],
           ...(doc.sourceAudioTrackOffsetBlockIds?.[mixerInput] ?? []),
+          ...(doc.sourceAudioTamsOffsetBlockIds?.[mixerInput] ?? []),
         ];
         const flowId = doc.stromFlowId;
         const debounceKey = `${productionId}:audio-offset:${mixerInput}`;
@@ -3382,16 +3385,23 @@ export async function handleMessage(
         if (prev) clearTimeout(prev);
         pendingVolume.set(debounceKey, setTimeout(async () => {
           pendingVolume.delete(debounceKey);
+          let s: Awaited<ReturnType<typeof makeStromClient>>;
           try {
-            const s = await makeStromClient();
-            for (const offsetBlockId of offsetBlockIds) {
+            s = await makeStromClient();
+          } catch (err) {
+            console.warn(`[controller] SOURCE_AUDIO_OFFSET_SET error (${mixerInput}):`, String(err));
+            return;
+          }
+          // One try per block (OL-105 §4.4): a failed block does not stop the others.
+          for (const offsetBlockId of offsetBlockIds) {
+            try {
               await s.properties.updateElement(flowId, `${offsetBlockId}:offset_identity`, {
                 property_name: 'offset_ms',
                 value: offsetMs,
               });
+            } catch (err) {
+              console.warn(`[controller] SOURCE_AUDIO_OFFSET_SET error (${mixerInput}, ${offsetBlockId}):`, String(err));
             }
-          } catch (err) {
-            console.warn(`[controller] SOURCE_AUDIO_OFFSET_SET error (${mixerInput}):`, String(err));
           }
         }, 150));
       }

@@ -478,7 +478,9 @@ write now. Not the minimum: 200 ms stays an opt-in.
   output stored with `container: mp4` writes MPEG-TS from its next activation. The API accepts and
   ignores the two fields for one release (with `warnings` in the response), then refuses them.
 - **[A20]** Camera sound recorded as it arrives (OL-105, Eyevinn/open-live#732, 2026-12-28). Contract
-  in `docs/specs/ol-105-tams-audio-passthrough.md`. Amends Decision 5 ("audio via `builtin.audioenc`")
+  in `docs/specs/ol-105-tams-audio-passthrough.md`. **Implemented** in open-live (spec ticket T2,
+  capability-gated: inactive until Strom exposes `encoded_audio_codec`, ticket T1); the beta
+  measurement (T3) is pending. Amends Decision 5 ("audio via `builtin.audioenc`")
   for captured SRT inputs only; Decision 4 (taps after the offset) holds through an offset of its own:
   1. Where: a captured input whose source is `srt`, has an audio branch, on a Strom whose
      `builtin.mpegtssrt_input` exposes `encoded_audio_outputs` (Eyevinn/strom#1956, `e96fdbc4`) **and**
