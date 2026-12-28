@@ -299,7 +299,7 @@ operator from `req.query.mode`. Fastify's default querystring parser (node `quer
 **no** case-folding or bracket-array expansion, so `?Mode=watch` parses to the key `Mode` and
 `?mode[]=watch` to the literal key `mode[]` — neither populates `req.query.mode`. Left alone, a
 passive client (e.g. a tally logger) that typo'd the key silently opens as an **operator** and
-runs the first-connect audio-mixer reset (#424). The route therefore rejects any query key that
+runs the first-connect Strom writes (#424). The route therefore rejects any query key that
 is confusable with `mode` — a case variant or array-bracket form, matched by
 `/^mode(\[.*\])?$/i` with the exact `mode` key excluded — with an `ERROR` frame + WS close 1008,
 *before* the unknown-value check. Deliberately **not** `additionalProperties:false`: genuinely
@@ -339,9 +339,8 @@ the construct key is persisted on `ProductionDoc.audioProcessing` and applied by
 `flow-generator.ts` at **build** time (`buildStromPropsFromStore`), so HPF on/off **takes effect on
 next activation** — documented as such in the contract. The HPF *cutoff* (`chN_hpf_freq`) is live.
 
-Related: the connect-time mixer reset (`src/ws/controller.ts`, first-connect init) only writes
-`chN_fader`/`chN_mute`/`chN_to_main`/`main_fader` — it never touches processing keys, so persisted
-processing is **naturally excluded** from the reset. On first connect it is **re-applied** (live
+Related: the first operator connect reads faders and routing from Strom and writes neither
+(`adoptAudioState`, `src/ws/controller.ts`). Persisted processing is then **re-applied** (live
 keys only) and `AUDIO_PROC_STATE` is replayed for each stored stage. Ranges mirror Strom exactly
 (cross-checked against `frontend/src/mixer/detail.rs` slider ranges, not just the backend
 descriptions, which round e.g. attack to `0-200` where the UI enforces `0.1-200`).
