@@ -90,6 +90,19 @@ export function stromHasTamsCapture(blocks: readonly BlockDefinition[] | null): 
   return names.has('segment_duration_ms') && names.has('tams_key');
 }
 
+/**
+ * OL-105 (spec ol-105-tams-audio-passthrough.md §4.1, ADR-015 A20):
+ * builtin.mpegtssrt_input can give out AAC-LC 48 kHz on audio_enc_out_k, i.e.
+ * it exposes both `encoded_audio_outputs` (strom#1956) and
+ * `encoded_audio_codec` (the AAC guarantee, spec ticket T1). An unreadable
+ * list (`null`) answers `false`: keep encoding, like `stromMapsAudioByPid`.
+ */
+export function stromPassesTamsAudio(blocks: readonly BlockDefinition[] | null): boolean {
+  const def = blocks?.find((b) => b.id === 'builtin.mpegtssrt_input');
+  const names = new Set(def?.exposed_properties?.map((p) => p.name) ?? []);
+  return names.has('encoded_audio_outputs') && names.has('encoded_audio_codec');
+}
+
 /** `status.state` / `tamsCaptureState` (spec §3.2, §3.4). */
 export type TamsCaptureState = 'off' | 'unavailable' | 'capturing' | 'degraded';
 

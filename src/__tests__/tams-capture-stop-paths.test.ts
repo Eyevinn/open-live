@@ -187,6 +187,33 @@ describe('deactivate (both stop paths)', () => {
   });
 });
 
+describe('OL-105 TAMS audio offset block ids (spec ol-105 §6, §11.1.13)', () => {
+  const TAMS_OFFSETS = { video_in_3: ['tams-aoff-SENTINEL-0', 'tams-aoff-SENTINEL-1'] };
+
+  it('the production view of an active production does not expose sourceAudioTamsOffsetBlockIds', async () => {
+    stored = liveDoc({ sourceAudioTamsOffsetBlockIds: TAMS_OFFSETS });
+    const app = await buildServer();
+    const res = await app.inject({ method: 'GET', url: `/api/v1/productions/${PROD}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).not.toContain('sourceAudioTamsOffsetBlockIds');
+    expect(res.body).not.toContain('tams-aoff-SENTINEL');
+    await app.close();
+  });
+
+  it('explicit deactivate and the idle watchdog both clear it', async () => {
+    stored = liveDoc({ sourceAudioTamsOffsetBlockIds: TAMS_OFFSETS });
+    const app = await buildServer();
+    await app.inject({ method: 'POST', url: `/api/v1/productions/${PROD}/deactivate` });
+    expect(stored!.sourceAudioTamsOffsetBlockIds).toBeUndefined();
+    await app.close();
+
+    stored = liveDoc({ sourceAudioTamsOffsetBlockIds: TAMS_OFFSETS });
+    startTamsCaptureTracking(PROD, FLOW);
+    await deactivateProduction(PROD, log);
+    expect(stored!.sourceAudioTamsOffsetBlockIds).toBeUndefined();
+  });
+});
+
 describe('production delete (spec §6 step 3)', () => {
   it('deletes every PAT key on Strom before the doc is removed, and stops listening', async () => {
     const app = await buildServer();

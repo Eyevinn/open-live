@@ -20,6 +20,7 @@ import { config } from '../config.js';
 import { StromClient } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { discoverAudioStreams } from '../services/audio-stream-discovery.js';
+import { saveAudioStreams } from '../services/saved-audio-streams.js';
 import { isClipPlaying } from '../services/clip-state.service.js';
 
 /**
@@ -337,10 +338,24 @@ async function gatewayExists(gatewayId: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether a stored address (passphrase possibly encrypted) is the plaintext
+ * address `plain`. A stored passphrase that cannot be decrypted counts as
+ * different, so the caller errs on the side of "changed".
+ */
+function storedAddressIs(stored: string, plain: string): boolean {
+  try {
+    return decryptAddressPassphrase(stored) === plain;
+  } catch {
+    return false;
+  }
+}
+
 function toApi(doc: SourceDoc, strom?: SrtStromInfo) {
   // Strip internal-only fields: `_rev`/`type` (CouchDB bookkeeping) and
   // `authHeaderValueEnc` (the encrypted header credential — NEVER returned).
-  const { _id, _rev, type, authHeaderValueEnc, auth, ...rest } = doc;
+  // `lastAudioStreams` (issue #736) is only given by GET .../audio-streams.
+  const { _id, _rev, type, authHeaderValueEnc, auth, lastAudioStreams: _saved, ...rest } = doc;
   const api: Record<string, unknown> = {
     id: _id,
     ...rest,
@@ -644,6 +659,13 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
           return reply.status(409).send({ error: `Source audio tracks cannot be changed while in use by active production "${activeName}"; deactivate it first`, statusCode: 409 });
         }
       }
+      // The saved audio-stream list (issue #736) belongs to the feed at the
+      // old address: a new address (a passphrase change included) or stream
+      // type removes it. Addresses compare in plaintext, as the passphrase
+      // ciphertext differs on every write.
+      if (updated.streamType !== doc.streamType || (body.address !== undefined && !storedAddressIs(doc.address, body.address))) {
+        delete updated.lastAudioStreams;
+      }
       if (patchGatewayId === null) {
         delete updated.gatewayId;
       } else if (typeof patchGatewayId === 'string') {
@@ -673,6 +695,9 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
             // Unchanged and not re-submitted: keep the stored ciphertext as-is.
             const keepStored = body.address === undefined && address === effectiveAddress;
             const next: SourceDoc = { ...updated, _rev: rev, address: keepStored ? doc.address : encryptAddressPassphrase(address) };
+            // An address resolved to something new (`:0` / `auto` given a new
+            // port or id) is a new feed too (issue #736).
+            if (!keepStored && !storedAddressIs(doc.address, address)) delete next.lastAudioStreams;
             rev = (await getSourcesDb().insert(next))?.rev ?? rev;
             return {
               value: next,
@@ -736,11 +761,13 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
     return reply.send(toApi(updated));
   });
 
-  // Read-only audio-stream discovery (ADR-006 Decision 3, issue #631). The
-  // stream list is derived at read time from the live Strom flow's negotiated
-  // pad caps (`services/audio-stream-discovery.ts`), never persisted; when it
-  // cannot be read the answer is `unavailable` with the cause as `reason`.
-  // `selectedIndex` is local state and always present (absent
+  // Audio-stream discovery (ADR-006 Decision 3 and addendum, issues #631,
+  // #736). The stream list is derived at read time from the live Strom flow's
+  // negotiated pad caps (`services/audio-stream-discovery.ts`); when it cannot
+  // be read the answer is `unavailable` with the cause as `reason`. A live list
+  // is saved on the source (`services/saved-audio-streams.ts`, never failing
+  // the read), and an `unavailable` answer carries it as `saved` when there is
+  // one. `selectedIndex` is local state and always present (absent
   // audioStreamIndex => 0).
   fastify.get<{ Params: { id: string } }>('/api/v1/sources/:id/audio-streams', async (req, reply) => {
     let doc: SourceDoc;
@@ -765,10 +792,17 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       const stromToken = await getStromToken(config.stromToken).catch(() => undefined);
       return new StromClient({ baseUrl: config.stromUrl, token: stromToken });
     });
-    if (result.discovery === 'unavailable') {
-      req.log.debug({ sourceId: doc._id, reason: result.reason }, 'audio-stream discovery unavailable');
+    if (result.discovery === 'available') {
+      await saveAudioStreams(getSourcesDb(), doc, result.streams, req.log);
+      return reply.send({ selectedIndex, ...result });
     }
-    return reply.send({ selectedIndex, ...result });
+    req.log.debug({ sourceId: doc._id, reason: result.reason }, 'audio-stream discovery unavailable');
+    const saved = doc.lastAudioStreams;
+    return reply.send({
+      selectedIndex,
+      ...result,
+      ...(saved ? { saved: { streams: saved.streams, readAt: saved.readAt } } : {}),
+    });
   });
 
   // Design-C interactive-login provisioning — GATED. Stock upstream cefsrc has

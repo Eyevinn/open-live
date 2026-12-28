@@ -223,8 +223,33 @@ export interface SourceDoc {
    * defaulted-absent — every existing source stays valid unchanged.
    */
   gatewayId?: string;
+  /**
+   * The audio streams this source had when it was last live (issue #736,
+   * OL-120 step 1; ADR-006 addendum), saved whenever live discovery
+   * (`GET /api/v1/sources/:id/audio-streams`) answers `available` with a list
+   * different from this one. Given back, marked as saved, while the source is
+   * not live. Internal: never part of the source representation. Removed when
+   * a PATCH changes `address` or `streamType`. Additive, no migration: absent
+   * => nothing saved.
+   */
+  lastAudioStreams?: SavedAudioStreams;
   createdAt: string;
   updatedAt: string;
+}
+
+/** One saved audio stream: the same shape live discovery reports. */
+export interface SavedAudioStream {
+  /** 0-based audio-stream index, the `audioStreamIndex` numbering. */
+  index: number;
+  /** Channel count from the decoded caps; absent when the caps did not state it. */
+  channels?: number;
+}
+
+/** A source's saved audio-stream list and when it was read from the live flow. */
+export interface SavedAudioStreams {
+  streams: SavedAudioStream[];
+  /** ISO 8601 time the list was read (it is re-saved only when it changes). */
+  readAt: string;
 }
 
 // --------------- Gateway types (issue #263, OL-5 Studio Gateways Phase 1) ---------------
@@ -1497,6 +1522,14 @@ export interface ProductionDoc {
    * lipsync offset. Set on activate, cleared on deactivate.
    */
   sourceAudioTrackOffsetBlockIds?: Record<string, string[]>;
+  /**
+   * Maps mixerInput → the TAMS audio time_offset block IDs of an input that
+   * records its sound to TAMS from the SRT input's encoded outputs (OL-105 D2,
+   * ADR-015 A20), in track order. They get the source's audio offset with the
+   * blocks above. INTERNAL: stripped from every production response
+   * (`toProductionView`). Set on activate, cleared on deactivate.
+   */
+  sourceAudioTamsOffsetBlockIds?: Record<string, string[]>;
   /** Maps mixerInput → media-player (builtin.media_player) block ID for clip sources — set on activate, cleared on deactivate */
   clipPlayerBlockIds?: Record<string, string>;
   /**

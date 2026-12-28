@@ -256,6 +256,13 @@ export interface TamsBuildInput {
      * exactly as before. `audio_labels` comes from {@link tamsAudioLabels}.
      */
     audioTracks?: Array<{ pad: string; stream: number; label?: string }>;
+    /**
+     * OL-105: set when this input records its sound from the SRT input's encoded
+     * outputs (spec ol-105 D3). `blockId` is the builtin.mpegtssrt_input id;
+     * `streams[p]` is the applied stream k of track p (audio_enc_out_<k>).
+     * Absent: today's encoded path.
+     */
+    encodedAudio?: { blockId: string; streams: number[] };
   }>;
   /** Layout only. */
   position: { x: number; y: number; rowHeight: number };
@@ -274,7 +281,20 @@ export interface TamsFlowParts {
    * TAMS flow's output part.
    */
   flowIds: string[][];
+  /** OL-105 D4: properties merged into existing blocks, only in createFlow(true). */
+  inputProperties: Record<string, Record<string, unknown>>;
+  /** OL-105 D2: per mixerInput, the TAMS audio time_offset block ids, track order. */
+  audioOffsetBlockIds: Record<string, string[]>;
 }
+
+/**
+ * The properties a passthrough input's builtin.mpegtssrt_input gets (OL-105
+ * §4.2): its encoded outputs on, each guaranteed AAC-LC 48 kHz by Strom (D1).
+ */
+export const TAMS_ENCODED_AUDIO_INPUT_PROPERTIES = {
+  encoded_audio_outputs: true,
+  encoded_audio_codec: 'aac',
+} as const;
 
 function outputProperties(
   input: TamsBuildInput,
@@ -310,7 +330,9 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
   const sfx = input.endpointSuffix;
   const gop = tamsKeyframeInterval(input.segmentMs, parseFramerate(input.pgmFramerate));
   const venc = { codec: 'h264', bitrate: input.videoBitrateKbps, keyframe_interval: gop };
-  const parts: TamsFlowParts = { blocks: [], elements: [], links: [], flows: [], flowIds: [] };
+  const parts: TamsFlowParts = {
+    blocks: [], elements: [], links: [], flows: [], flowIds: [], inputProperties: {}, audioOffsetBlockIds: {},
+  };
   const { x, rowHeight } = input.position;
   let y = input.position.y;
 
@@ -400,7 +422,38 @@ export function buildTamsBlocks(input: TamsBuildInput): TamsFlowParts {
     const multiTrack = hasAudio && inp.audioTracks !== undefined && inp.audioTracks.length > 1
       ? inp.audioTracks
       : null;
-    if (multiTrack) {
+    // OL-105 (spec §5.2): a passthrough input records each track from the
+    // SRT input's audio_enc_out_<k>, through its own TAMS time_offset block
+    // (lipsync, D2) and the leaky queue, with no audio encoder.
+    const trackCount = multiTrack ? multiTrack.length : hasAudio ? 1 : 0;
+    const encoded = hasAudio && inp.encodedAudio && inp.encodedAudio.streams.length >= trackCount
+      ? inp.encodedAudio
+      : null;
+    if (encoded) {
+      const offsetIds: string[] = [];
+      for (let p = 0; p < trackCount; p++) {
+        const k = encoded.streams[p]!;
+        const trackAqId = p === 0 ? aqId : `e-tams-aq-${n}-t${p}-${sfx}`;
+        const aoffId = p === 0 ? `b-tams-aoff-${n}-${sfx}` : `b-tams-aoff-${n}-t${p}-${sfx}`;
+        ids.push(aoffId, trackAqId);
+        offsetIds.push(aoffId);
+        parts.blocks.push({
+          id: aoffId,
+          block_definition_id: 'builtin.time_offset',
+          name: p === 0 ? `TAMS Offset A${n}` : `TAMS Offset A${n}.${p}`,
+          properties: { offset_ms: 0.0 },
+          position: { x: x - 800, y: y + 60 + 40 * p },
+        });
+        parts.elements.push({ id: trackAqId, element_type: 'queue', properties: { ...LEAKY_QUEUE }, position: [x - 600, y + 60 + 40 * p] });
+        parts.links.push(
+          { from: `${encoded.blockId}:audio_enc_out_${k}`, to: `${aoffId}:in` },
+          { from: `${aoffId}:out`, to: `${trackAqId}:sink` },
+          { from: `${trackAqId}:src`, to: `${outId}:audio_in_${p}` },
+        );
+      }
+      parts.inputProperties[encoded.blockId] = { ...TAMS_ENCODED_AUDIO_INPUT_PROPERTIES };
+      parts.audioOffsetBlockIds[inp.mixerInput] = offsetIds;
+    } else if (multiTrack) {
       multiTrack.forEach((track, p) => {
         const trackAqId = p === 0 ? aqId : `e-tams-aq-${n}-t${p}-${sfx}`;
         const trackAencId = p === 0 ? aencId : `b-tams-aenc-${n}-t${p}-${sfx}`;
