@@ -11,6 +11,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import { config } from '../config.js';
 import { isDbConnected, getDb } from '../db/index.js';
 import { recordingStateMessage } from '../lib/input-recording.js';
+import { multiviewGridMessage } from '../lib/multiview-grid.js';
 import { getSubscriberCount } from './tally.service.js';
 import { clearProductionPflState } from './pfl-state.js';
 import { clearAudioState, clearPipState, clearFxState, clearClipStateForProduction } from '../ws/controller.js';
@@ -307,6 +308,8 @@ async function finishIdleStop(
   if (!stored) return;
   // Nothing records any more (OL-32, spec §2.8), before PRODUCTION_DEACTIVATED.
   broadcast(doc._id, recordingStateMessage(undefined));
+  // No multiview grid any more (OL-121, spec §2.3), before PRODUCTION_DEACTIVATED.
+  broadcast(doc._id, multiviewGridMessage(null));
   broadcast(doc._id, { type: 'PRODUCTION_DEACTIVATED', endedReason: 'idle' });
   // Emit the typed lifecycle event (spec §3). Flow is torn down, so all assigned
   // outputs derive as down.

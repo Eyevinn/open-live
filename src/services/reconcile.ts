@@ -99,6 +99,9 @@ export async function reconcileProductionStatuses(
           stromFlowId: liveFlowId,
           status: 'active',
           activatedAt: doc.activatedAt ?? new Date().toISOString(),
+          // OL-121: a grid read from another flow is not this one's; a
+          // controller connect re-reads it.
+          ...(doc.stromFlowId !== liveFlowId ? { multiviewGrid: undefined } : {}),
           updatedAt: new Date().toISOString(),
         } as ProductionDoc);
         log.info({ productionId: doc._id, stromFlowId: liveFlowId }, '[reconcile] Restored production to active');
@@ -140,6 +143,8 @@ export async function reconcileProductionStatuses(
           // Output error attribution (issue #701, spec output-failure-reporting.md §4): over with the flow.
           outputBlocks: undefined,
           outputErrors: undefined,
+          // OL-121: the multiview grid belonged to the flow that is gone.
+          multiviewGrid: undefined,
           updatedAt: new Date().toISOString(),
         } as ProductionDoc);
         log.info({ productionId: doc._id, status: nextStatus }, '[reconcile] Reset stale production');

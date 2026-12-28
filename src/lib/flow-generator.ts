@@ -1,5 +1,9 @@
 import { randomUUID } from 'crypto';
 import { PGM_CODECS, PGM_QUALITY_PRESETS } from '../db/types.js';
+import {
+  MULTIVIEW_LAYOUT_NOT_APPLIED_MESSAGE, STROM_MULTIVIEW_LAYOUT_PROPERTY, STROM_MULTIVIEW_LAYOUT_VALUE,
+  requestedMultiviewLayout, stromHasMultiviewLayout, type MultiviewBuild,
+} from './multiview-grid.js';
 import type {
   ProductionDoc, SourceDoc, GraphicDoc, OutputDoc, ClipReference, ActivationWarning, AudioStreamNotAppliedReason,
   RecorderType, ActiveInputRecording, RecordingAudioTrack, TamsCaptureRun, OutputFeeds, ProductionSourceAssignment,
@@ -129,6 +133,12 @@ export interface ActivationResult {
    * productions. Returned so the activation route can persist it on the doc.
    */
   mixerInputMap: Record<string, number>;
+  /**
+   * What the vision mixer was built with, for checking the multiview grid Strom
+   * reports (OL-121, spec multiviewer-tile-layout.md §2.5 rule 4). Undefined
+   * when the flow has no vision mixer.
+   */
+  multiviewBuild?: MultiviewBuild;
   /**
    * What TAMS capture (OL-81) this activation built (spec §4.6 step 3,
    * §5.1), persisted as `ProductionDoc.tamsCaptureRun`. Undefined when no TAMS
@@ -646,11 +656,35 @@ export async function activateStromFlow(
   // Total aux buses the mixer must allocate: crew buses + one per return.
   const totalAuxBuses = numCrewAuxBuses + numReturnBuses;
 
+  // Multiview tile layout (OL-121, spec multiviewer-tile-layout.md §2.5 rules
+  // 1-2). Standard sends nothing, so its flow is unchanged. Large is sent when
+  // Strom offers it, or when its block list cannot be read (Strom ignores an
+  // unknown block property, issue #612); a list that proves the layout is
+  // missing keeps the standard layout and reports it.
+  const multiviewLayoutWarnings: ActivationWarning[] = [];
+  let multiviewLayout = requestedMultiviewLayout(production.values);
+  if (multiviewLayout === 'large') {
+    const blocks = await getStromBlocks();
+    if (blocks !== null && !stromHasMultiviewLayout(blocks)) {
+      multiviewLayout = 'standard';
+      multiviewLayoutWarnings.push({
+        type: 'multiview-layout-not-applied',
+        requestedLayout: 'large',
+        appliedLayout: 'standard',
+        reason: 'strom-capability-missing',
+        message: MULTIVIEW_LAYOUT_NOT_APPLIED_MESSAGE,
+      });
+    }
+  }
+
   for (const block of flow.blocks) {
     const b = block as Record<string, unknown>;
     const props = (b['properties'] ?? {}) as Record<string, unknown>;
 
     if (b['block_definition_id'] === 'builtin.vision_mixer') {
+      if (multiviewLayout === 'large') {
+        props[STROM_MULTIVIEW_LAYOUT_PROPERTY] = STROM_MULTIVIEW_LAYOUT_VALUE.large;
+      }
       props['pgm_resolution'] = pgmResolution;
       // num_inputs and input labels are set after source assignment is known (see below).
       props['pgm_framerate'] = pgmFramerate;
@@ -957,6 +991,7 @@ export async function activateStromFlow(
   // The label each input's multiviewer tile shows, by stored mixerInput — an
   // input recording's `sourceName` snapshot (OL-32, spec §3.1).
   const multiviewLabels = new Map<string, string>();
+  let multiviewBuild: MultiviewBuild | undefined;
   if (mixerBlock && mixerBlockId) {
     // Strom accepts any integer 2–16 (strom#488), so use the exact compacted count
     // clamped to [MIN_NUM_INPUTS=2, MAX_NUM_INPUTS=16]. Do NOT round up to an even
@@ -971,7 +1006,9 @@ export async function activateStromFlow(
     // num_pips: 0–4 (Strom MAX_NUM_PIPS = 4, DEFAULT_NUM_PIPS = 0).
     // Taken directly from production config — validated against the max at runtime by Strom.
     const configuredPips = Number(production.values?.num_pips ?? 0);
-    props['num_pips'] = String(Math.min(4, Math.max(0, configuredPips)));
+    const numPips = Math.min(4, Math.max(0, configuredPips));
+    props['num_pips'] = String(numPips);
+    multiviewBuild = { layout: multiviewLayout, inputs: numTotalInputs, pips: numPips, mixerInputMap: { ...mixerInputMap } };
 
     // Label source inputs on the multiviewer — at the COMPACT pad the input is
     // actually wired to (issue #463), so the overlay labels line up with the real
@@ -1110,7 +1147,7 @@ export async function activateStromFlow(
   // audio track position, by mixerInput (OL-105 §5.3): what a TAMS passthrough
   // branch links audio_enc_out_<k> from. No behaviour change on its own.
   const srtAudioInputs = new Map<string, { blockId: string; streams: number[] }>();
-  const warnings: ActivationWarning[] = [...missingSourceWarnings];
+  const warnings: ActivationWarning[] = [...missingSourceWarnings, ...multiviewLayoutWarnings];
   // SRT inputs built with map_audio_by_pid (issue #591).
   const audioMapInputs: AudioMapInput[] = [];
   // Maps mixerInput → builtin.media_player block ID for 'clip' sources — returned so the
@@ -2387,6 +2424,7 @@ export async function activateStromFlow(
     returnWhepEntries,
     previewWhepEntries,
     mixerInputMap,
+    ...(multiviewBuild ? { multiviewBuild } : {}),
     ...(tamsCaptureRun ? { tamsCaptureRun } : {}),
     ...(tamsKeyRecorded ? { tamsCredentialKey: flowId } : {}),
     ...(audioMapInputs.length > 0 ? { audioMapInputs } : {}),
