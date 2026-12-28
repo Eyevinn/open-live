@@ -158,7 +158,7 @@ otherwise ignored. The inbound type union (`src/ws/controller.ts`):
 | `AFL_SET` | `elementId: string`, `enabled: boolean` | After-fade listen on a strip |
 | `AUX_SEND_SET` | `elementId: string`, `auxBus: number`, `level: number`, `enabled: boolean`, `pre?: boolean` | Set a per-channel aux send |
 | `AUX_MASTER_SET` | `auxBus: number`, `volume: number`, `muted: boolean` | Set an aux bus master fader |
-| `GRP_SEND_SET` | `elementId: string`, `grpBus: number`, `level: number`, `enabled: boolean` | Set a per-channel group send |
+| `GRP_SEND_SET` | `elementId: string`, `grpBus: number`, `level: number`, `enabled: boolean` | Set a per-channel group send (assignment). Strom gets `enabled && routed`: a muted or AFV-off-air channel keeps its send closed until it is unmuted or goes on air; the assignment itself is kept and broadcast as sent |
 | `GRP_MASTER_SET` | `grpBus: number`, `volume: number`, `muted: boolean` | Set a group bus master fader |
 | `MONITOR_SET` | `volume: number`, `muted: boolean` | Set the operator monitor bus fader |
 | `SOURCE_OFFSET_SET` | `mixerInput: string`, `offsetMs: number` | Set a per-source video time offset |
