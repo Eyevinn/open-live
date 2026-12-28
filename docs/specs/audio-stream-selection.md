@@ -219,6 +219,9 @@ v0.8.3 `backend/src/blocks/builtin/mpegtssrt_input/audio_by_pid.rs:411` relies o
 - The `streams` array is **derived, never persisted** — it reflects what the live flow / Strom
   reports at read time, so it can never go stale against the real feed (same read-time-derive
   principle `docs/specs/srt-output-address.md` §3 applies to a Strom-dependent value).
+  Since #736 (ADR-006 addendum) the last live list is also saved on the source and returned
+  as `saved: { streams, readAt }` alongside an `unavailable` answer; `streams` itself is
+  unchanged.
 - Whenever discovery is `unavailable` (most commonly: the source is not live), Studio falls
   back to a free numeric input (§5.3). The response shape is the same either way.
 

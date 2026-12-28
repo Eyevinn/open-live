@@ -2615,25 +2615,48 @@ components:
           type: array
           nullable: true
           description: >-
-            Derived at read time from the live flow's negotiated pad caps, never
-            persisted. Ordered by audio-stream index (the `audioStreamIndex`
-            numbering). `null` when discovery is unavailable.
+            Derived at read time from the live flow's negotiated pad caps.
+            Ordered by audio-stream index (the `audioStreamIndex` numbering).
+            `null` when discovery is unavailable (see `saved`).
           items:
-            type: object
-            required: [index]
-            properties:
-              index:
-                type: integer
-                minimum: 0
-              channels:
-                type: integer
-                description: Channel count of the decoded stream, when the caps state it.
-              codec:
-                type: string
-                description: Reserved; not reported yet (decoded caps do not carry it).
-              language:
-                type: string
-                description: Reserved; not reported yet (decoded caps do not carry it).
+            $ref: '#/components/schemas/DiscoveredAudioStream'
+        saved:
+          type: object
+          required: [streams, readAt]
+          description: >-
+            Present only when `discovery` is `unavailable` and the source has a
+            saved list (issue #736): the streams live discovery last reported
+            for this source. Saved whenever a live read finds a list different
+            from the saved one, so it may be stale if the feed changed since.
+            Removed when a PATCH changes the source's `address` (a passphrase
+            change included) or `streamType`. Never present on a live
+            (`available`) answer.
+          properties:
+            streams:
+              type: array
+              items:
+                $ref: '#/components/schemas/DiscoveredAudioStream'
+            readAt:
+              type: string
+              format: date-time
+              description: When the saved list was read from the live flow (it is re-saved only when it changes).
+
+    DiscoveredAudioStream:
+      type: object
+      required: [index]
+      properties:
+        index:
+          type: integer
+          minimum: 0
+        channels:
+          type: integer
+          description: Channel count of the decoded stream, when the caps state it.
+        codec:
+          type: string
+          description: Reserved; not reported yet (decoded caps do not carry it).
+        language:
+          type: string
+          description: Reserved; not reported yet (decoded caps do not carry it).
 
     Production:
       type: object
@@ -3750,6 +3773,10 @@ paths:
         `streams` (`index`, `channels`). Otherwise returns
         `discovery: unavailable`, `streams: null` and a `reason` naming the
         cause. Discovery only works while the source is live in a production.
+        A live list is saved on the source (issue #736); an `unavailable`
+        answer then also carries `saved` (`streams`, `readAt`), the list from
+        when the source was last live. Changing the source's `address` or
+        `streamType` removes the saved list.
       operationId: getSourceAudioStreams
       tags: [Sources]
       responses:
