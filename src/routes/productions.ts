@@ -47,6 +47,7 @@ import { clearProductionWhipIngest } from '../services/whip-ingest-relay.js';
 import { buildProductionStatusEvent, deriveOutputSnapshot, stoppedStatus, type OutputStatusEntry } from '../lib/production-health.js';
 import { settleOnStop, preserveGpuUsageOnDelete } from '../services/gpu-usage.js';
 import { checkProductionStartAllowed } from '../services/production-gate.js';
+import { cancelSourceChecks, clearLastCheckForSources } from '../services/source-check.js';
 import { resolveOffsetBlockIdsByName } from '../lib/offset-block-names.js';
 import { multiviewGridMessage, readMultiviewGrid, type MultiviewBuild } from '../lib/multiview-grid.js';
 
@@ -1037,6 +1038,12 @@ async function runActivationFlow(
       await recorderEventsHold.ready(RECORDER_EVENTS_READY_MS);
     }
 
+    // A source check of this production's sources yields to activation
+    // (issue #738, spec source-check.md §2.6 rule 4): status is already
+    // 'activating', so no new check can start; abort the running ones and wait
+    // (at most 5 s) until their flows are deleted, so a listener port is free.
+    await cancelSourceChecks((doc.sources ?? []).map((s) => s.sourceId), productionId, { timeoutMs: 5000, log });
+
     // Step 1: Start the Strom flow
     if (signal.aborted) return;
     // When the recorder block (if any) starts recording — the flow is created
@@ -1287,6 +1294,9 @@ async function runActivationFlow(
         });
 
         notifyProductionActivated(productionId);
+        // The sources are live now: their last check no longer applies (issue
+        // #738, spec source-check.md §3 rule 2). Best effort, not awaited.
+        void clearLastCheckForSources(getSourcesDb(), (doc.sources ?? []).map((s) => s.sourceId), log).catch(() => undefined);
         // Watch the flow for a stop on error from now on (issue #697).
         trackProductionFlow(productionId, stromFlowId);
         // Upload closed recording parts while live (issue #556). Checked and

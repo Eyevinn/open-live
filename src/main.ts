@@ -4,7 +4,10 @@ import { startFlowHealth } from './services/flow-health.js';
 import { startWhipIngestRelay, stopWhipIngestRelay } from './services/whip-ingest-relay.js';
 import { startGpuUsageSweep, stopGpuUsageSweep } from './services/gpu-usage.js';
 import { stopTamsCredentialSweep } from './services/tams-credential-sweep.js';
-import { startPortReservation, stopPortReservation } from './services/port-reservation.js';
+import { startPortReservation, stopPortReservation, deriveOwnerId } from './services/port-reservation.js';
+import { sourceChecks } from './services/source-check.js';
+import { StromClient } from './lib/strom.js';
+import { getStromToken } from './lib/strom-token.js';
 import { warmStromCapabilities } from './services/strom-capabilities.js';
 import { connectDbAndInit, startDbConnectRetry, stopDbConnectRetry } from './lib/post-connect-init.js';
 import { buildServer } from './server.js';
@@ -142,6 +145,14 @@ async function main() {
   startPortReservation(app.log);
   // Ask Strom about its capabilities (SRT modes, relays) now, so no request has to wait for it.
   warmStromCapabilities();
+  // Source checks (issue #738, spec source-check.md §2.7 layer 4): no check of
+  // this process can be running yet, so delete every check flow this instance
+  // left on Strom. Not awaited; Strom unreachable = skipped.
+  void (async () => {
+    const token = await getStromToken(config.stromToken).catch(() => undefined);
+    const strom = new StromClient({ baseUrl: config.stromUrl, token: token ?? undefined });
+    await sourceChecks.sweep(strom, deriveOwnerId(config), app.log, { all: true });
+  })().catch((err: unknown) => app.log.warn({ err }, 'source check startup sweep failed'));
   await app.listen({ port: config.port, host: '0.0.0.0' });
 
   // Graceful shutdown: release the Strom port lease so the range is free for
@@ -154,6 +165,8 @@ async function main() {
       stopWhipIngestRelay();
       stopTamsCredentialSweep();
       stopDbConnectRetry();
+      // Abort running source checks and give their flow deletes up to 3 s.
+      await sourceChecks.shutdown(3000);
       await stopPortReservation(app.log);
       await app.close();
       process.exit(0);
