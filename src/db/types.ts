@@ -233,6 +233,15 @@ export interface SourceDoc {
    * => nothing saved.
    */
   lastAudioStreams?: SavedAudioStreams;
+  /**
+   * Summary of the last on-demand source check (issue #738, spec
+   * source-check.md §3). Written after a `sending`, `waiting-for-connection`
+   * or `unreachable` check; removed when the address or stream type changes
+   * and when the source has been live since (an `available` live read, or a
+   * production with it reaching `active`). Read-only on the API; absent =>
+   * never checked (or superseded by live state).
+   */
+  lastCheck?: SourceCheckSummary;
   createdAt: string;
   updatedAt: string;
 }
@@ -243,6 +252,25 @@ export interface SavedAudioStream {
   index: number;
   /** Channel count from the decoded caps; absent when the caps did not state it. */
   channels?: number;
+}
+
+/** Picture parameters read from a source check's decoded video caps. */
+export interface SourceCheckVideo {
+  width: number;
+  height: number;
+  /** GStreamer fraction as in the caps (`"50/1"`), null when `0/1` or not stated. */
+  framerate: string | null;
+  interlaced: boolean;
+}
+
+/** What `SourceDoc.lastCheck` keeps of a source check (spec source-check.md §3). */
+export interface SourceCheckSummary {
+  result: 'sending' | 'waiting-for-connection' | 'unreachable';
+  /** Only for `unreachable`. */
+  reason?: 'no-connection' | 'no-media' | 'flow-failed' | 'strom-cannot-receive' | 'address-not-allowed' | 'passphrase-unreadable';
+  /** Only for `sending`; null = the feed has no video stream. */
+  video?: SourceCheckVideo | null;
+  checkedAt: string;
 }
 
 /** A source's saved audio-stream list and when it was read from the live flow. */

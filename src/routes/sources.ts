@@ -21,6 +21,9 @@ import { StromClient } from '../lib/strom.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { discoverAudioStreams } from '../services/audio-stream-discovery.js';
 import { saveAudioStreams } from '../services/saved-audio-streams.js';
+import { sourceChecks, persistCheckResult, clearLastCheck, type SourceCheckDeps } from '../services/source-check.js';
+import { getStromCapabilities } from '../services/strom-capabilities.js';
+import { deriveOwnerId } from '../services/port-reservation.js';
 import { isClipPlaying } from '../services/clip-state.service.js';
 
 /**
@@ -355,6 +358,7 @@ function toApi(doc: SourceDoc, strom?: SrtStromInfo) {
   // Strip internal-only fields: `_rev`/`type` (CouchDB bookkeeping) and
   // `authHeaderValueEnc` (the encrypted header credential — NEVER returned).
   // `lastAudioStreams` (issue #736) is only given by GET .../audio-streams.
+  // `lastCheck` (issue #738) is kept: read-only, it carries no secret.
   const { _id, _rev, type, authHeaderValueEnc, auth, lastAudioStreams: _saved, ...rest } = doc;
   const api: Record<string, unknown> = {
     id: _id,
@@ -416,6 +420,38 @@ function maskAuth(auth: HtmlSourceAuth, authHeaderValueEnc: string | undefined):
   }
   // profile mode: echo the server-managed profile (no secret in v1).
   return { mode: 'profile', ...(auth.profile ? { profile: auth.profile } : {}) };
+}
+
+/** The Strom/CouchDB wiring of a source check (`services/source-check.ts`). */
+function sourceCheckDeps(log: SourceCheckDeps['log']): SourceCheckDeps {
+  return {
+    strom: async () => {
+      const token = await getStromToken(config.stromToken).catch(() => undefined);
+      return new StromClient({ baseUrl: config.stromUrl, token: token ?? undefined });
+    },
+    getSource: (id) => getSourcesDb().get(id),
+    // findTrusted: operators are literals; no request value in the selector (#257).
+    // limit: CouchDB find() returns 25 docs by default.
+    findLiveProductions: async () => (await getDb().findTrusted({
+      selector: { type: 'production', status: { $in: ['active', 'activating'] } },
+      fields: ['_id', 'sources'],
+      limit: 1000,
+    })).docs as unknown as Array<Pick<ProductionDoc, '_id' | 'sources'>>,
+    getSources: async (ids) => {
+      const docs: Array<SourceDoc | null> = await Promise.all(ids.map((id) => getSourcesDb().get(id).catch((err: unknown) => {
+        if (isDocNotFoundError(err)) return null;
+        throw err;
+      })));
+      return docs.filter((d): d is SourceDoc => d !== null);
+    },
+    capabilities: () => getStromCapabilities(),
+    ownerId: deriveOwnerId(config),
+    stromUrl: config.stromUrl,
+    srtPublicHost: config.srtPublicHost,
+    windowMs: config.sourceCheckTimeoutMs,
+    maxConcurrent: config.sourceCheckMaxConcurrent,
+    log,
+  };
 }
 
 const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
@@ -663,8 +699,10 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       // old address: a new address (a passphrase change included) or stream
       // type removes it. Addresses compare in plaintext, as the passphrase
       // ciphertext differs on every write.
+      // The last source check (issue #738) is cleared by the same rule.
       if (updated.streamType !== doc.streamType || (body.address !== undefined && !storedAddressIs(doc.address, body.address))) {
         delete updated.lastAudioStreams;
+        delete updated.lastCheck;
       }
       if (patchGatewayId === null) {
         delete updated.gatewayId;
@@ -697,7 +735,10 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
             const next: SourceDoc = { ...updated, _rev: rev, address: keepStored ? doc.address : encryptAddressPassphrase(address) };
             // An address resolved to something new (`:0` / `auto` given a new
             // port or id) is a new feed too (issue #736).
-            if (!keepStored && !storedAddressIs(doc.address, address)) delete next.lastAudioStreams;
+            if (!keepStored && !storedAddressIs(doc.address, address)) {
+              delete next.lastAudioStreams;
+              delete next.lastCheck;
+            }
             rev = (await getSourcesDb().insert(next))?.rev ?? rev;
             return {
               value: next,
@@ -794,6 +835,10 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
     });
     if (result.discovery === 'available') {
       await saveAudioStreams(getSourcesDb(), doc, result.streams, req.log);
+      // The source is live: its last check no longer applies (issue #738,
+      // spec source-check.md §3). Run on every `available` answer, not only
+      // when the saved list changed.
+      if (doc.lastCheck !== undefined) await clearLastCheck(getSourcesDb(), doc, req.log);
       return reply.send({ selectedIndex, ...result });
     }
     req.log.debug({ sourceId: doc._id, reason: result.reason }, 'audio-stream discovery unavailable');
@@ -804,6 +849,24 @@ const sourcesRoutes: FastifyPluginAsync = async (fastify) => {
       ...(saved ? { saved: { streams: saved.streams, readAt: saved.readAt } } : {}),
     });
   });
+
+  // On-demand source check (issue #738, docs/specs/source-check.md, ADR-019).
+  // Opens a saved SRT source in a short-lived Strom flow for a few seconds and
+  // answers what arrived; synchronous, at most 15 s, the flow is deleted before
+  // the reply. Takes no body: the stored source is always what is checked. The
+  // result is saved as `lastCheck` after the reply is sent, never delaying it.
+  fastify.post<{ Params: { id: string } }>(
+    '/api/v1/sources/:id/check',
+    { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const outcome = await sourceChecks.check(req.params.id, sourceCheckDeps(req.log));
+      if (outcome.status !== 200) return reply.status(outcome.status).send(outcome.body);
+      req.log.info({ sourceId: req.params.id, result: outcome.body.result, durationMs: outcome.body.durationMs }, 'source check');
+      reply.send(outcome.body);
+      setImmediate(() => { void persistCheckResult(getSourcesDb(), outcome.source, outcome.body, req.log); });
+      return reply;
+    },
+  );
 
   // Design-C interactive-login provisioning — GATED. Stock upstream cefsrc has
   // no per-source isolated user-data dir (ADR-003 OQ2 → CONFIRMED-NO) and the
