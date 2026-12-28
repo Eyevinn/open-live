@@ -170,6 +170,12 @@ Constraints:
    - Audio via `builtin.audioenc` (`codec: aac`). Program writes the main mix only (`audio_labels:
      PGM`); an input writes its own audio as one track. An input with no audio branch in the flow
      gets `num_audio_tracks: 0` [A8], so no track is ever permanently empty (strom#937).
+
+     **[A20]** A captured **SRT** input on a Strom whose `builtin.mpegtssrt_input` advertises
+     `encoded_audio_outputs` and the AAC guarantee (`encoded_audio_codec: aac`, proposed Strom
+     sub-issue) records each track from `audio_enc_out_k` through its own `time_offset` block, with no
+     `builtin.audioenc`. Every other input, program, and any Strom without both properties keep
+     `builtin.audioenc`. See A20.
    - Every TAMS branch starts with a leaky queue (`leaky: downstream`, 1 s), as ISO recording.
 
 6. **Latency configuration is per production, with instance defaults.**
@@ -471,3 +477,27 @@ write now. Not the minimum: 200 ms stays an opt-in.
   program storage about 2.5 times. Program streams and the S3 program recording are unchanged. An
   output stored with `container: mp4` writes MPEG-TS from its next activation. The API accepts and
   ignores the two fields for one release (with `warnings` in the response), then refuses them.
+- **[A20]** Camera sound recorded as it arrives (OL-105, Eyevinn/open-live#732, 2026-12-28). Contract
+  in `docs/specs/ol-105-tams-audio-passthrough.md`. Amends Decision 5 ("audio via `builtin.audioenc`")
+  for captured SRT inputs only; Decision 4 (taps after the offset) holds through an offset of its own:
+  1. Where: a captured input whose source is `srt`, has an audio branch, on a Strom whose
+     `builtin.mpegtssrt_input` exposes `encoded_audio_outputs` (Eyevinn/strom#1956, `e96fdbc4`) **and**
+     `encoded_audio_codec` (new, Strom sub-issue). open-live sets both (`true`, `"aac"`) on that input
+     only, and only in the flow with TAMS blocks (the start fallback flow has neither). Env
+     `TAMS_AUDIO_PASSTHROUGH` (`auto` default, `off`) is the kill switch. Program and every other input
+     type are unchanged.
+  2. Format: with `encoded_audio_codec: aac` Strom passes a track through only if it is AAC-LC 48 kHz
+     and otherwise encodes the decoded track to AAC-LC 48 kHz, per caps, so a reconnect with another
+     codec keeps the format. Every recorded camera track therefore stays AAC-LC 48 kHz, as with
+     `builtin.audioenc`. Rejected: reading the codec after connect and rebuilding the flow (on-air
+     interruption, no codec event), a per-source opt-in (operator error gives a refused or
+     unplayable track), accepting what arrives (fails Open Replay for E-AC-3, LPCM and others).
+  3. Lipsync: each track `audio_enc_out_k -> time_offset ("TAMS Offset A<n>[.p]") -> leaky queue ->
+     audio_in_<p>`. The block ids go in a new internal `ProductionDoc.sourceAudioTamsOffsetBlockIds`,
+     and `SOURCE_AUDIO_OFFSET_SET` drives them with the source's audio offset. A pad offset shifts
+     running time, which TAMS Output segments on, so it applies to compressed buffers as to the
+     encoded path; an offset decrease on compressed sound is unproven and is measured on beta (spec
+     §11.2). If that measurement fails, the default of `TAMS_AUDIO_PASSTHROUGH` becomes `off`.
+  4. Why: 11.0 % of a core on beta for two cameras with four tracks (2026-12-27), growing with cameras
+     × tracks. Cost: turning the option on reshapes the input's decoded path (tee + per-track
+     `decodebin`), so only the inputs that save CPU get it, and on-air audio is part of the beta check.
