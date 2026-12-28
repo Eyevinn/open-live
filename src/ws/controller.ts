@@ -997,6 +997,9 @@ const monitorByProduction   = new Map<string, { volume: number; muted: boolean }
 const pgmPipByProduction    = new Map<string, number | null>()
 const pvwPipByProduction    = new Map<string, number | null>()
 const pipConfigsByProduction = new Map<string, PipConfig[]>()
+// The flow each production's cached layout was written to. A warm cache alone
+// does not mean Strom has it.
+const pipRestoredFlowByProduction = new Map<string, string>()
 
 /** productionId → per-input effects (index = mixerInput index) */
 const inputEffectsByProduction = new Map<string, VideoEffect[]>();
@@ -1224,11 +1227,6 @@ export async function reinitConnectedControllers(productionId: string): Promise<
     pvwPip: pvwPipByProduction.get(productionId) ?? null,
     pips: pipConfigsByProduction.get(productionId) ?? pipConfigsFromDoc(doc).configs ?? [],
   });
-  // The new flow's slots are empty even when the cache was already warm: a
-  // connect while the production was stopped fills it and writes nothing.
-  const cachedPipConfigs = hasOperator ? pipConfigsByProduction.get(productionId) : undefined;
-  if (cachedPipConfigs) await pushPipConfigsToStrom(doc, cachedPipConfigs);
-
   try {
     const strom = await makeStromClient();
     const { flow } = await strom.flows.get(flowId);
@@ -1331,6 +1329,9 @@ export async function reinitConnectedControllers(productionId: string): Promise<
       for (const ws of clipOperators) relayHold(ws).clip = flowId;
     }
   }
+
+  // Last: a slow mixer must not hold back audio init or the relays.
+  if (hasOperator) await restorePipConfigsToStrom(doc);
 }
 
 /**
@@ -1341,6 +1342,7 @@ export async function reinitConnectedControllers(productionId: string): Promise<
  */
 export function clearPipState(productionId: string): void {
   pipConfigsByProduction.delete(productionId)
+  pipRestoredFlowByProduction.delete(productionId)
   pgmPipByProduction.delete(productionId)
   pvwPipByProduction.delete(productionId)
   overlayAlphaByProduction.delete(productionId)
@@ -1389,14 +1391,26 @@ export function hydratePipConfigsFromDoc(doc: ProductionDoc): PipConfig[] | null
   return persisted ? configs : null
 }
 
-/** Writes a restored PiP layout into the flow's mixer (issue #177). */
-async function pushPipConfigsToStrom(doc: ProductionDoc, configs: PipConfig[]): Promise<void> {
-  const { stromFlowId: flowId, mixerBlockId } = doc
-  if (!flowId || !mixerBlockId) return
+/**
+ * Writes the cached PiP layout into the flow's mixer (issue #177), once per flow.
+ * A failed write is retried by the next call.
+ */
+async function restorePipConfigsToStrom(doc: ProductionDoc): Promise<void> {
+  const { _id: productionId, stromFlowId: flowId, mixerBlockId } = doc
+  if (!flowId || !mixerBlockId || !pipConfigsByProduction.has(productionId)) return
+  if (pipRestoredFlowByProduction.get(productionId) === flowId) return
+  // Claimed before writing, so a connect during the writes does not repeat them.
+  pipRestoredFlowByProduction.set(productionId, flowId)
+  let failed = false
+  const onError = (err: unknown) => {
+    failed = true
+    console.warn('[controller] restore pipConfig error:', err)
+  }
   try {
     const strom = await makeStromClient()
-    for (let i = 0; i < configs.length; i++) {
-      const cfg = configs[i]
+    for (let i = 0; i < (pipConfigsByProduction.get(productionId)?.length ?? 0); i++) {
+      // Read at write time: an operator may have edited the slot meanwhile.
+      const cfg = pipConfigsByProduction.get(productionId)?.[i]
       // Skip empty slots — nothing to restore.
       if (!cfg || (cfg.bg === null && cfg.zones.length === 0)) continue
       await strom.mixer.updatePipConfig(flowId, mixerBlockId, i, {
@@ -1405,10 +1419,14 @@ async function pushPipConfigsToStrom(doc: ProductionDoc, configs: PipConfig[]): 
         bg: pipBgToStromPad(cfg.bg, doc.mixerInputMap),
         zones: remapZonesToStromPads(cfg.zones, doc.mixerInputMap),
         transforms: cfg.transforms,
-      }).catch((err) => console.warn('[controller] restore pipConfig error:', err))
+      }).catch(onError)
     }
   } catch (err) {
-    console.warn('[controller] restore pipConfigs to Strom error:', err)
+    onError(err)
+  }
+  // A late failure from an earlier flow must not release a newer flow's claim.
+  if (failed && pipRestoredFlowByProduction.get(productionId) === flowId) {
+    pipRestoredFlowByProduction.delete(productionId)
   }
 }
 
@@ -3754,7 +3772,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       // without requiring a SET_PIP first.
       // A watcher reads the doc's layout without caching it: a warm cache would
       // make the next operator connect skip the Strom re-push below.
-      const restoredPipConfigs = connectDoc && !watchOnly ? hydratePipConfigsFromDoc(connectDoc) : null;
+      if (connectDoc && !watchOnly) hydratePipConfigsFromDoc(connectDoc);
       const watcherPips = watchOnly && connectDoc && !pipConfigsByProduction.has(id)
         ? pipConfigsFromDoc(connectDoc).configs
         : null;
@@ -3766,9 +3784,9 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       }));
 
       // On the first connect after (re)activation, Strom's PiP slots start empty
-      // (flow-generator only sets num_pips). Re-push any restored persisted layout
-      // to Strom so what the operator saved is actually rendered (issue #177).
-      if (restoredPipConfigs && connectDoc) await pushPipConfigsToStrom(connectDoc, restoredPipConfigs);
+      // (flow-generator only sets num_pips). Write the layout there so what the
+      // operator saved is actually rendered (issue #177).
+      if (connectDoc && !watchOnly) await restorePipConfigsToStrom(connectDoc);
 
       const cachedDskLayers = dskLayersByProduction.get(id);
       if (cachedDskLayers) {
