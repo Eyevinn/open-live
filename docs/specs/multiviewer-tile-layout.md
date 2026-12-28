@@ -11,6 +11,25 @@ Eyevinn/open-live-studio#312 (OL-109, places its source buttons on the grid)
 (merged on Strom `main` and running on the dev Strom). If Strom ships names or a shape other than
 §2.1, this spec and ADR-018 are amended first; the difference stays inside the parser (§2.5).
 
+> **Amendment (implementation, 2026-12-28, Eyevinn/open-live#735).** Strom's interface is
+> Eyevinn/strom#1970 (open; its review raised no change to these names). It differs from §2.1
+> only in names, and the difference stays inside `src/lib/multiview-grid.ts`:
+>
+> | §2.1 proposal | strom#1970 | Open Live |
+> |---|---|---|
+> | property value `large` | `fill` (`MULTIVIEW_LAYOUT_FILL`) | the production value stays `large`; `large` is sent as `multiview_layout: "fill"` |
+> | grid `cols` | `columns` | parser reads `columns` (and `cols`); the Open Live `MultiviewGrid` keeps `cols` |
+> | grid `layout` | not reported | `layout` = the layout open-live sent (`standard` when it sent nothing); a Strom-reported `layout` still wins |
+> | grid `order` | not reported (fixed row-major, inputs then PiPs) | absent is accepted as `inputs_then_pips` |
+>
+> Feature detection (§2.1c) looks for `multiview_layout` whose Enum (`{"enum":{"values":[…]}}`)
+> includes `fill`. The connect-time re-read (§4 item 2) checks the grid against the mixer derived
+> from the doc (`mixerInputMap` size, `values.num_pips`, `values.multiview_layout` unless the
+> `multiview-layout-not-applied` warning is stored); a value edited while active can then withhold
+> the grid (`null`), which only falls back. On that path an empty map means every input tile is
+> unassigned (`mixerInput: null`). The open-live PR lands ahead of the Strom merge: on a Strom
+> without strom#1970 it behaves as "older Strom" (§2.5), so nothing breaks while it waits.
+
 ---
 
 ## 1. Problem Statement

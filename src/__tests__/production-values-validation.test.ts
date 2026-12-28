@@ -151,6 +151,26 @@ describe('PATCH /api/v1/productions/:id — values validation (issue #88)', () =
     expect(mockInsert).toHaveBeenCalledOnce();
   });
 
+  it('rejects a multiview_layout outside standard/large with 400 and names the allowed values (OL-121)', async () => {
+    for (const bad of ['fill', 'huge', 2, true]) {
+      vi.clearAllMocks();
+      const res = await patchValues({ multiview_layout: bad });
+      expect(res.statusCode).toBe(400);
+      expect(res.body).toContain('multiview_layout must be one of: standard, large');
+      expect(mockInsert).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts multiview_layout standard, large and "" (reset to the default) (OL-121)', async () => {
+    for (const ok of ['standard', 'large', '']) {
+      vi.clearAllMocks();
+      const res = await patchValues({ multiview_layout: ok });
+      expect(res.statusCode).toBe(200);
+      expect(mockInsert).toHaveBeenCalledOnce();
+      expect((mockInsert.mock.calls[0]![0] as { values: Record<string, unknown> }).values['multiview_layout']).toBe(ok);
+    }
+  });
+
   it('leaves unrelated keys (numbers, booleans, labels) untouched', async () => {
     const res = await patchValues({ bitrate: 6000, ebu_main: true, some_label: 'Camera 1' });
     expect(res.statusCode).toBe(200);

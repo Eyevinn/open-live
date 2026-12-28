@@ -396,6 +396,20 @@ export interface VisionMixerStateResponse {
   input_effects?: VideoEffect[]
   /** Master output video effect (serde(default) → none on older Strom). PR #626. */
   master_effect?: VideoEffect
+  /**
+   * Thumbnail grid of the multiview, fixed when the pipeline is built
+   * (Eyevinn/strom#1967). Absent on older Strom. Read through
+   * `parseMultiviewGrid` (src/lib/multiview-grid.ts), never directly.
+   */
+  multiview_grid?: StromMultiviewGrid | null
+}
+
+/** Strom `MultiviewGrid` (strom `types/src/api.rs`, strom#1967). */
+export interface StromMultiviewGrid {
+  rows: number
+  columns: number
+  inputs: number
+  pips: number
 }
 
 export interface AnimateInputRequest {
@@ -1283,8 +1297,9 @@ export class StromClient {
     multiviewEndpoint: (flowId: string, blockId: string) =>
       this.get<MultiviewEndpointResponse>(`/api/flows/${flowId}/blocks/${blockId}/multiview-endpoint`),
 
-    getState: (flowId: string, blockId: string) =>
-      this.get<VisionMixerStateResponse>(`/api/flows/${flowId}/blocks/${blockId}/state`),
+    /** `timeoutMs` bounds the request (OL-121: the post-activation grid read must never hang). */
+    getState: (flowId: string, blockId: string, timeoutMs?: number) =>
+      this.request<VisionMixerStateResponse>('GET', `/api/flows/${flowId}/blocks/${blockId}/state`, undefined, timeoutMs),
 
     setVideoEffect: (flowId: string, blockId: string, body: SetVideoEffectRequest) =>
       this.post<SetVideoEffectResponse>(`/api/flows/${flowId}/blocks/${blockId}/effect`, body),

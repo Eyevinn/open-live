@@ -5,7 +5,7 @@ import { getDb, getOutputsDb, getSourcesDb } from '../db/index.js';
 import { isDocNotFoundError } from '../lib/db-errors.js';
 import { VIRTUAL_SOURCES, audioChannelLayoutPatch, loadAudioChannels } from '../lib/audio-channels.js';
 import { sweepGuestsOnProductionEnd } from '../services/guest-sweep.js';
-import { MULTI_FEED_OUTPUT_TYPES, PGM_CODECS, PGM_QUALITY_PRESETS, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
+import { MULTI_FEED_OUTPUT_TYPES, MULTIVIEW_LAYOUTS, PGM_CODECS, PGM_QUALITY_PRESETS, PROGRAM_FLAG_OUTPUT_TYPES } from '../db/types.js';
 import type { ProductionDoc, ProductionStatus, ProductionSourceAssignment, ProductionGraphicAssignment, ProductionOutputAssignment, OutputDoc, ActiveRecording, RecordingUploadSummary, RecorderType, ActiveInputRecording, TamsCaptureRun, RecordingUploadJobDir, RecordingUploadProgress, OutputError } from '../db/types.js';
 import { publicTamsCaptureRun, tamsCaptureStatus, type TamsCaptureState } from '../lib/tams-capture.js';
 import { StromClient, StromClientError } from '../lib/strom.js';
@@ -48,6 +48,7 @@ import { buildProductionStatusEvent, deriveOutputSnapshot, stoppedStatus, type O
 import { settleOnStop, preserveGpuUsageOnDelete } from '../services/gpu-usage.js';
 import { checkProductionStartAllowed } from '../services/production-gate.js';
 import { resolveOffsetBlockIdsByName } from '../lib/offset-block-names.js';
+import { multiviewGridMessage, readMultiviewGrid, type MultiviewBuild } from '../lib/multiview-grid.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -337,6 +338,8 @@ function deactivatedDoc(
     sourceAudioTamsOffsetBlockIds: undefined,
     clipPlayerBlockIds: undefined,
     mixerInputMap: undefined,
+    // OL-121: the grid belongs to the run that is over.
+    multiviewGrid: undefined,
     whepEndpoint: undefined,
     pgmWhepEndpoint: undefined,
     whipEndpoints: undefined,
@@ -429,6 +432,8 @@ async function deactivate(productionId: string, log: FastifyBaseLogger, opts: De
   broadcast(doc._id, { type: 'GRP_STATE_RESET' });
   // Nothing records any more (OL-32, spec §2.8), before PRODUCTION_DEACTIVATED.
   broadcast(doc._id, recordingStateMessage(undefined));
+  // No multiview grid any more (OL-121, spec §2.3), before PRODUCTION_DEACTIVATED.
+  broadcast(doc._id, multiviewGridMessage(null));
   // Why the production stopped (issue #697); `error` only for a flow error.
   broadcast(doc._id, {
     type: 'PRODUCTION_DEACTIVATED',
@@ -881,6 +886,38 @@ function audioMapChangeHandler(
 }
 
 /**
+ * Read the multiview grid of a just-activated flow and store it (OL-121, spec
+ * multiviewer-tile-layout.md §2.5 rules 3-5, §4). A read error or timeout
+ * leaves `multiviewGrid` undefined (a controller connect retries); `null` is
+ * stored when Strom answered without a usable grid. The write and the
+ * `MULTIVIEW_GRID` broadcast only happen while the production is still active
+ * on `stromFlowId`, so a read that outlives a stop never resurrects a grid.
+ * Never throws.
+ */
+async function storeActivationMultiviewGrid(
+  productionId: string,
+  stromFlowId: string,
+  strom: Pick<StromClient, 'mixer'>,
+  mixerBlockId: string,
+  build: MultiviewBuild,
+  log: { warn: (obj: unknown, msg: string) => void; info: (obj: unknown, msg: string) => void },
+  signal: AbortSignal,
+): Promise<void> {
+  try {
+    const grid = await readMultiviewGrid(strom, stromFlowId, mixerBlockId, build, log);
+    if (grid === undefined || signal.aborted) return;
+    const stored = await mutateProductionDoc(productionId, (doc) =>
+      doc.status === 'active' && doc.stromFlowId === stromFlowId ? { ...doc, multiviewGrid: grid } : null,
+    );
+    if (!stored || signal.aborted) return;
+    log.info({ productionId, rows: grid?.rows, cols: grid?.cols, layout: grid?.layout }, grid ? 'Multiview grid read from Strom' : 'Strom reports no multiview grid');
+    broadcast(productionId, multiviewGridMessage(grid));
+  } catch (err) {
+    log.warn({ err: err instanceof Error ? err.message : String(err), productionId }, 'Could not store the multiview grid');
+  }
+}
+
+/**
  * Async activation polling loop — runs fire-and-forget after the HTTP
  * response has already been sent.
  *
@@ -1285,6 +1322,14 @@ async function runActivationFlow(
         }
         log.info({ productionId, stromFlowId, whepEndpoint, initialTally, audioMixerBlockId }, 'Production activated — flow playing');
 
+        // Multiview tile grid (OL-121, spec multiviewer-tile-layout.md §2.5
+        // rule 3, §4): read once now the flow is playing, after the warnings
+        // and RECORDING_STATE. Bounded and never throws, so it cannot fail or
+        // stall activation; stored only while this run is still the active one.
+        if (mixerBlockId && activation.multiviewBuild && !signal.aborted) {
+          await storeActivationMultiviewGrid(productionId, stromFlowId, strom, mixerBlockId, activation.multiviewBuild, log, signal);
+        }
+
         // Controllers that stayed connected across a deactivate→reactivate are
         // never re-run through the WS connect handler, so re-run first-connect
         // audio init once and restart the meter/clip relays against this new
@@ -1351,6 +1396,7 @@ async function runActivationFlow(
       ...(settledGpuHours ? { gpuHours: settledGpuHours } : {}),
       stromFlowId: undefined,
       mixerBlockId: undefined,
+      multiviewGrid: undefined,
       whepEndpoint: undefined,
       pgmWhepEndpoint: undefined,
       whipEndpoints: undefined,
@@ -1400,11 +1446,13 @@ const ProductionInput = z.object({
 //   (fractions must allow NTSC-style rates like 30000/1001, so up to 6 digits/side)
 // - clock → forwarded as the flow-level `clock_type` property; fixed set only.
 // - pgm_codec / pgm_quality_preset → forwarded to `Enc PGM` (`""` resets to default).
+// - multiview_layout → `standard` | `large` (OL-121); `""` resets to the default.
 const RESOLUTION_RE = /^\d{3,5}x\d{3,5}$/;
 const FRAMERATE_RE = /^\d{1,6}\/\d{1,6}$|^\d{1,3}$/;
 const CLOCK_TYPES = new Set(['ntp', 'gst', 'system']);
 const PGM_CODEC_SET = new Set<string>(PGM_CODECS);
 const PGM_QUALITY_PRESET_SET = new Set<string>(PGM_QUALITY_PRESETS);
+const MULTIVIEW_LAYOUT_SET = new Set<string>(MULTIVIEW_LAYOUTS);
 
 const RESOLUTION_VALUE_KEYS = ['pgm_resolution', 'multiview_resolution', 'viewer_resolution'] as const;
 const FRAMERATE_VALUE_KEYS = ['pgm_framerate', 'multiview_framerate'] as const;
@@ -1461,6 +1509,17 @@ const ProductionValues = z
         code: z.ZodIssueCode.custom,
         path: ['pgm_quality_preset'],
         message: `pgm_quality_preset must be one of: ${PGM_QUALITY_PRESETS.join(', ')}`,
+      });
+    }
+    const multiviewLayout = values['multiview_layout'];
+    if (
+      multiviewLayout !== undefined &&
+      (typeof multiviewLayout !== 'string' || (multiviewLayout !== '' && !MULTIVIEW_LAYOUT_SET.has(multiviewLayout)))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['multiview_layout'],
+        message: `multiview_layout must be one of: ${MULTIVIEW_LAYOUTS.join(', ')}`,
       });
     }
   });
@@ -1892,6 +1951,8 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
         status: 'activating',
         deletionWarnings: undefined,
         activationWarnings: undefined,
+        // OL-121: a stale grid never leaks into this run (deactivate clears it too).
+        multiviewGrid: undefined,
         autoDeactivated: undefined,
         endedReason: undefined,
         endedError: undefined,

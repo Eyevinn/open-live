@@ -3,8 +3,9 @@ import type { WebSocket } from '@fastify/websocket';
 import { z } from '../lib/zod.js';
 import { getDb, getSourcesDb, getGuestSessionsDb, getGuestInvitesDb } from '../db/index.js';
 import { recordingStateMessage } from '../lib/input-recording.js';
-import { updateProductionDoc } from '../routes/productions.js';
-import type { ProductionDoc, ClipState, SourceDoc, GuestSessionState } from '../db/types.js';
+import { mutateProductionDoc, updateProductionDoc } from '../routes/productions.js';
+import { multiviewBuildFromDoc, multiviewGridFromState, multiviewGridMessage, readMultiviewGrid } from '../lib/multiview-grid.js';
+import type { ProductionDoc, ClipState, SourceDoc, GuestSessionState, MultiviewGrid } from '../db/types.js';
 import { getTally, setTally, subscribe, unsubscribe, broadcast, nextSeq, currentSeq, getOperatorSockets, getSockets, beginSnapshot, endSnapshot } from '../services/tally.service.js';
 import {
   cueClip, playClip, stopClip, pauseClip, seekClip,
@@ -17,7 +18,7 @@ import { startClipRelay, stopClipRelay, reconcileClipRelay } from '../services/c
 import { CONTRACT_VERSION, computeTallyContributions, isMixerInputOnProgram } from '../services/automation-contract.js';
 import { startMeterRelay, stopMeterRelay, reconcileMeterRelay } from '../services/meter-relay.js';
 import { guestInputBlocks, guestHealthSnapshot } from '../services/guest-health.js';
-import { StromClient, StromClientError, StromPropertiesRejectedError, type TransitionType as StromTransitionType, type PipZone, type PipConfig, type PipTransforms, type VideoEffect, type EffectTarget, type SetVideoEffectRequest } from '../lib/strom.js';
+import { StromClient, StromClientError, StromPropertiesRejectedError, type TransitionType as StromTransitionType, type PipZone, type PipConfig, type PipTransforms, type VideoEffect, type EffectTarget, type SetVideoEffectRequest, type VisionMixerStateResponse } from '../lib/strom.js';
 import { mixerInputToStromPad, storedPadToStromPad, storedPadIndex, expandToStoredPadIndex } from '../lib/mixer-input-map.js';
 import { getStromToken } from '../lib/strom-token.js';
 import { graphicUrl } from '../lib/url-validation.js';
@@ -651,6 +652,43 @@ export function buildHtmlSourceUrl(
 
 function toStromTransition(type: string): StromTransitionType {
   return type || 'cut';
+}
+
+const gridLog = { warn: (obj: unknown, msg: string) => console.warn(`[controller] ${msg}`, obj) };
+
+/**
+ * The multiview grid for a controller connecting to an active production
+ * (OL-121, spec multiviewer-tile-layout.md §4). The stored grid when the
+ * post-activation read got one (or a definite `null`). Otherwise the first
+ * read failed: re-read it from `state` (the connect-time FX read) or, when
+ * that did not run, from Strom (bounded), store it while the doc still runs
+ * the same flow and has no grid, and broadcast it to every client. Never
+ * throws; anything unknown is `null` (Studio falls back to its own placement).
+ */
+export async function connectMultiviewGrid(
+  productionId: string,
+  doc: ProductionDoc,
+  state: VisionMixerStateResponse | undefined,
+): Promise<MultiviewGrid | null> {
+  if (doc.multiviewGrid !== undefined) return doc.multiviewGrid;
+  if (!doc.stromFlowId || !doc.mixerBlockId) return null;
+  try {
+    const build = multiviewBuildFromDoc(doc);
+    const grid = state
+      ? multiviewGridFromState(state, build, gridLog)
+      : await readMultiviewGrid(await makeStromClient(), doc.stromFlowId, doc.mixerBlockId, build, gridLog);
+    if (grid === undefined) return null;
+    const stored = await mutateProductionDoc(productionId, (d) =>
+      d.status === 'active' && d.stromFlowId === doc.stromFlowId && d.multiviewGrid === undefined
+        ? { ...d, multiviewGrid: grid }
+        : null,
+    );
+    if (stored) broadcast(productionId, multiviewGridMessage(grid));
+    return grid;
+  } catch (err) {
+    gridLog.warn({ err: err instanceof Error ? err.message : String(err), productionId }, 'Could not re-read the multiview grid');
+    return null;
+  }
 }
 
 async function makeStromClient(): Promise<StromClient> {
@@ -3942,6 +3980,9 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
         }
       }
 
+      // The mixer state the FX sync below reads, reused for the multiview grid
+      // re-read (OL-121, spec multiviewer-tile-layout.md §4) — no extra request.
+      let connectMixerState: VisionMixerStateResponse | undefined;
       // Sync audio channel state and start meter relay using the audio mixer block
       if (connectDoc?.stromFlowId) {
         try {
@@ -4183,6 +4224,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
             try {
               const stromFx = await makeStromClient();
               const mixerState = await stromFx.mixer.getState(connectDoc.stromFlowId!, connectDoc.mixerBlockId!);
+              connectMixerState = mixerState;
               if (mixerState.fx_available !== undefined) {
                 fxAvailableByProduction.set(id, mixerState.fx_available);
               }
@@ -4250,6 +4292,8 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
         }
         // What the running activation records (OL-32, spec §2.8), after the warnings.
         socket.send(JSON.stringify(recordingStateMessage(connectDoc)));
+        // The multiview tile grid (OL-121, spec §2.3), after RECORDING_STATE.
+        socket.send(JSON.stringify(multiviewGridMessage(await connectMultiviewGrid(id, connectDoc, connectMixerState))));
       }
 
       // -----------------------------------------------------------------------
