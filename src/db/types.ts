@@ -223,8 +223,33 @@ export interface SourceDoc {
    * defaulted-absent — every existing source stays valid unchanged.
    */
   gatewayId?: string;
+  /**
+   * The audio streams this source had when it was last live (issue #736,
+   * OL-120 step 1; ADR-006 addendum), saved whenever live discovery
+   * (`GET /api/v1/sources/:id/audio-streams`) answers `available` with a list
+   * different from this one. Given back, marked as saved, while the source is
+   * not live. Internal: never part of the source representation. Removed when
+   * a PATCH changes `address` or `streamType`. Additive, no migration: absent
+   * => nothing saved.
+   */
+  lastAudioStreams?: SavedAudioStreams;
   createdAt: string;
   updatedAt: string;
+}
+
+/** One saved audio stream: the same shape live discovery reports. */
+export interface SavedAudioStream {
+  /** 0-based audio-stream index, the `audioStreamIndex` numbering. */
+  index: number;
+  /** Channel count from the decoded caps; absent when the caps did not state it. */
+  channels?: number;
+}
+
+/** A source's saved audio-stream list and when it was read from the live flow. */
+export interface SavedAudioStreams {
+  streams: SavedAudioStream[];
+  /** ISO 8601 time the list was read (it is re-saved only when it changes). */
+  readAt: string;
 }
 
 // --------------- Gateway types (issue #263, OL-5 Studio Gateways Phase 1) ---------------

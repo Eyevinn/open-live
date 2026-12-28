@@ -17,7 +17,8 @@
  * carry the channel count but not the codec or language, so those are left out.
  *
  * Discovery only works while the source is in an active production: there is
- * no flow to read otherwise.
+ * no flow to read otherwise. The last live answer is saved on the source by
+ * `saved-audio-streams.ts` (issue #736) and given alongside `unavailable`.
  */
 
 import type { ProductionDoc, SourceDoc } from '../db/types.js';

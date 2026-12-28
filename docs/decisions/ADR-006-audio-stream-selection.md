@@ -2,7 +2,9 @@
 
 **Date**: 2026-10-15
 **Status**: Proposed — Decisions 1–3 stand (implemented in #518); **Decisions 4–5 superseded by
-[ADR-010](ADR-010-audio-stream-selection-pipeline-wiring.md)** (2026-10-17)
+[ADR-010](ADR-010-audio-stream-selection-pipeline-wiring.md)** (2026-10-17); Decision 3
+amended by the [addendum](#addendum-2026-12-issue-736-the-last-live-stream-list-is-saved)
+(2026-12, #736): the last live stream list is saved
 
 > Companion spec: [`docs/specs/audio-stream-selection.md`](../specs/audio-stream-selection.md).
 > Issue: [Eyevinn/open-live#511](https://github.com/Eyevinn/open-live/issues/511).
@@ -147,3 +149,31 @@ Constraints and facts established from the code:
   (`src/lib/audio-channels.ts:49-52`), require `audioStreamIndex` to become a
   `{ streamIndex, channelPair }` object, and needs a Strom channel-routing primitive. Escalated
   to @svensson00 as spec Open Question 4; v1 is stream-level unless that confirms otherwise.
+
+## Addendum (2026-12, issue #736): the last live stream list is saved
+
+Decision 3 said the discovered list is never persisted. That is changed, in a narrow form, for
+OL-120 (#734): an operator needs a source's audio tracks before a production starts, and live
+discovery can only answer while the source is in a running production.
+
+- Whenever `GET /api/v1/sources/:id/audio-streams` answers `discovery: available`, the streams
+  (`index`, `channels`) and the time are saved on the source as `SourceDoc.lastAudioStreams`
+  (`{ streams, readAt }`), only when the list differs from the saved one
+  (`src/services/saved-audio-streams.ts`). Additive, no migration: absent means nothing saved.
+  Saving never fails the read: the doc is read again before writing, nothing is written if its
+  `address` or `streamType` changed while discovery ran, and a failed write is logged and ignored.
+- The live answer is unchanged and stays authoritative. When discovery is `unavailable`, the
+  answer keeps `discovery`/`reason`/`streams: null` as before and adds
+  `saved: { streams, readAt }` when a saved list exists. It is marked as saved, with its time,
+  so it is never mistaken for the live feed.
+- The staleness argument in §Alternatives Considered still holds, so the saved list is tied to
+  the feed: a PATCH that changes `address` (compared in plaintext, so a passphrase change counts
+  and a re-sent identical address does not) or `streamType` removes it. A config import that
+  rewrites the source doc also drops it.
+- `lastAudioStreams` is internal: it is not part of the Source representation
+  (`GET /api/v1/sources[/:id]`) and not exported in config files. It is not used to build flows;
+  `audioStreamIndex`/`audioTracks` remain the only inputs to the pipeline (ADR-010).
+- Codec and language are still not saved: decoded caps do not carry them.
+- The list is saved only when the endpoint is read while the source is live. Saving it on
+  production activation without a read is not done yet: pads are negotiated only after the flow
+  is running, so it needs a post-activation hook, left for a follow-up.
