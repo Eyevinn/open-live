@@ -208,6 +208,20 @@ describe('buildIoConfigFile', () => {
 describe('buildProductionConfigFile', () => {
   const build = () => buildProductionConfigFile(seedProduction(), seedData(), META);
 
+  it('keeps values.multiview_layout and never writes the runtime multiview grid (OL-121)', () => {
+    const prod = {
+      ...seedProduction(),
+      values: { ...seedProduction().values, multiview_layout: 'large' },
+      multiviewGrid: { layout: 'large' as const, rows: 1, cols: 2, inputs: 2, pips: 0, order: 'inputs-then-pips' as const, tiles: [] },
+    };
+    const file = buildProductionConfigFile(prod, seedData(), META);
+    expect(file.production.values?.['multiview_layout']).toBe('large');
+    expect(ProductionConfigFileSchema.parse(file)).toEqual(file);
+    const keys = allKeys(file);
+    expect(keys.has('multiviewGrid')).toBe(false);
+    expect(keys.has('tiles')).toBe(false);
+  });
+
   it('writes the production envelope and validates against the schema', () => {
     const file = build();
     expect(file).toMatchObject({ format: CONFIG_FILE_FORMAT, schemaVersion: CONFIG_SCHEMA_VERSION, kind: 'production' });

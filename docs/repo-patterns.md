@@ -1147,3 +1147,13 @@ touching a production or leaking a decoder:
   that changes a source's feed must clear both.
 - Check flows are `ephemeral: true` and never tagged `prod:`, so reconcile and flow-health ignore
   them. Tests: `src/__tests__/source-check*.test.ts`.
+
+## A route test's `ws/controller.js` mock must export everything `runActivationFlow` calls
+
+`runActivationFlow` (`src/routes/productions.ts`) ends with `reinitConnectedControllers`. A test
+that mocks `../ws/controller.js` without that export throws there, and the catch block resets the
+production to `inactive` after it was written `active`. An assertion made earlier (a broadcast, a
+field in one insert) still passes, so the failure path stays hidden. Anything checked after the
+loop's last step (the multiview grid read, OL-121, `src/__tests__/activation.test.ts`) needs
+`reinitConnectedControllers: vi.fn().mockResolvedValue(undefined)` in the mock, plus a store-backed
+`get` so conditional writes see the doc as written.
