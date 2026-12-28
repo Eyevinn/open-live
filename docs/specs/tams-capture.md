@@ -411,6 +411,24 @@ track's own `time_offset` block (ADR-015 D4: what the mixer hears). Track 0 is t
 | `e-tams-aq-<n>-t<p>-<sfx>` | `queue` (leaky) | `<b-audio-offset-n-tp>:out → sink` |
 | `b-tams-aenc-<n>-t<p>-<sfx>` | `builtin.audioenc` `TAMS <mixerInput> audio <p + 1>` (`codec: aac`) | `aq:src → audio_in`, `encoded_out → b-tams-<n>-<sfx>:audio_in_<p>` |
 
+Passthrough input (OL-105, #732, ADR-015 A20, spec `ol-105-tams-audio-passthrough.md` §5.2): a
+captured **srt** input with an audio branch, with `TAMS_AUDIO_PASSTHROUGH=auto` (default), on a
+Strom whose `builtin.mpegtssrt_input` exposes both `encoded_audio_outputs` and
+`encoded_audio_codec` (`stromPassesTamsAudio`), records each track `p` (stream `k`) from the
+input's `audio_enc_out_<k>` instead of encoding it. The audio rows above become, per track:
+
+| id | type | links |
+| --- | --- | --- |
+| `b-tams-aoff-<n>-<sfx>` (p = 0), `b-tams-aoff-<n>-t<p>-<sfx>` (p ≥ 1) | `builtin.time_offset` `TAMS Offset A<n>` / `TAMS Offset A<n>.<p>` (`offset_ms: 0.0`) | `<b-input-n>:audio_enc_out_<k> → in` |
+| `e-tams-aq-<n>-<sfx>` / `e-tams-aq-<n>-t<p>-<sfx>` | `queue` (leaky) | `aoff:out → sink`, `src → b-tams-<n>-<sfx>:audio_in_<p>` |
+
+No `b-tams-aenc-*`. The input block gets `encoded_audio_outputs: true` and
+`encoded_audio_codec: "aac"`, only in the flow with TAMS blocks (`TamsFlowParts.inputProperties`;
+the §4.6 fallback flow has neither). The TAMS offset ids are returned as
+`sourceAudioTamsOffsetBlockIds`, persisted on the production (internal, stripped from the view),
+re-resolved by name, and driven by `SOURCE_AUDIO_OFFSET_SET` after the source's own audio offset
+blocks. Program, EFP, WHIP, clip and HTML inputs keep the rows above.
+
 and the TAMS Output has `num_audio_tracks` = number of tracks and `audio_labels` = the track labels
 (rules below). An input with one track builds exactly as before.
 
@@ -732,6 +750,7 @@ toasts.
 | `TRUSTED_TAMS_HOSTS` | empty | comma-separated IPs/CIDRs | Private gateway hosts allowed (ADR-009 D2 matcher). |
 | `TAMS_PAT_RETAIN_S` | 86 400 | 0 to 604 800 | How long a deactivated flow's PAT stays on Strom for draining. |
 | `TAMS_PAT_SWEEP_S` | 300 | 30 to 3600 | PAT key sweep interval. |
+| `TAMS_AUDIO_PASSTHROUGH` | `auto` | `auto`, `off` | OL-105 (ADR-015 A20): `auto` records a captured SRT input's sound from the input's encoded outputs when the Strom advertises `encoded_audio_outputs` and `encoded_audio_codec`; `off` always encodes (flow identical to before OL-105). Any other value is a `FatalStartupError`. |
 
 Parsed with the existing `parseIntRangeEnv` idiom; an out-of-range value is a `FatalStartupError`
 (repo-patterns). Existing `OSC_ACCESS_TOKEN` / `OSC_PAT` is the PAT used for `osc` connections.

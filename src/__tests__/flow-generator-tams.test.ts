@@ -37,6 +37,12 @@ const FLOW_B = '22222222-2222-4222-8222-222222222222';
 const sources: Record<string, unknown> = {
   'src-cam1': { _id: 'src-cam1', type: 'source', name: 'Camera 1', address: 'srt://10.0.0.1:9001?mode=caller', streamType: 'srt', status: 'active' },
   'src-cam2': { _id: 'src-cam2', type: 'source', name: 'Camera, wide', address: 'srt://10.0.0.2:9002?mode=caller', streamType: 'srt', status: 'active' },
+  // OL-105: a four-track SRT camera, and an EFP camera.
+  'src-cam4': {
+    _id: 'src-cam4', type: 'source', name: 'Camera 4', address: 'srt://10.0.0.4:9004?mode=caller', streamType: 'srt', status: 'active',
+    audioTracks: [0, 2, 3, 5], audioTrackLabels: ['Main', 'Ref', 'FX', 'Crowd'],
+  },
+  'src-efp': { _id: 'src-efp', type: 'source', name: 'EFP cam', address: 'srt://10.0.0.5:9005?mode=caller', streamType: 'efp', status: 'active' },
 };
 const connections = new Map<string, TamsStorageConnectionDoc>();
 const outputs = new Map<string, OutputDoc>();
@@ -733,5 +739,174 @@ describe('start fallback (spec §4.6 step 2, consult req. 7, 10)', () => {
     const { strom, created } = makeStrom({ startFails: 1 });
     await expect(activate(makeProduction({}, null), strom)).rejects.toThrow();
     expect(created).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// OL-105 (issue #732, spec ol-105-tams-audio-passthrough.md §11.1): record a
+// captured SRT input's sound from its encoded outputs.
+// ---------------------------------------------------------------------------
+
+describe('OL-105: TAMS audio passthrough (spec ol-105 §3, §5.3, §11.1)', () => {
+  const SFX = '1a2b3c4d';
+  const srtDef = (...names: string[]) => ({ id: 'builtin.mpegtssrt_input', exposed_properties: names.map((name) => ({ name })) });
+  const PASSES = [...TAMS_CAPABLE_BLOCKS, srtDef('srt_uri', 'map_audio_by_pid', 'encoded_audio_outputs', 'encoded_audio_codec')];
+  const OUTPUTS_ONLY = [...TAMS_CAPABLE_BLOCKS, srtDef('srt_uri', 'map_audio_by_pid', 'encoded_audio_outputs')];
+  const NEITHER = [...TAMS_CAPABLE_BLOCKS, srtDef('srt_uri', 'map_audio_by_pid')];
+
+  beforeEach(() => {
+    mutableConfig['tamsAudioPassthrough'] = 'auto';
+  });
+  afterEach(() => {
+    mutableConfig['tamsAudioPassthrough'] = 'auto';
+  });
+
+  /** The whole topology, with the per-activation random template ids replaced in order of appearance. */
+  function normalized(flow: Flow): string {
+    const json = JSON.stringify({ elements: flow.elements, blocks: flow.blocks, links: flow.links });
+    const seen = new Map<string, string>();
+    return json.replace(/[0-9a-f]{32}/g, (id) => {
+      if (!seen.has(id)) seen.set(id, `<id${seen.size}>`);
+      return seen.get(id)!;
+    });
+  }
+  const encodedProps = (flow: Flow) => flow.blocks.filter((b) => {
+    const p = (b['properties'] ?? {}) as Record<string, unknown>;
+    return 'encoded_audio_outputs' in p || 'encoded_audio_codec' in p;
+  });
+  const fourTrackProduction = (feeds: Partial<OutputFeeds> = { sources: ['src-cam4', 'src-cam1'] }) => makeProduction({
+    sources: [
+      { sourceId: 'src-cam1', mixerInput: 'video_in_0' },
+      { sourceId: 'src-cam4', mixerInput: 'video_in_2' },
+      { sourceId: 'src-efp', mixerInput: 'video_in_3' },
+      { sourceId: '__test1__', mixerInput: 'video_in_4' },
+    ],
+  }, { feeds });
+
+  it('§11.1.1: without encoded_audio_codec, with neither property, and with TAMS_AUDIO_PASSTHROUGH=off the flow is byte-identical to today', async () => {
+    const flows: string[] = [];
+    for (const blocks of [TAMS_CAPABLE_BLOCKS, OUTPUTS_ONLY, NEITHER]) {
+      const { strom, created } = makeStrom({ blocks });
+      const res = await activate(makeProduction(), strom);
+      expect(res.sourceAudioTamsOffsetBlockIds).toEqual({});
+      expect(encodedProps(created[0]!)).toEqual([]);
+      flows.push(normalized(created[0]!));
+    }
+    mutableConfig['tamsAudioPassthrough'] = 'off';
+    const { strom, created } = makeStrom({ blocks: PASSES });
+    const res = await activate(makeProduction(), strom);
+    expect(res.sourceAudioTamsOffsetBlockIds).toEqual({});
+    flows.push(normalized(created[0]!));
+    for (const f of flows.slice(1)) expect(f).toBe(flows[0]);
+    // ...and today's flow is still the recorded OL-81 snapshot (unchanged file).
+    expect(flows[0]).toContain(`b-tams-aenc-0-${SFX}`);
+  });
+
+  it('§11.1.1: an unreadable block list leaves no encoded_audio_* property', async () => {
+    const { strom, created } = makeStrom();
+    strom.blocks.list.mockRejectedValue(new Error('down'));
+    const res = await activate(makeProduction(), strom);
+    expect(encodedProps(created[0]!)).toEqual([]);
+    expect(res.sourceAudioTamsOffsetBlockIds).toEqual({});
+  });
+
+  it('§11.1.2/3/5: a four-track SRT camera records from audio_enc_out_<k> with no audioenc; program, EFP and test inputs keep encoding', async () => {
+    const { strom, created } = makeStrom({ blocks: PASSES });
+    const res = await activate(fourTrackProduction({ sources: ['src-cam4', 'src-cam1', 'src-efp', '__test1__'] }), strom);
+    const flow = created[0]!;
+    expectEveryLinkEndpointInFlow(flow);
+
+    // Input block: today's properties plus both new ones.
+    expect(props(flow, `b-input-2-${SFX}`)).toMatchObject({
+      num_audio_tracks: 6, map_audio_by_pid: true, encoded_audio_outputs: true, encoded_audio_codec: 'aac',
+    });
+    // Camera 1 (single track SRT, captured) passes through too.
+    expect(props(flow, `b-input-0-${SFX}`)).toMatchObject({ encoded_audio_outputs: true, encoded_audio_codec: 'aac' });
+    // The EFP input never gets them.
+    expect(props(flow, `b-input-3-${SFX}`)).not.toHaveProperty('encoded_audio_outputs');
+    expect(encodedProps(flow).map((b) => b['id']).sort()).toEqual([`b-input-0-${SFX}`, `b-input-2-${SFX}`]);
+
+    const offsets = flow.blocks.filter((b) => typeof b['name'] === 'string' && (b['name'] as string).startsWith('TAMS Offset A2'));
+    expect(offsets.map((b) => [b['id'], b['name'], b['block_definition_id']])).toEqual([
+      [`b-tams-aoff-2-${SFX}`, 'TAMS Offset A2', 'builtin.time_offset'],
+      [`b-tams-aoff-2-t1-${SFX}`, 'TAMS Offset A2.1', 'builtin.time_offset'],
+      [`b-tams-aoff-2-t2-${SFX}`, 'TAMS Offset A2.2', 'builtin.time_offset'],
+      [`b-tams-aoff-2-t3-${SFX}`, 'TAMS Offset A2.3', 'builtin.time_offset'],
+    ]);
+    const streams = [0, 2, 3, 5];
+    streams.forEach((k, p) => {
+      const aoff = p === 0 ? `b-tams-aoff-2-${SFX}` : `b-tams-aoff-2-t${p}-${SFX}`;
+      const aq = p === 0 ? `e-tams-aq-2-${SFX}` : `e-tams-aq-2-t${p}-${SFX}`;
+      expect(flow.links).toEqual(expect.arrayContaining([
+        { from: `b-input-2-${SFX}:audio_enc_out_${k}`, to: `${aoff}:in` },
+        { from: `${aoff}:out`, to: `${aq}:sink` },
+        { from: `${aq}:src`, to: `b-tams-2-${SFX}:audio_in_${p}` },
+      ]));
+    });
+    expect(props(flow, `b-tams-2-${SFX}`)).toMatchObject({ num_audio_tracks: 4, audio_labels: 'Main,Ref,FX,Crowd' });
+    // The on-air path is unchanged: Offset A2.* still read audio_out_<k>.
+    expect(flow.links).toContainEqual({ from: `b-input-2-${SFX}:audio_out_5`, to: `b-audio-offset-2-t3-${SFX}:in` });
+
+    const aencIds = flow.blocks.filter((b) => b['block_definition_id'] === 'builtin.audioenc' && isTams(b['id'])).map((b) => b['id']);
+    expect(aencIds.filter((id) => /aenc-(0|2)-/.test(id as string))).toEqual([]);
+    expect(aencIds).toEqual(expect.arrayContaining([`b-tams-pgm-aenc-${SFX}`, `b-tams-aenc-3-${SFX}`, `b-tams-aenc-4-${SFX}`]));
+
+    expect(res.sourceAudioTamsOffsetBlockIds).toEqual({
+      video_in_0: [`b-tams-aoff-0-${SFX}`],
+      video_in_2: [`b-tams-aoff-2-${SFX}`, `b-tams-aoff-2-t1-${SFX}`, `b-tams-aoff-2-t2-${SFX}`, `b-tams-aoff-2-t3-${SFX}`],
+    });
+    // §11.1.9: the new ids belong to that TAMS flow's output part (ADR-016).
+    for (const id of [`b-tams-aoff-2-t3-${SFX}`, `e-tams-aq-2-t3-${SFX}`]) {
+      expect(res.outputBlocks[id]).toEqual([expect.objectContaining({ outputId: TAMS_OUTPUT_ID, mixerInput: 'video_in_2' })]);
+    }
+    expect(res.outputBlocks[`b-tams-aenc-2-${SFX}`]).toBeUndefined();
+  });
+
+  it('§11.1.3: a clamped track links audio_enc_out_0, as its decoded twin links audio_out_0', async () => {
+    const saved = sources['src-cam4'];
+    // Stream 10 cannot be selected (stream-not-present): clamped to stream 1 (k = 0).
+    sources['src-cam4'] = { ...(saved as object), audioTracks: [2, 10], audioTrackLabels: undefined };
+    try {
+      const { strom, created } = makeStrom({ blocks: PASSES });
+      const res = await activate(fourTrackProduction(), strom);
+      const flow = created[0]!;
+      expect(res.warnings).toContainEqual(expect.objectContaining({ type: 'audio-stream-not-applied', mixerInput: 'video_in_2' }));
+      expect(flow.links).toEqual(expect.arrayContaining([
+        { from: `b-input-2-${SFX}:audio_enc_out_2`, to: `b-tams-aoff-2-${SFX}:in` },
+        { from: `b-input-2-${SFX}:audio_enc_out_0`, to: `b-tams-aoff-2-t1-${SFX}:in` },
+        { from: `b-input-2-${SFX}:audio_out_0`, to: `b-audio-offset-2-t1-${SFX}:in` },
+      ]));
+    } finally {
+      sources['src-cam4'] = saved;
+    }
+  });
+
+  it('§11.1.7: an SRT input that is not captured gets no encoded_audio_* property', async () => {
+    const { strom, created } = makeStrom({ blocks: PASSES });
+    await activate(fourTrackProduction({ sources: ['src-cam4'] }), strom);
+    expect(encodedProps(created[0]!).map((b) => b['id'])).toEqual([`b-input-2-${SFX}`]);
+    expect(props(created[0]!, `b-input-0-${SFX}`)).not.toHaveProperty('encoded_audio_outputs');
+  });
+
+  it('only program captured: the block list is not read for passthrough and nothing changes', async () => {
+    const { strom, created } = makeStrom({ blocks: PASSES });
+    const res = await activate(makeProduction({}, { feeds: { program: true, sources: [] } }), strom);
+    expect(encodedProps(created[0]!)).toEqual([]);
+    expect(res.sourceAudioTamsOffsetBlockIds).toEqual({});
+  });
+
+  it('§11.1.8: the §4.6 fallback flow has no encoded_audio_* property and no TAMS block; no TAMS offset ids', async () => {
+    const { strom, created } = makeStrom({ blocks: PASSES, startFails: 1 });
+    const res = await activate(fourTrackProduction(), strom);
+    expect(created).toHaveLength(2);
+    expect(encodedProps(created[0]!).length).toBe(2);
+    expect(encodedProps(created[1]!)).toEqual([]);
+    expect(tamsOnly(created[1]!).blocks).toEqual([]);
+    expect(res.sourceAudioTamsOffsetBlockIds).toEqual({});
+    expect(res.warnings).toContainEqual(expect.objectContaining({ type: 'tams-capture-unavailable', reason: 'strom-refused' }));
+    // Same flow without the TAMS parts as a Strom without the capability builds.
+    const { strom: plain, created: plainCreated } = makeStrom({ blocks: NEITHER, startFails: 1 });
+    await activate(fourTrackProduction(), plain);
+    expect(normalized(created[1]!)).toBe(normalized(plainCreated[1]!));
   });
 });

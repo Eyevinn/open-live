@@ -23,8 +23,8 @@ import { PREVIEW_STREAM_TYPES } from './commentator-preview.js';
 import { inputRecordingDir, inputRecordingPrefix, planInputRecordings } from './input-recording.js';
 import { assignPortsToFlow, unassignPortsFromFlow } from '../services/port-reservation.js';
 import { listenerPortRequest } from '../services/listener-ports.js';
-import { effectiveTamsOutputSettings, stromHasTamsCapture } from './tams-capture.js';
-import { DEFAULT_FRAMERATE, buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection } from './tams-flow.js';
+import { effectiveTamsOutputSettings, stromHasTamsCapture, stromPassesTamsAudio } from './tams-capture.js';
+import { DEFAULT_FRAMERATE, buildTamsBlocks, selectTamsInputs, type TamsFlowParts, type TamsBlockConnection, type TamsBuildInput } from './tams-flow.js';
 import { storageEncodeBitrateKbps } from './storage-encode-bitrate.js';
 import { discardTamsKey, pushTamsPat, resolveTamsConnection } from './tams-credentials.js';
 import { mergeFeeds, recordsProgram } from './output-feeds.js';
@@ -90,6 +90,12 @@ export interface ActivationResult {
   sourceAudioOffsetBlockIds: Record<string, string>;
   /** Maps mixerInput → audio time_offset block IDs of a source's second and later tracks (issue #681); empty or absent without multi-track sources */
   sourceAudioTrackOffsetBlockIds?: Record<string, string[]>;
+  /**
+   * Maps mixerInput → the TAMS audio time_offset block IDs of a passthrough
+   * input (OL-105 D2), in track order. Empty when no input records its sound
+   * from the encoded outputs, or when the §4.6 fallback dropped the TAMS parts.
+   */
+  sourceAudioTamsOffsetBlockIds?: Record<string, string[]>;
   /** Maps mixerInput → builtin.media_player block ID (one per 'clip' source) — used by the clip cue/play control surface */
   clipPlayerBlockIds: Record<string, string>;
   /**
@@ -1100,6 +1106,10 @@ export async function activateStromFlow(
   const sourceAudioOffsetBlockIds: Record<string, string> = {};
   // Maps mixerInput → the audio time_offset blocks of a source's second and later tracks (issue #681).
   const sourceAudioTrackOffsetBlockIds: Record<string, string[]> = {};
+  // Each SRT input's builtin.mpegtssrt_input id and the applied stream of each
+  // audio track position, by mixerInput (OL-105 §5.3): what a TAMS passthrough
+  // branch links audio_enc_out_<k> from. No behaviour change on its own.
+  const srtAudioInputs = new Map<string, { blockId: string; streams: number[] }>();
   const warnings: ActivationWarning[] = [...missingSourceWarnings];
   // SRT inputs built with map_audio_by_pid (issue #591).
   const audioMapInputs: AudioMapInput[] = [];
@@ -1453,6 +1463,11 @@ export async function activateStromFlow(
           flow.links.push({ from: `${trackOffsetId}:out`, to: `${mixerBlockId}:audio_in_${stromPad}` });
         } else {
           (sourceAudioTrackOffsetBlockIds[assignment.mixerInput] ??= []).push(trackOffsetId);
+        }
+        if (source.streamType === 'srt') {
+          const entry = srtAudioInputs.get(assignment.mixerInput) ?? { blockId: inputId, streams: [] };
+          entry.streams.push(appliedStreams[p] ?? 0);
+          srtAudioInputs.set(assignment.mixerInput, entry);
         }
         if (audioMixerBlock && audioMixerBlockId) {
           flow.links.push({ from: `${trackOffsetId}:out`, to: `${audioMixerBlockId}:input_${ch.channel + 1}` });
@@ -2105,7 +2120,7 @@ export async function activateStromFlow(
         const program = tamsFeeds.program && mixerBlockId
           ? { videoPad: `${mixerBlockId}:pgm_out`, audioPad: mainAudioSource }
           : null;
-        const inputs = selection.selected.map((a) => {
+        const inputs: TamsBuildInput['inputs'] = selection.selected.map((a) => {
           const source = sourceMap.get(a.sourceId) ?? (VIRTUAL_SOURCES[a.sourceId] as SourceDoc | undefined);
           const audioOffset = sourceAudioOffsetBlockIds[a.mixerInput];
           // A multi-track input (issue #682): every track after its own
@@ -2129,6 +2144,19 @@ export async function activateStromFlow(
             ...(audioTracks ? { audioTracks } : {}),
           };
         });
+        // OL-105 D3: a captured SRT input with an audio branch records its
+        // sound from the input's encoded outputs, when the env allows it and
+        // the Strom advertises the AAC guarantee. The block list is read only
+        // when some selected input could qualify.
+        const passthroughCandidates = config.tamsAudioPassthrough === 'auto'
+          ? inputs.filter((inp) => inp.audioPad !== null && srtAudioInputs.has(inp.mixerInput))
+          : [];
+        if (passthroughCandidates.length > 0 && stromPassesTamsAudio(await getStromBlocks())) {
+          for (const inp of passthroughCandidates) {
+            const srt = srtAudioInputs.get(inp.mixerInput)!;
+            inp.encodedAudio = { blockId: srt.blockId, streams: [...srt.streams] };
+          }
+        }
         for (const inp of inputs) tamsInputNames.set(inp.mixerInput, inp.name);
         if (program || inputs.length > 0) {
           tamsConnection = resolved.connection;
@@ -2174,9 +2202,21 @@ export async function activateStromFlow(
   // all subsequent calls.
   const createFlow = async (withTams: boolean): Promise<{ id: string; topology: Record<string, unknown> }> => {
     const parts = withTams ? tamsParts : null;
+    // OL-105 D4: the input properties travel with the TAMS parts. Each named
+    // block is cloned with them merged; `flow.blocks` itself is never mutated,
+    // so createFlow(false) builds the very same flow without them.
+    const inputProperties = parts?.inputProperties ?? {};
+    const baseBlocks = Object.keys(inputProperties).length > 0
+      ? (flow.blocks as Array<Record<string, unknown>>).map((b) => {
+        const extra = inputProperties[b['id'] as string];
+        return extra
+          ? { ...b, properties: { ...((b['properties'] as Record<string, unknown> | undefined) ?? {}), ...extra } }
+          : b;
+      }) as typeof flow.blocks
+      : flow.blocks;
     const topology = {
       elements: parts ? [...flow.elements, ...parts.elements] : flow.elements,
-      blocks: parts ? [...flow.blocks, ...parts.blocks] : flow.blocks,
+      blocks: parts ? [...baseBlocks, ...parts.blocks] : flow.blocks,
       links: parts ? [...flow.links, ...parts.links] : flow.links,
     };
     const flowName = `${production.name}-${randomUUID().slice(0, 8)}`;
@@ -2335,6 +2375,8 @@ export async function activateStromFlow(
     sourceOffsetBlockIds,
     sourceAudioOffsetBlockIds,
     sourceAudioTrackOffsetBlockIds,
+    // Empty when the §4.6 fallback dropped the TAMS parts (tamsParts = null).
+    sourceAudioTamsOffsetBlockIds: tamsParts?.audioOffsetBlockIds ?? {},
     clipPlayerBlockIds,
     returnBuses: returnBuses.map((rb) => ({
       mixerInput: rb.assignment.mixerInput,

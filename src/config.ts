@@ -67,6 +67,23 @@ function parseRecordingBlockEnv(name: string): RecordingBlockSetting {
   throw new Error(`Environment variable ${name} must be "auto" or "recorder", got "${raw}"`);
 }
 
+/** Values `TAMS_AUDIO_PASSTHROUGH` accepts (OL-105, spec ol-105-tams-audio-passthrough.md §7.1). */
+export type TamsAudioPassthroughSetting = 'auto' | 'off';
+
+/**
+ * Parses `TAMS_AUDIO_PASSTHROUGH`: `auto` (default) records a captured SRT
+ * input's sound from its encoded outputs where the Strom can (spec D3); `off`
+ * always encodes, the flow is identical to before OL-105. Anything else is a
+ * `FatalStartupError`.
+ */
+function parseTamsAudioPassthroughEnv(name: string): TamsAudioPassthroughSetting {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return 'auto';
+  const value = raw.trim().toLowerCase();
+  if (value === 'auto' || value === 'off') return value;
+  throw new FatalStartupError(`Environment variable ${name} must be "auto" or "off", got "${raw}"`);
+}
+
 /** Parses an optional integer env var that must lie in `[min, max]`; anything else fails startup. */
 /**
  * An optional integer env var in `[min, max]`; unset or empty = `defaultValue`.
@@ -595,6 +612,12 @@ export const config = {
   tamsPatRetainS: parseIntRangeEnv('TAMS_PAT_RETAIN_S', 86_400, 0, 604_800),
   /** PAT key sweep interval in s. 30-3600, default 300. */
   tamsPatSweepS: parseIntRangeEnv('TAMS_PAT_SWEEP_S', 300, 30, 3600),
+  /**
+   * OL-105: `auto` (default) records a captured SRT input's sound from the
+   * input's encoded outputs when the Strom advertises it; `off` always
+   * encodes (kill switch). Read at activation.
+   */
+  tamsAudioPassthrough: parseTamsAudioPassthroughEnv('TAMS_AUDIO_PASSTHROUGH'),
   // --- Shared-GPU usage metering (issue #500, docs/specs/shared-gpu-usage-metering.md, ADR-005) ---
   /**
    * Shared-GPU pool label (e.g. `se-sto01`) surfaced as the `gpu_pool` label /

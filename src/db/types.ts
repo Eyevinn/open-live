@@ -1522,6 +1522,14 @@ export interface ProductionDoc {
    * lipsync offset. Set on activate, cleared on deactivate.
    */
   sourceAudioTrackOffsetBlockIds?: Record<string, string[]>;
+  /**
+   * Maps mixerInput → the TAMS audio time_offset block IDs of an input that
+   * records its sound to TAMS from the SRT input's encoded outputs (OL-105 D2,
+   * ADR-015 A20), in track order. They get the source's audio offset with the
+   * blocks above. INTERNAL: stripped from every production response
+   * (`toProductionView`). Set on activate, cleared on deactivate.
+   */
+  sourceAudioTamsOffsetBlockIds?: Record<string, string[]>;
   /** Maps mixerInput → media-player (builtin.media_player) block ID for clip sources — set on activate, cleared on deactivate */
   clipPlayerBlockIds?: Record<string, string>;
   /**
