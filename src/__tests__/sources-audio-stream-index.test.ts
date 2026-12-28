@@ -408,3 +408,124 @@ describe('streamType change away from srt/efp (#681 review nit)', () => {
     expect(sourcesStore.get('src-1')).toMatchObject({ streamType: 'efp', audioTracks: [1], audioTrackLabels: ['Eng'] });
   });
 });
+
+describe('saved audio streams (#736, OL-120 step 1)', () => {
+  const EIGHT = Array.from({ length: 8 }, (_, i) => ({ pad: `src_${i + 1}`, direction: 'src', caps: RAW_AUDIO(2) }));
+  const EIGHT_STREAMS = Array.from({ length: 8 }, (_, index) => ({ index, channels: 2 }));
+  const goLive = () => {
+    prodDb.findTrusted.mockResolvedValue({ docs: [PROD] });
+    padCapsMock.mockResolvedValue({ [DECODEBIN]: [{ pad: 'src_0', direction: 'src', caps: RAW_VIDEO }, ...EIGHT] });
+  };
+  const stop = () => {
+    prodDb.findTrusted.mockResolvedValue({ docs: [] });
+    padCapsMock.mockReset();
+  };
+  const patch = (payload: Record<string, unknown>) =>
+    app.inject({ method: 'PATCH', url: '/api/v1/sources/src-1', headers: AUTH, payload });
+
+  beforeEach(() => {
+    sourcesDb.insert.mockClear();
+  });
+
+  it('saves the 8 streams of a live read and gives them, with readAt, once the production is stopped', async () => {
+    seed();
+    goLive();
+    const live = await getStreams();
+    // A live read is unchanged: no `saved` field.
+    expect(live).toEqual({ selectedIndex: 0, discovery: 'available', streams: EIGHT_STREAMS });
+    const stored = sourcesStore.get('src-1')!.lastAudioStreams!;
+    expect(stored.streams).toEqual(EIGHT_STREAMS);
+    expect(Number.isNaN(Date.parse(stored.readAt))).toBe(false);
+
+    stop();
+    expect(await getStreams()).toEqual({
+      selectedIndex: 0,
+      discovery: 'unavailable',
+      reason: 'no-live-flow',
+      streams: null,
+      saved: { streams: EIGHT_STREAMS, readAt: stored.readAt },
+    });
+  });
+
+  it('gives the saved list on no-signal and strom-unreachable too', async () => {
+    seed();
+    sourcesStore.get('src-1')!.lastAudioStreams = { streams: [{ index: 0, channels: 2 }], readAt: '2026-12-01T10:00:00.000Z' };
+    prodDb.findTrusted.mockResolvedValue({ docs: [PROD] });
+    const { StromClientError } = await import('../lib/strom.js');
+    padCapsMock.mockRejectedValue(new StromClientError(404, 'Flow not running'));
+    expect(await getStreams()).toMatchObject({ discovery: 'unavailable', reason: 'no-signal', streams: null,
+      saved: { streams: [{ index: 0, channels: 2 }], readAt: '2026-12-01T10:00:00.000Z' } });
+    padCapsMock.mockRejectedValue(new StromClientError(0, 'Strom unreachable'));
+    expect(await getStreams()).toMatchObject({ reason: 'strom-unreachable', saved: { readAt: '2026-12-01T10:00:00.000Z' } });
+  });
+
+  it('does not write again when a live read finds the same streams, and re-saves when they change', async () => {
+    seed();
+    goLive();
+    await getStreams();
+    expect(sourcesDb.insert).toHaveBeenCalledTimes(1);
+    await getStreams();
+    expect(sourcesDb.insert).toHaveBeenCalledTimes(1);
+
+    padCapsMock.mockResolvedValue({ [DECODEBIN]: [{ pad: 'src_1', direction: 'src', caps: RAW_AUDIO(6) }] });
+    await getStreams();
+    expect(sourcesDb.insert).toHaveBeenCalledTimes(2);
+    expect(sourcesStore.get('src-1')!.lastAudioStreams!.streams).toEqual([{ index: 0, channels: 6 }]);
+  });
+
+  it('still answers the live read when saving fails', async () => {
+    seed();
+    goLive();
+    sourcesDb.insert.mockRejectedValueOnce(Object.assign(new Error('conflict'), { statusCode: 409 }));
+    expect(await getStreams()).toEqual({ selectedIndex: 0, discovery: 'available', streams: EIGHT_STREAMS });
+    expect(sourcesStore.get('src-1')!.lastAudioStreams).toBeUndefined();
+  });
+
+  it('does not save over an address changed while discovery ran', async () => {
+    seed();
+    goLive();
+    padCapsMock.mockImplementation(async () => {
+      // A PATCH lands while Strom is asked (a new doc, as CouchDB would return).
+      sourcesStore.set('src-1', { ...sourcesStore.get('src-1')!, address: 'srt://other:9001', _rev: '3-y' });
+      return { [DECODEBIN]: EIGHT };
+    });
+    expect(await getStreams()).toMatchObject({ discovery: 'available' });
+    expect(sourcesDb.insert).not.toHaveBeenCalled();
+  });
+
+  it('is not part of the source representation', async () => {
+    seed();
+    goLive();
+    await getStreams();
+    const res = await app.inject({ method: 'GET', url: '/api/v1/sources/src-1', headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().lastAudioStreams).toBeUndefined();
+  });
+
+  it('a PATCH of the address removes the saved list', async () => {
+    seed();
+    goLive();
+    await getStreams();
+    expect((await patch({ address: 'srt://host:9000?passphrase=newsecretpass1' })).statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')!.lastAudioStreams).toBeUndefined();
+    stop();
+    expect(await getStreams()).toEqual({ selectedIndex: 0, discovery: 'unavailable', reason: 'no-live-flow', streams: null });
+  });
+
+  it('a PATCH of the streamType removes the saved list', async () => {
+    seed();
+    goLive();
+    await getStreams();
+    expect((await patch({ streamType: 'efp' })).statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')!.lastAudioStreams).toBeUndefined();
+  });
+
+  it('a rename, or re-sending the same address, keeps the saved list', async () => {
+    seed();
+    goLive();
+    await getStreams();
+    expect((await patch({ name: 'renamed' })).statusCode).toBe(200);
+    expect((await patch({ address: 'srt://host:9000' })).statusCode).toBe(200);
+    expect(sourcesStore.get('src-1')!.lastAudioStreams!.streams).toEqual(EIGHT_STREAMS);
+  });
+});

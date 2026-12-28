@@ -1110,3 +1110,12 @@ and broadcasts the operator's `enabled` unchanged. Consequences:
 Never mute with `ch{N}_mute` for this — it also silences post-fader aux sends, PFL and meters. Any
 new path that writes a channel's program routing must go through `channelRoutingProps()`
 (`src/__tests__/ws-mute-group-sends.test.ts`, `src/__tests__/ws-group-only-routing.test.ts`).
+
+## `decryptAddressPassphrase` throws on a stored passphrase it cannot decrypt
+
+A stored SRT address may hold an `encv1:` passphrase this process cannot decrypt (another key, a
+truncated bundle, or a test fixture like `encv1:AAAA`), and `decryptAddressPassphrase` then throws.
+Do not call it on `doc.address` in a write path just to compare addresses: a PATCH that never
+needed the old plaintext turns into a 500. Wrap the comparison and treat "cannot decrypt" as
+"changed" (`storedAddressIs` in `src/routes/sources.ts`, issue #736; caught by
+`src/__tests__/srt-relay-routes.test.ts`).
