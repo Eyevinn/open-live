@@ -1085,17 +1085,28 @@ rejects `±Infinity` and `.int()` rejects integers beyond `Number.MAX_SAFE_INTEG
 config-import `unknownFields` walker reads zod internals (`ZodPipe`/`ZodTransform` for a preprocess,
 `_zod.propValues` for a discriminated-union option) — revisit it on the next zod major.
 
-## A channel's mute is `ch{N}_to_main` AND its assigned `ch{N}_to_grp{G}` sends
+## A grouped channel reaches MAIN only through its groups; mute is "no path open"
 
 Strom's mixer sends each channel to MAIN (`ch{N}_to_main`) and to each group bus
 (`ch{N}_to_grp{G}`), and every group bus feeds MAIN. Closing only `to_main` (the manual mute and
-AFV routing until #730) leaves a grouped channel audible in the program through the group. So the
-effective group send is `assigned && routed`: AUDIO_SET mute, AFV_SET and `applyAudioFollow`
-write the assigned groups' `to_grp` keys in the same update as `to_main` (via `groupSendProps()`,
-with the same ramp overrides), and GRP_SEND_SET sends `enabled && routed` to Strom while caching
-and broadcasting the operator's `enabled` unchanged. The assignment lives only in the in-memory
-`grpSendByProduction`, so the first-connect/reactivation init closes every group send (from the
-mixer block's `num_groups`) to match the GRP_STATE_RESET clients get. Never mute with
-`ch{N}_mute` for this — it also silences post-fader aux sends, PFL and meters. Any new path that
-writes `ch{N}_to_main` must gate the channel's group sends the same way
-(`src/__tests__/ws-mute-group-sends.test.ts`).
+AFV routing until #730) leaves a grouped channel audible in the program through the group, and
+leaving `to_main` open for a grouped channel (until #733) means turning the group off does not
+silence it. So "routed" (not muted / on PGM for AFV) is kept apart from `to_main`:
+`to_main = routed && no group assigned` and `to_grp{G} = routed && assigned to G`, built by
+`channelRoutingProps()` and written in ONE update (same ramp overrides on every key) by AUDIO_SET
+mute, AFV_SET, `applyAudioFollow` and the GRP_SEND_SET debounce (which computes it from the cache
+when the timer fires, plus an explicit close of the group being unassigned). GRP_SEND_SET caches
+and broadcasts the operator's `enabled` unchanged. Consequences:
+
+- **Never read `ch{N}_to_main` alone as the mute state.** A live grouped channel has it `false`.
+  Derive mute with `stromChannelRouted()` / `stromMuteState()` (open if `to_main` or any
+  `to_grp` is open), or use the mute registry.
+- **The guest-return mirror takes `routed`**, not the new `to_main`
+  (`mirrorToMainForPersistedReturns(..., new Map([[ch, routed]]))`).
+- The assignment lives only in the in-memory `grpSendByProduction`, so the
+  first-connect/reactivation init opens `to_main`, closes every group send (from the mixer block's
+  `num_groups`) and clients get GRP_STATE_RESET — a backend restart drops the groups.
+
+Never mute with `ch{N}_mute` for this — it also silences post-fader aux sends, PFL and meters. Any
+new path that writes a channel's program routing must go through `channelRoutingProps()`
+(`src/__tests__/ws-mute-group-sends.test.ts`, `src/__tests__/ws-group-only-routing.test.ts`).

@@ -264,13 +264,14 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     const s = await openSocket();
     await setMute(s, 2, true);
     await setMute(s, 3, true);
-    expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: true } });
+    // Since #733 a grouped channel reaches MAIN only through its group.
+    expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: true, ch1_to_main: false } });
     expect(heardInProgram(1)).toBe(true);
 
     expect((await setMute(s, 1, true)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false });
     expect([1, 2, 3].some(heardInProgram)).toBe(false);
 
-    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: true, ch1_to_grp1: true });
+    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: true });
     expect(heardInProgram(1)).toBe(true);
   });
 
@@ -282,7 +283,7 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     expect((await setMute(s, 1, true)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false, ch1_to_grp2: false });
     expect(heardInProgram(1)).toBe(false);
 
-    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: true, ch1_to_grp1: true, ch1_to_grp2: true });
+    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: true, ch1_to_grp2: true });
     expect(heardInProgram(1)).toBe(true);
   });
 
@@ -290,13 +291,13 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     const s = await openSocket();
     await setMute(s, 1, true);
 
-    expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: false } });
+    expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: false, ch1_to_main: false } });
     expect(heardInProgram(1)).toBe(false);
     // Studio is still told the channel is assigned, both live and once applied.
     await s.waitFor((m) => m['type'] === 'GRP_SEND_STATE' && m['elementId'] === 'ch1' && m['grpBus'] === 1 && m['enabled'] === true && m['applied'] === true);
 
     // Unmuting opens the assigned send, and the assignment survives a reconnect.
-    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: true, ch1_to_grp1: true });
+    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: true });
     const s2 = await openSocket();
     expect(s2.messages).toContainEqual(expect.objectContaining({ type: 'GRP_SEND_STATE', elementId: 'ch1', grpBus: 1, enabled: true }));
   });
@@ -304,7 +305,7 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
   it('unassigning a group closes the send, and a later mute no longer writes it', async () => {
     const s = await openSocket();
     await setGroup(s, 1, 1, true);
-    expect(await setGroup(s, 1, 1, false)).toEqual({ properties: { ch1_to_grp1: false } });
+    expect(await setGroup(s, 1, 1, false)).toEqual({ properties: { ch1_to_grp1: false, ch1_to_main: true } });
     expect((await setMute(s, 1, true)).properties).toEqual({ ch1_to_main: false });
   });
 
@@ -323,7 +324,7 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     expect([1, 2, 3].some(heardInProgram)).toBe(false);
 
     // Assigning another group while off air keeps that send closed too.
-    expect(await setGroup(s, 1, 2, true)).toEqual({ properties: { ch1_to_grp2: false } });
+    expect(await setGroup(s, 1, 2, true)).toEqual({ properties: { ch1_to_grp2: false, ch1_to_main: false, ch1_to_grp1: false } });
     expect(heardInProgram(1)).toBe(false);
 
     // Cut to the source: main and both groups open with the ramp-up.
@@ -331,7 +332,7 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     s.send({ type: 'CUT', mixerInput: 'video_in_1', afvRampUpMs: 200, afvRampDownMs: 40 });
     await vi.waitFor(() => expect(lastPatchWith('ch1_to_main') && patches.length > beforeOn).toBe(true));
     const on = lastPatchWith('ch1_to_main')!;
-    expect(on.properties).toEqual({ ch1_to_main: true, ch1_to_grp1: true, ch1_to_grp2: true });
+    expect(on.properties).toEqual({ ch1_to_main: false, ch1_to_grp1: true, ch1_to_grp2: true });
     expect(on.ramp_ms_overrides).toEqual({ ch1_to_main: 200, ch1_to_grp1: 200, ch1_to_grp2: 200 });
     expect(heardInProgram(1)).toBe(true);
 
@@ -382,14 +383,15 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     const s = await openSocket();
     await setGroup(s, 1, 1, true);
     await setMute(s, 1, true);
-    refusedKeys.add('ch1_to_main');
+    // Since #733 the grouped channel's unmute opens only its group send.
+    refusedKeys.add('ch1_to_grp1');
 
     const before = patches.length;
     s.send({ type: 'AUDIO_SET', elementId: 'ch1', property: 'mute', value: false, cmdId: 'u1' });
     await s.waitFor((m) => m['type'] === 'NACK');
     await vi.waitFor(() => expect(patches.length).toBe(before + 2));
-    expect(patches[before]!.properties).toEqual({ ch1_to_main: true, ch1_to_grp1: true });
-    expect(patches[before + 1]!.properties).toEqual({ ch1_to_grp1: false });
+    expect(patches[before]!.properties).toEqual({ ch1_to_main: false, ch1_to_grp1: true });
+    expect(patches[before + 1]!.properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false });
     expect(heardInProgram(1)).toBe(false);
   });
 
