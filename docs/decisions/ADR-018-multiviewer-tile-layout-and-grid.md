@@ -53,6 +53,14 @@ Constraints:
    stop). Cleared on every stop path. A grid that disagrees with the flow open-live built is
    withheld (`null`).
 
+### Amendment (implementation, Eyevinn/open-live#735)
+
+Strom's interface (Eyevinn/strom#1970) names the larger layout `fill` and the grid field
+`columns`, and reports no `layout` or `order`. Open Live keeps its own contract (`large`, `cols`,
+`layout`, `order`) and maps at the Strom boundary only: `large` is sent as `fill`, `columns` is
+read as `cols`, `layout` is the layout open-live sent, and a missing `order` is the fixed
+inputs-then-PiPs order. Details: spec §"Amendment".
+
 ## Consequences
 
 **Positive**: Studio's buttons match the multiview by construction, from the component that draws

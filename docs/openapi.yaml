@@ -468,6 +468,14 @@ components:
 
     ConfigValues:
       type: object
+      description: >-
+        Free-form production settings. Among them, `multiview_layout`
+        (`standard` | `large`, `""` resets to `standard`; any other value is a
+        400) chooses the multiviewer tile size, applied from the next
+        activation (OL-121). `large` needs a Strom whose vision mixer offers
+        `multiview_layout` (strom#1967); an older Strom keeps the standard
+        layout and the production gets a `multiview-layout-not-applied`
+        activation warning.
       additionalProperties:
         oneOf:
           - type: string
@@ -2401,6 +2409,7 @@ components:
         - $ref: '#/components/schemas/TamsCaptureUnavailableWarning'
         - $ref: '#/components/schemas/TamsCaptureSkippedWarning'
         - $ref: '#/components/schemas/PgmCodecNotAppliedWarning'
+        - $ref: '#/components/schemas/MultiviewLayoutNotAppliedWarning'
       discriminator:
         propertyName: type
         mapping:
@@ -2414,6 +2423,7 @@ components:
           tams-capture-unavailable: '#/components/schemas/TamsCaptureUnavailableWarning'
           tams-capture-skipped: '#/components/schemas/TamsCaptureSkippedWarning'
           pgm-codec-not-applied: '#/components/schemas/PgmCodecNotAppliedWarning'
+          multiview-layout-not-applied: '#/components/schemas/MultiviewLayoutNotAppliedWarning'
 
     PgmCodecNotAppliedWarning:
       type: object
@@ -2436,6 +2446,86 @@ components:
           enum: [rtmp-requires-h264]
         message:
           type: string
+
+    MultiviewLayoutNotAppliedWarning:
+      type: object
+      description: >-
+        `values.multiview_layout` asked for `large`, but this Strom's vision
+        mixer does not offer the larger-tile layout (OL-121). The production is
+        on air with the standard layout.
+      required: [type, requestedLayout, appliedLayout, reason, message]
+      properties:
+        type:
+          type: string
+          enum: [multiview-layout-not-applied]
+        requestedLayout:
+          type: string
+          enum: [large]
+        appliedLayout:
+          type: string
+          enum: [standard]
+        reason:
+          type: string
+          enum: [strom-capability-missing]
+        message:
+          type: string
+
+    MultiviewGrid:
+      type: object
+      description: >-
+        The multiview thumbnail grid of the running activation, as reported by
+        Strom (OL-121). Tile `r, c` (0-based) is `tiles[r * cols + c]`; the
+        trailing `rows * cols - tiles.length` cells are empty.
+      required: [layout, rows, cols, inputs, pips, order, tiles]
+      properties:
+        layout:
+          type: string
+          enum: [standard, large]
+          description: Layout this activation built.
+        rows:
+          type: integer
+          minimum: 1
+        cols:
+          type: integer
+          minimum: 1
+        inputs:
+          type: integer
+          minimum: 0
+          description: Input tiles (the mixer's num_inputs, incl. Strom's minimum-2 padding tile).
+        pips:
+          type: integer
+          minimum: 0
+          description: PiP tiles.
+        order:
+          type: string
+          enum: [inputs-then-pips]
+          description: Row-major; every input tile first, then the PiP tiles.
+        tiles:
+          type: array
+          description: One entry per tile, row-major, length `inputs + pips`.
+          items:
+            oneOf:
+              - type: object
+                required: [kind, mixerInput]
+                properties:
+                  kind:
+                    type: string
+                    enum: [input]
+                  mixerInput:
+                    type: string
+                    nullable: true
+                    description: >-
+                      Stored assignment key (e.g. `video_in_5`), never the
+                      compacted Strom pad. `null` = a tile with no assignment.
+              - type: object
+                required: [kind, pip]
+                properties:
+                  kind:
+                    type: string
+                    enum: [pip]
+                  pip:
+                    type: integer
+                    minimum: 0
 
     TamsCaptureUnavailableWarning:
       type: object
@@ -2754,6 +2844,17 @@ components:
             Cleared when a new activation starts or activation fails.
           items:
             $ref: '#/components/schemas/ActivationWarning'
+        multiviewGrid:
+          readOnly: true
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/MultiviewGrid'
+          description: >-
+            The multiview tile grid of the running activation (OL-121). Absent
+            when not active or not read yet; `null` when Strom reports no grid
+            (older Strom) or one that does not match the built flow. Clients
+            treat absent and `null` the same: no grid. Also sent as the
+            controller WS `MULTIVIEW_GRID` frame.
         tamsCaptureState:
           $ref: '#/components/schemas/TamsCaptureState'
         outputErrors:

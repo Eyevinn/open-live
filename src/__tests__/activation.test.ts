@@ -36,6 +36,7 @@ vi.mock('../ws/controller.js', () => ({
   clearPipState: vi.fn(),
   clearFxState: vi.fn(),
   clearClipStateForProduction: vi.fn(),
+  reinitConnectedControllers: vi.fn().mockResolvedValue(undefined),
 }));
 
 // ---------------------------------------------------------------------------
@@ -56,6 +57,7 @@ vi.mock('../lib/flow-generator.js', () => ({
 
 const mockStromFlowsGet = vi.fn();
 const mockStromMixerMultiviewEndpoint = vi.fn();
+const mockStromMixerGetState = vi.fn();
 const mockStromSystemIceServers = vi.fn();
 const mockStromSystemVersion = vi.fn();
 
@@ -74,6 +76,7 @@ vi.mock('../lib/strom.js', async (importOriginal) => {
     };
     mixer = {
       multiviewEndpoint: mockStromMixerMultiviewEndpoint,
+      getState: mockStromMixerGetState,
     };
   }
   return {
@@ -655,5 +658,165 @@ describe('activation audio channel layout remap (#681)', () => {
     expect(remapped?.['audioChannelLayout']).toEqual(['video_in_2:0']);
     expect(remapped?.['values']).toEqual({ ch1_aux1_pre: true });
     expect(remapped?.['audioProcessing']).toEqual({ ch1: { gain: { gain: -6 } } });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tests: multiview tile grid (OL-121, spec multiviewer-tile-layout.md §2.3-§2.5, §4)
+// ---------------------------------------------------------------------------
+
+describe('multiview grid after activation (OL-121)', () => {
+  /** CouchDB as a one-doc store, so conditional writes see what was written. */
+  function useStore(initial: Record<string, unknown>) {
+    let current = initial;
+    mockGet.mockImplementation(async () => structuredClone(current));
+    mockInsert.mockImplementation(async (d: Record<string, unknown>) => {
+      current = structuredClone(d);
+      return { rev: '2-bcd', ok: true, id: d['_id'] };
+    });
+    return () => current;
+  }
+
+  const build = {
+    layout: 'large',
+    inputs: 3,
+    pips: 0,
+    mixerInputMap: { video_in_0: 0, video_in_4: 1, video_in_9: 2 },
+  };
+  function activationWithMixer() {
+    return {
+      ...makeActivationResult('flow-abc', 'mixer-1'),
+      mixerInputMap: build.mixerInputMap,
+      multiviewBuild: build,
+    };
+  }
+
+  async function activate() {
+    const app = await buildServer();
+    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-test-1/activate' });
+    return app;
+  }
+
+  const gridFrames = () =>
+    mockBroadcast.mock.calls.map((c) => c[1] as { type: string; grid?: unknown }).filter((m) => m.type === 'MULTIVIEW_GRID');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFind.mockResolvedValue({ docs: [] });
+    mockStromFlowsGet.mockResolvedValue({ flow: { id: 'flow-abc', running: true, blocks: [] } });
+    mockStromMixerMultiviewEndpoint.mockResolvedValue({ endpoint: '/whep/mv' });
+    mockActivateStromFlow.mockResolvedValue(activationWithMixer());
+  });
+
+  it('reads the grid with a 3 s budget, stores it in stored-mixerInput space and broadcasts it after RECORDING_STATE', async () => {
+    const stored = useStore(makeProductionDoc());
+    mockStromMixerGetState.mockResolvedValue({ multiview_grid: { rows: 1, columns: 3, inputs: 3, pips: 0 } });
+
+    const app = await activate();
+    await vi.waitFor(() => expect(gridFrames()).toHaveLength(1));
+
+    expect(mockStromMixerGetState).toHaveBeenCalledWith('flow-abc', 'mixer-1', 3000);
+    const grid = {
+      layout: 'large', rows: 1, cols: 3, inputs: 3, pips: 0, order: 'inputs-then-pips',
+      tiles: [
+        { kind: 'input', mixerInput: 'video_in_0' },
+        { kind: 'input', mixerInput: 'video_in_4' },
+        { kind: 'input', mixerInput: 'video_in_9' },
+      ],
+    };
+    expect(gridFrames()[0]).toEqual({ type: 'MULTIVIEW_GRID', grid });
+    expect(stored()['multiviewGrid']).toEqual(grid);
+    expect(stored()['status']).toBe('active');
+    const types = mockBroadcast.mock.calls.map((c) => (c[1] as { type: string }).type);
+    expect(types.indexOf('MULTIVIEW_GRID')).toBeGreaterThan(types.indexOf('RECORDING_STATE'));
+
+    // REST returns it (not stripped by toProductionView).
+    const res = await app.inject({ method: 'GET', url: '/api/v1/productions/prod-test-1' });
+    expect(JSON.parse(res.body).multiviewGrid).toEqual(grid);
+    await app.close();
+  });
+
+  it('stores null and broadcasts null when Strom answers without a grid (older Strom)', async () => {
+    const stored = useStore(makeProductionDoc());
+    mockStromMixerGetState.mockResolvedValue({ program_input: 0, preview_input: 1 });
+
+    const app = await activate();
+    await vi.waitFor(() => expect(gridFrames()).toEqual([{ type: 'MULTIVIEW_GRID', grid: null }]));
+    expect(stored()).toHaveProperty('multiviewGrid', null);
+    expect(stored()['status']).toBe('active');
+    await app.close();
+  });
+
+  it('withholds (null) a grid that does not match the mixer open-live built', async () => {
+    const stored = useStore(makeProductionDoc());
+    mockStromMixerGetState.mockResolvedValue({ multiview_grid: { rows: 1, columns: 4, inputs: 4, pips: 0 } });
+
+    const app = await activate();
+    await vi.waitFor(() => expect(gridFrames()).toEqual([{ type: 'MULTIVIEW_GRID', grid: null }]));
+    expect(stored()).toHaveProperty('multiviewGrid', null);
+    await app.close();
+  });
+
+  it('leaves the grid unread (undefined) and the production active when the read fails', async () => {
+    const stored = useStore(makeProductionDoc());
+    mockStromMixerGetState.mockRejectedValue(new Error('Strom did not answer within 3000 ms'));
+
+    const app = await activate();
+    await vi.waitFor(() => expect(stored()['status']).toBe('active'));
+    await vi.waitFor(() => expect(mockStromMixerGetState).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stored()['multiviewGrid']).toBeUndefined();
+    expect(gridFrames()).toEqual([]);
+    await app.close();
+  });
+
+  it('does not write or broadcast a grid read that finishes after the production stopped', async () => {
+    const stored = useStore(makeProductionDoc());
+    let answer!: (v: unknown) => void;
+    mockStromMixerGetState.mockReturnValue(new Promise((r) => { answer = r; }));
+    mockDeactivateStromFlow.mockResolvedValue(undefined);
+
+    const app = await activate();
+    await vi.waitFor(() => expect(mockStromMixerGetState).toHaveBeenCalled());
+    await app.inject({ method: 'POST', url: '/api/v1/productions/prod-test-1/deactivate' });
+    answer({ multiview_grid: { rows: 1, columns: 3, inputs: 3, pips: 0 } });
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(stored()['status']).toBe('ended');
+    expect(stored()['multiviewGrid']).toBeUndefined();
+    expect(gridFrames()).toEqual([{ type: 'MULTIVIEW_GRID', grid: null }]);
+    await app.close();
+  });
+
+  it('clears the grid on deactivate and broadcasts null before PRODUCTION_DEACTIVATED', async () => {
+    const stored = useStore(makeProductionDoc({
+      status: 'active',
+      stromFlowId: 'flow-abc',
+      mixerBlockId: 'mixer-1',
+      multiviewGrid: { layout: 'standard', rows: 1, cols: 2, inputs: 2, pips: 0, order: 'inputs-then-pips', tiles: [] },
+    }));
+    mockDeactivateStromFlow.mockResolvedValue(undefined);
+
+    const app = await buildServer();
+    const res = await app.inject({ method: 'POST', url: '/api/v1/productions/prod-test-1/deactivate' });
+    expect(res.statusCode).toBe(200);
+    expect(stored()['multiviewGrid']).toBeUndefined();
+    const types = mockBroadcast.mock.calls.map((c) => (c[1] as { type: string }).type);
+    expect(gridFrames()).toEqual([{ type: 'MULTIVIEW_GRID', grid: null }]);
+    expect(types.indexOf('MULTIVIEW_GRID')).toBeLessThan(types.indexOf('PRODUCTION_DEACTIVATED'));
+    await app.close();
+  });
+
+  it('clears a stale grid when the production is activated again', async () => {
+    const stored = useStore(makeProductionDoc({
+      status: 'ended',
+      multiviewGrid: { layout: 'standard', rows: 1, cols: 2, inputs: 2, pips: 0, order: 'inputs-then-pips', tiles: [] },
+    }));
+    mockActivateStromFlow.mockReturnValue(new Promise(() => {}));
+
+    const app = await activate();
+    expect(stored()['status']).toBe('activating');
+    expect(stored()['multiviewGrid']).toBeUndefined();
+    await app.close();
   });
 });

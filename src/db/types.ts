@@ -1348,11 +1348,58 @@ export type ActivationWarning =
       appliedCodec: 'h264';
       reason: 'rtmp-requires-h264';
       message: string;
+    }
+  /**
+   * `multiview_layout` asked for `large`, but this Strom's vision mixer does not
+   * offer the layout (OL-121, spec multiviewer-tile-layout.md §2.4). The
+   * production is on air with the standard layout.
+   */
+  | {
+      type: 'multiview-layout-not-applied';
+      requestedLayout: 'large';
+      appliedLayout: 'standard';
+      reason: 'strom-capability-missing';
+      message: string;
     };
 
 /** Allowed `production.values.pgm_codec` values forwarded to `Enc PGM`. */
 export const PGM_CODECS = ['h264', 'h265'] as const;
 export type PgmCodec = (typeof PGM_CODECS)[number];
+
+/**
+ * Allowed `production.values.multiview_layout` values (OL-121, spec
+ * multiviewer-tile-layout.md §2.2). `large` is sent to Strom's vision mixer as
+ * its `multiview_layout: "fill"`; `standard` (and absent / `""`) sends nothing.
+ */
+export const MULTIVIEW_LAYOUTS = ['standard', 'large'] as const;
+export type MultiviewLayout = (typeof MULTIVIEW_LAYOUTS)[number];
+
+/** One multiview tile, in the STORED identity Studio uses (issue #463). */
+export type MultiviewGridTile =
+  /** `mixerInput: null` = an input tile with no assignment (Strom's minimum of 2 inputs, issue #676). */
+  | { kind: 'input'; mixerInput: string | null }
+  /** 0-based PiP index. */
+  | { kind: 'pip'; pip: number };
+
+/**
+ * The multiview thumbnail grid of a running activation, as reported by Strom
+ * (OL-121, spec multiviewer-tile-layout.md §2.3). Tile `r, c` (0-based) is
+ * `tiles[r * cols + c]`; `rows * cols - tiles.length` trailing cells are empty.
+ */
+export interface MultiviewGrid {
+  /** Layout this activation built. */
+  layout: MultiviewLayout;
+  rows: number;
+  cols: number;
+  /** Input tiles (= the mixer's num_inputs, incl. Strom's minimum-2 padding pad). */
+  inputs: number;
+  /** PiP tiles (= num_pips). */
+  pips: number;
+  /** Fixed: row-major; all input tiles first, then the PiP tiles. */
+  order: 'inputs-then-pips';
+  /** One entry per tile, row-major, length `inputs + pips`. */
+  tiles: MultiviewGridTile[];
+}
 
 /** Allowed `production.values.pgm_quality_preset` values forwarded to `Enc PGM`. */
 export const PGM_QUALITY_PRESETS = ['ultrafast', 'fast', 'medium', 'slow', 'veryslow'] as const;
@@ -1543,6 +1590,14 @@ export interface ProductionDoc {
    * Absent / identity for contiguous-from-0 productions.
    */
   mixerInputMap?: Record<string, number>;
+  /**
+   * The multiview tile grid of the running activation, as reported by Strom
+   * (OL-121, spec multiviewer-tile-layout.md §2.3). `undefined` = not active,
+   * or not read yet; `null` = Strom answered without a grid (older Strom) or
+   * reported one that does not match the built flow. Set after activation,
+   * cleared on every stop path. Never exported to a config file.
+   */
+  multiviewGrid?: MultiviewGrid | null;
   /**
    * Persisted clip cue points (epic #206, issue #307 / OQ3). Maps a clip source's
    * mixerInput to the currently-cued clip and its cue position. A cued clip
