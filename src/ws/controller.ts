@@ -3785,8 +3785,9 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
 
       // On the first connect after (re)activation, Strom's PiP slots start empty
       // (flow-generator only sets num_pips). Write the layout there so what the
-      // operator saved is actually rendered (issue #177).
-      if (connectDoc && !watchOnly) await restorePipConfigsToStrom(connectDoc);
+      // operator saved is actually rendered (issue #177). Not awaited: a slow
+      // mixer must not hold back this socket's audio init, meters or live frames.
+      if (connectDoc && !watchOnly) void restorePipConfigsToStrom(connectDoc);
 
       const cachedDskLayers = dskLayersByProduction.get(id);
       if (cachedDskLayers) {

@@ -220,6 +220,15 @@ describe('restoring a saved PiP layout into a new flow', () => {
     expect(puts('flow-a')).toHaveLength(2);
   });
 
+  it('does not hold back a connect while the layout write is pending', async () => {
+    productionDocs.set(PROD, activeDoc('flow-a'));
+    pipDelay = () => 1000;
+    await connect(); // resolves at SNAPSHOT_END
+    await until(() => patches('flow-a').length > 0, 500);
+    expect(patches('flow-a')).toHaveLength(1);
+    expect(getMeterRelayRefCount(PROD)).toBe(1);
+  });
+
   it('writes nothing for a watcher alone, and translates pads for the next operator', async () => {
     const watcher = await stayedOpen('?mode=watch');
     await activate('flow-a');
