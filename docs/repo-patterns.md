@@ -1120,6 +1120,34 @@ needed the old plaintext turns into a 500. Wrap the comparison and treat "cannot
 "changed" (`storedAddressIs` in `src/routes/sources.ts`, issue #736; caught by
 `src/__tests__/srt-relay-routes.test.ts`).
 
+## Source-check flows are `source-check:<owner>:` tagged, ephemeral, and yield to activation
+
+`POST /api/v1/sources/:id/check` (issue #738, `docs/specs/source-check.md`, ADR-019) creates a
+short-lived Strom flow per check (`src/services/source-check.ts`). Rules that keep it from ever
+touching a production or leaking a decoder:
+
+- **The flow id is chosen at registration, before `flows.create`** (`SourceChecks.register`), and
+  sent as the flow's `id`. The sweep deletes this instance's flows whose `properties.description`
+  starts with `source-check:<deriveOwnerId()>:` and that are older than 30 s or not registered, so a
+  flow whose create is still in flight is never swept. Do not let Strom assign the id.
+- **Register before reading production statuses**, and `runActivationFlow` calls
+  `cancelSourceChecks(sourceIds, productionId, { timeoutMs: 5000 })` after the `activating` write
+  and before `activateStromFlow`. Either the check is in the registry when activation cancels it, or
+  it sees `activating`. Moving either call breaks that guarantee.
+- **Every awaited call's timeout is `min(stepCap, mark - now)`** against absolute marks from
+  request receipt (`SOURCE_CHECK_MARKS`); never add a call without clamping it, or the 15 s ceiling
+  goes. The `lastCheck` / `lastAudioStreams` writes run after the reply (`setImmediate`), never
+  before it.
+- **A delete that does not confirm keeps the entry registered** (the source answers
+  `busy`/`checking`) until the 5 s retry or the sweep removes the flow. `DELETE` answering 204 only
+  means the record is gone: Strom logs "pipeline resources may leak" on a failed stop and still
+  answers 204, so a real leak is only visible in Strom's `SystemStats` (spec §2.7).
+- **`lastCheck` is cleared wherever `lastAudioStreams` is** (PATCH of address/streamType), and also
+  on an `available` live read and when a production with the source reaches `active`. A new path
+  that changes a source's feed must clear both.
+- Check flows are `ephemeral: true` and never tagged `prod:`, so reconcile and flow-health ignore
+  them. Tests: `src/__tests__/source-check*.test.ts`.
+
 ## A route test's `ws/controller.js` mock must export everything `runActivationFlow` calls
 
 `runActivationFlow` (`src/routes/productions.ts`) ends with `reinitConnectedControllers`. A test

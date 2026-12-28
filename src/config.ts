@@ -432,6 +432,11 @@ export const config = {
    * recording off. Each recorded input adds one H.264 encode on Strom.
    */
   recordingMaxInputs: parseIntRangeEnv('RECORDING_MAX_INPUTS', 8, 0, 16),
+  // --- On-demand source check (issue #738, docs/specs/source-check.md §5) ---
+  /** Observation window of one source check from its flow start, in ms. 3000-11000, default 8000. */
+  sourceCheckTimeoutMs: parseIntRangeEnv('SOURCE_CHECK_TIMEOUT_MS', 8000, 3000, 11_000),
+  /** Source checks running at once on this instance; more answer `busy`/`check-limit`. 1-8, default 2. */
+  sourceCheckMaxConcurrent: parseIntRangeEnv('SOURCE_CHECK_MAX_CONCURRENT', 2, 1, 8),
   // --- Storage connections (issue #520, OL-21, docs/specs/storage-connections.md, ADR-009) ---
   /**
    * SSRF allowlist for operator-supplied storage-connection endpoints (ADR-009

@@ -586,6 +586,8 @@ components:
               type: string
               format: date-time
               description: ISO-8601 UTC time of the last ingest-state transition.
+        lastCheck:
+          $ref: '#/components/schemas/SourceCheckSummary'
         createdAt:
           type: string
           format: date-time
@@ -2748,6 +2750,201 @@ components:
           type: string
           description: Reserved; not reported yet (decoded caps do not carry it).
 
+    SourceCheckVideo:
+      type: object
+      required: [width, height, framerate, interlaced]
+      description: First decoded video stream of a source check, from the decoded caps.
+      properties:
+        width:
+          type: integer
+        height:
+          type: integer
+        framerate:
+          type: string
+          nullable: true
+          description: >-
+            GStreamer fraction as written in the caps (`50/1`, `30000/1001`);
+            null when the caps say `0/1` (variable) or do not state it.
+          example: 50/1
+        interlaced:
+          type: boolean
+          description: True when the caps' `interlace-mode` is `interleaved` or `mixed`.
+
+    SourceCheckSummary:
+      type: object
+      readOnly: true
+      required: [result, checkedAt]
+      description: >-
+        What is kept of the last source check (issue #738). Written after a
+        `sending`, `waiting-for-connection` or `unreachable` check (not for
+        `busy`, `unsupported-type` or an HTTP error). Removed when a PATCH
+        changes the source's `address` or `streamType`, and when the source has
+        been live since (an `available` answer of `GET .../audio-streams`, or a
+        production with the source reaching `active`). Studio lists a source
+        under "Things to check" when it has one whose `result` is not `sending`.
+      properties:
+        result:
+          type: string
+          enum: [sending, waiting-for-connection, unreachable]
+        reason:
+          type: string
+          enum: [no-connection, no-media, flow-failed, strom-cannot-receive, address-not-allowed, passphrase-unreadable]
+          description: Only for `unreachable`.
+        video:
+          allOf:
+            - $ref: '#/components/schemas/SourceCheckVideo'
+          nullable: true
+          description: Only for `sending`; null = the feed has no video stream.
+        checkedAt:
+          type: string
+          format: date-time
+
+    SourceCheckMode:
+      type: string
+      enum: [caller, listener, rendezvous, relay]
+      description: >-
+        How Strom reached the source: `caller` = Strom dialled the camera,
+        `listener` = the camera dials Strom, `relay` = both dial the SRT relay
+        (`srt+relay://`).
+
+    SourceCheckCleanup:
+      type: string
+      enum: [done, pending]
+      description: >-
+        `pending` = Strom did not confirm the check flow's delete in time; a
+        background retry owns it. For tests and logs.
+
+    SourceCheckSending:
+      type: object
+      required: [sourceId, result, checkedAt, durationMs, mode, video, audioStreams, cleanup]
+      description: The source delivered at least one decodable elementary stream.
+      properties:
+        sourceId: { type: string }
+        result: { type: string, enum: [sending] }
+        checkedAt: { type: string, format: date-time, description: When the check finished. }
+        durationMs: { type: integer, description: 'Wall time of the check, request receipt to response.' }
+        mode: { $ref: '#/components/schemas/SourceCheckMode' }
+        video:
+          allOf:
+            - $ref: '#/components/schemas/SourceCheckVideo'
+          nullable: true
+          description: First decoded video stream; null = the feed has no video (audio only).
+        audioStreams:
+          type: array
+          description: >-
+            Every decoded audio stream, same type and numbering as
+            `GET .../audio-streams` (`index` = the `audioStreamIndex` that
+            selects it). Empty = no audio stream. Codec and language are not
+            reported.
+          items:
+            $ref: '#/components/schemas/DiscoveredAudioStream'
+        cleanup: { $ref: '#/components/schemas/SourceCheckCleanup' }
+
+    SourceCheckWaiting:
+      type: object
+      required: [sourceId, result, checkedAt, durationMs, mode, cleanup]
+      description: >-
+        A source that connects to Strom (`listener`, `relay`): Strom was ready
+        to receive and no SRT data arrived within the window. The dial-in
+        address is the source's `connect`.
+      properties:
+        sourceId: { type: string }
+        result: { type: string, enum: [waiting-for-connection] }
+        checkedAt: { type: string, format: date-time }
+        durationMs: { type: integer }
+        mode: { $ref: '#/components/schemas/SourceCheckMode' }
+        cleanup: { $ref: '#/components/schemas/SourceCheckCleanup' }
+
+    SourceCheckUnreachable:
+      type: object
+      required: [sourceId, result, checkedAt, durationMs, mode, reason, cleanup]
+      properties:
+        sourceId: { type: string }
+        result: { type: string, enum: [unreachable] }
+        checkedAt: { type: string, format: date-time }
+        durationMs: { type: integer }
+        mode: { $ref: '#/components/schemas/SourceCheckMode' }
+        reason:
+          type: string
+          enum: [no-connection, no-media, flow-failed, strom-cannot-receive, address-not-allowed, passphrase-unreadable]
+          description: >-
+            `no-connection`: Strom dialled (`caller`/`rendezvous`) and no SRT
+            data arrived (camera off, wrong address, firewall, wrong
+            passphrase, or a peer that sends nothing).
+            `no-media`: SRT data arrived but nothing decoded.
+            `flow-failed`: Strom refused to start the check flow, or it stopped
+            by itself (`detail` carries Strom's error, passphrases removed).
+            `strom-cannot-receive`: Strom reports it cannot receive this
+            address (`detail`: `srt-listener-unsupported`,
+            `srt-rendezvous-unsupported`, `srt-relay-not-configured`,
+            `srt-relay-unknown`); no flow was created.
+            `address-not-allowed`: the stored address fails today's address
+            rules; no flow was created.
+            `passphrase-unreadable`: the stored passphrase cannot be
+            decrypted; no flow was created.
+        detail:
+          type: string
+          description: Only for `flow-failed` and `strom-cannot-receive`.
+        cleanup: { $ref: '#/components/schemas/SourceCheckCleanup' }
+
+    SourceCheckUnsupportedType:
+      type: object
+      required: [sourceId, result, checkedAt, durationMs, streamType]
+      description: Every `streamType` other than `srt` (EFP later; WHIP, html, clip never). Strom is not touched.
+      properties:
+        sourceId: { type: string }
+        result: { type: string, enum: [unsupported-type] }
+        checkedAt: { type: string, format: date-time }
+        durationMs: { type: integer }
+        streamType: { $ref: '#/components/schemas/StreamType' }
+
+    SourceCheckBusy:
+      type: object
+      required: [sourceId, result, checkedAt, durationMs, reason]
+      description: >-
+        The check did not run (or was cut short) so that no production is
+        disturbed. For a live source read the live tracks with
+        `GET .../audio-streams`.
+      properties:
+        sourceId: { type: string }
+        result: { type: string, enum: [busy] }
+        checkedAt: { type: string, format: date-time }
+        durationMs: { type: integer }
+        reason:
+          type: string
+          enum: [live, address-in-use, checking, check-limit, production-starting]
+          description: >-
+            `live`: the source is in an `active`/`activating` production
+            (`productionId`).
+            `address-in-use`: another source with the same SRT target is in
+            such a production (`productionId`, `otherSourceId`).
+            `checking`: a check of this source is already running (or its
+            flow delete is still being retried).
+            `check-limit`: SOURCE_CHECK_MAX_CONCURRENT checks are running on
+            this instance.
+            `production-starting`: a production using this source started
+            while the check ran; the check was cut short and its flow deleted
+            (`productionId`).
+        productionId: { type: string }
+        otherSourceId: { type: string }
+
+    SourceCheckResult:
+      description: Outcome of `POST /api/v1/sources/{id}/check`, discriminated by `result`.
+      oneOf:
+        - $ref: '#/components/schemas/SourceCheckSending'
+        - $ref: '#/components/schemas/SourceCheckWaiting'
+        - $ref: '#/components/schemas/SourceCheckUnreachable'
+        - $ref: '#/components/schemas/SourceCheckUnsupportedType'
+        - $ref: '#/components/schemas/SourceCheckBusy'
+      discriminator:
+        propertyName: result
+        mapping:
+          sending: '#/components/schemas/SourceCheckSending'
+          waiting-for-connection: '#/components/schemas/SourceCheckWaiting'
+          unreachable: '#/components/schemas/SourceCheckUnreachable'
+          unsupported-type: '#/components/schemas/SourceCheckUnsupportedType'
+          busy: '#/components/schemas/SourceCheckBusy'
+
     Production:
       type: object
       required: [id, name, status, sources, pipeline, macros, createdAt, updatedAt]
@@ -3889,6 +4086,59 @@ paths:
                 $ref: '#/components/schemas/AudioStreamDiscovery'
         '404':
           description: Not found
+
+  /api/v1/sources/{id}/check:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Check a source that is not live
+      description: >-
+        On-demand source check (issue #738, docs/specs/source-check.md). Opens
+        the saved `srt` (MPEG-TS) source for a few seconds in a short-lived
+        Strom flow, reads what arrives, deletes the flow and answers. The
+        stored source is always what is checked: there is no request body (an
+        empty body or `{}` is accepted, other fields are ignored).
+        Synchronous: the answer comes after the check flow was deleted, within
+        15 s (a sending camera typically answers in 2-5 s, one that is off
+        after SOURCE_CHECK_TIMEOUT_MS plus about 1 s). Every check outcome is a
+        200 with a `result`. A source in an active production answers `busy`
+        and the production is not touched; a production starting with the
+        source cuts a running check short. The result is saved on the source as
+        `lastCheck` after the reply (not for `busy` / `unsupported-type`), and
+        a `sending` result with audio also saves the audio list returned as
+        `saved` by `GET .../audio-streams`. Rate limit: 20 per minute per
+        client, on top of the global limit. Not counted as production hours.
+      operationId: checkSource
+      tags: [Sources]
+      responses:
+        '200':
+          description: Check result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceCheckResult'
+        '404':
+          description: No such source (only saved sources can be checked)
+        '429':
+          description: Too many checks from this client (20 per minute)
+        '503':
+          description: >-
+            `Strom unavailable`: Strom did not answer the flow create/start (no
+            flow is left behind). `Source check could not start`: the steps
+            before the flow (source read, production read, capabilities) did
+            not finish within 2 s. `Source check interrupted`: the server is
+            shutting down. Not saved as `lastCheck`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  statusCode: { type: integer }
 
   # ── Graphics ─────────────────────────────────────────────────────────────────
 

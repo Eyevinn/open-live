@@ -220,6 +220,19 @@ export interface FlowListResponse {
 }
 
 /**
+ * `GET /api/flows/{id}/srt-stats` (Strom `types/src/api.rs` `SrtStatsResponse`).
+ * Keyed by `<blockId>:<element>`. `connected` is a data-activity flag: true
+ * once SRT packets or bytes moved, not when the handshake completed (Strom
+ * `srt.rs` `caller_is_active`). The rest is typed loosely.
+ */
+export interface SrtStatsResponse {
+  flow_id?: string
+  stats?: {
+    connections?: Record<string, { role?: string; mode?: string; connected?: boolean; callers?: unknown[] }>
+  }
+}
+
+/**
  * POST /api/flows requires a client-supplied id (UUID).
  * The deployed Strom version deserialises this as the full Flow struct,
  * so blocks/elements/links can be included on creation.
@@ -1224,12 +1237,14 @@ export class StromClient {
   // -------------------------------------------------------------------------
 
   flows = {
-    list: () => this.get<FlowListResponse>('/api/flows'),
+    list: (timeoutMs?: number) => this.request<FlowListResponse>('GET', '/api/flows', undefined, timeoutMs),
     get: (id: string) => this.get<FlowResponse>(`/api/flows/${id}`),
-    create: (body: CreateFlowRequest) => this.post<FlowResponse>('/api/flows', body),
+    create: (body: CreateFlowRequest, timeoutMs?: number) =>
+      this.request<FlowResponse>('POST', '/api/flows', body, timeoutMs),
     update: (id: string, body: Flow) => this.put<FlowResponse>(`/api/flows/${id}`, body),
-    delete: (id: string) => this.del<void>(`/api/flows/${id}`),
-    start: (id: string) => this.post<FlowResponse>(`/api/flows/${id}/start`),
+    delete: (id: string, timeoutMs?: number) => this.request<void>('DELETE', `/api/flows/${id}`, undefined, timeoutMs),
+    start: (id: string, timeoutMs?: number) =>
+      this.request<FlowResponse>('POST', `/api/flows/${id}/start`, undefined, timeoutMs),
     stop: (id: string) => this.post<FlowResponse>(`/api/flows/${id}/stop`),
     updateProperties: (id: string, body: UpdateFlowPropertiesRequest) =>
       this.patch<FlowResponse>(`/api/flows/${id}/properties`, body),
@@ -1241,6 +1256,9 @@ export class StromClient {
     webrtcStats: (id: string) => this.get<WebRtcStatsResponse>(`/api/flows/${id}/webrtc-stats`),
     padCaps: (id: string, timeoutMs?: number) =>
       this.request<Record<string, unknown>>('GET', `/api/flows/${id}/pad-caps`, undefined, timeoutMs),
+    /** Per-connection SRT state of a running flow (Strom `SrtStatsResponse`; only `connected` is relied on). */
+    srtStats: (id: string, timeoutMs?: number) =>
+      this.request<SrtStatsResponse>('GET', `/api/flows/${id}/srt-stats`, undefined, timeoutMs),
     thumbnail: (id: string, blockId: string, index?: number) => {
       const q = index !== undefined ? `?index=${index}` : ''
       return `${this.baseUrl}/api/flows/${id}/blocks/${blockId}/thumbnail${q}`
