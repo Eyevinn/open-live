@@ -1154,18 +1154,22 @@ function channelRoutingProps(productionId: string, chNum: number, routed: boolea
  */
 async function isChannelRouted(productionId: string, doc: ProductionDoc, audioBlockId: string, chIdx: number): Promise<boolean> {
   const afvSet = afvChannelsByProduction.get(productionId)
+  let askStrom = false
   if (afvSet && afvSet.size > 0) {
     const channel = (await loadAudioChannels(doc.sources)).find((c) => c.channel === chIdx)
     if (channel && afvSet.has(channel.assignment.mixerInput)) {
       const { pgm } = getTally(productionId)
       // Audio follow opens every AFV channel while a PiP is on program.
-      if (pgm === null && pgmPipByProduction.get(productionId) != null) return true
-      return pgm === channel.assignment.mixerInput
+      if (pgm !== null) return pgm === channel.assignment.mixerInput
+      if (pgmPipByProduction.get(productionId) != null) return true
+      // With nothing on program, audio follow may have left the channel open
+      // (a TAKE from an empty preview) or closed (AFV_SET).
+      askStrom = true
     }
   }
   const muted = mutedElementsByProduction.get(productionId)
-  if (muted) return !muted.has(`ch${chIdx + 1}`)
-  // The mixer has not been read, so only Strom knows whether the channel is muted.
+  if (muted && !askStrom) return !muted.has(`ch${chIdx + 1}`)
+  // Otherwise, or while the mixer has not been read, only Strom knows.
   const strom = await makeStromClient()
   const { properties } = await strom.flows.getBlockProperties(doc.stromFlowId!, audioBlockId)
   const routed = stromChannelRouted(chIdx + 1, properties ?? {})

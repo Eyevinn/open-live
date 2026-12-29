@@ -316,6 +316,8 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
   it('after a reactivation, a socket that stayed open drops the old groups and gets the new flow\'s', async () => {
     const s = await openSocket();
     await setGroup(s, 1, 1, true);
+    // The write reaches the fake Strom before the frame that confirms it arrives.
+    await s.waitFor((m) => m['type'] === 'GRP_SEND_STATE' && m['applied'] === true);
     clearAudioState(PROD);
     mixerState = { ...builtMixer(), ch2_to_main: false, ch2_to_grp2: true };
     const seen = s.messages.length;
@@ -456,6 +458,26 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     expect(heardInProgram(1)).toBe(true);
   });
 
+  it.each([
+    { left: 'open', by: 'a TAKE from an empty preview', take: true },
+    { left: 'closed', by: 'AFV_SET', take: false },
+  ])('with nothing on program, assigning a group leaves an AFV channel $left, as $by did', async ({ take }) => {
+    const s = await openSocket();
+    setTally(PROD, { pgm: take ? 'video_in_1' : null, pvw: null });
+    let before = patches.length;
+    s.send({ type: 'AFV_SET', mixerInput: 'video_in_1', enabled: true });
+    await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
+    if (take) {
+      before = patches.length;
+      s.send({ type: 'TAKE' }); // audio follow opens every AFV channel
+      await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
+    }
+    expect(heardInProgram(1)).toBe(take);
+
+    expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: take, ch1_to_main: false } });
+    expect(heardInProgram(1)).toBe(take);
+  });
+
   const refusedGroup = (bus: number) => (m: Record<string, unknown>) =>
     m['type'] === 'GRP_SEND_STATE' && m['grpBus'] === bus && m['enabled'] === false;
 
@@ -499,6 +521,22 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled: true });
     await s.waitFor(refusedGroup(1));
     expect(patches).toEqual([]);
+    expect(heardInProgram(1)).toBe(true);
+  });
+
+  it('turns off an assignment to a missing bus once a read of the mixer succeeds', async () => {
+    groupsBuilt = 0;
+    mixerState = {}; // every read fails, so the press cannot be checked
+    const s = await openSocket();
+    const warn = vi.spyOn(console, 'warn');
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled: true });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[controller] GRP_SEND_SET error:', expect.anything()));
+    warn.mockRestore();
+
+    mixerState = builtMixer();
+    await s.waitFor(refusedGroup(1), 4000);
+    await setMute(s, 1, true);
+    await setMute(s, 1, false);
     expect(heardInProgram(1)).toBe(true);
   });
 
