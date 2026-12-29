@@ -144,7 +144,7 @@ otherwise ignored. The inbound type union (`src/ws/controller.ts`):
 | `TRANSITION` | `mixerInput: string`, `transitionType: string`, `durationMs?: number`, `afvRampUpMs?: number`, `afvRampDownMs?: number` | Auto transition to the given input |
 | `TAKE` | `pip?: number`, `transitionType?: string`, `durationMs?: number`, `afvRampUpMs?: number`, `afvRampDownMs?: number` | Swap PGM/PVW (take) |
 | `SET_PVW` | `mixerInput: string` | Set the preview bus input |
-| `FTB` | `active?: boolean`, `durationMs?: number` | Fade to black |
+| `FTB` | `active?: boolean`, `durationMs?: number` | Fade to black. With `active`, sets that state: when the program already is in it (Strom's `ftb_active`), nothing changes and `FTB_STATE` reports the current state; when Strom's state cannot be read, the sender gets `ERROR` and nothing changes. Without `active`, toggles between black and picture. FTB commands for one production run one at a time |
 | `SET_OVL` | `alpha: number` | Set overlay alpha (0.0–1.0) |
 | `GO_LIVE` | — | Mark the production on-air |
 | `CUT_STREAM` | — | Take the production off-air |
@@ -196,7 +196,7 @@ are emitted from `src/ws/controller.ts` and `src/services/meter-relay.ts`:
 |---|---|---|
 | `TALLY` | `pgm: string \| null`, `pvw: string \| null`, `pgmBg: string \| null`, `pgmPip: number \| null`, `pvwPip: number \| null`, `program: string[]`, `preview: string[]`, `contributions: Array<{ source: string; role: 'main' \| 'pip-bg' \| 'pip-inset' \| 'dsk' \| 'graphic' }>`, `transitionType?: string`, `durationMs?: number` | Tally (PGM/PVW) changes; also sent on connect, and to sockets that stayed open when the production is activated again |
 | `PIP_STATE` | `pgmPip: number \| null`, `pvwPip: number \| null`, `pips: PipConfig[]` | PiP program/preview/config changes; also sent on connect, and to sockets that stayed open when the production is activated again |
-| `FTB_STATE` | `active: boolean` | Fade-to-black state changes |
+| `FTB_STATE` | `active: boolean`, `durationMs?: number` | Fade-to-black state after every `FTB` command (`durationMs` is the fade sent); also sent on connect, watchers included, from Strom's `ftb_active` when the production has a vision mixer |
 | `ON_AIR` | `value: boolean` | Production goes on/off air (`GO_LIVE` / `CUT_STREAM`) |
 | `OVL_STATE` | `alpha: number` | Overlay alpha changes; also sent on connect |
 | `GRAPHIC` | `overlayId: string`, `active: boolean` | A graphics overlay is shown/hidden |

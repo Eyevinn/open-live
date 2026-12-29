@@ -1946,13 +1946,30 @@ function runSerializedSwitcherCommand(
   productionId: string,
   task: () => Promise<void>,
 ): Promise<void> {
-  const prev = switcherCommandChains.get(productionId) ?? Promise.resolve();
+  return runSerialized(switcherCommandChains, productionId, task);
+}
+
+/**
+ * Per-production tail of the FTB command chain (issue #750). Strom's FTB
+ * endpoint only toggles, so an `FTB` with `active` reads the state and then
+ * toggles; two such commands running at once would both read the same state
+ * and toggle twice. Running them one at a time keeps read + toggle atomic.
+ */
+const ftbCommandChains = new Map<string, Promise<unknown>>();
+
+/** Run `task` after the previous task queued on `chains` for this production settled. */
+function runSerialized(
+  chains: Map<string, Promise<unknown>>,
+  productionId: string,
+  task: () => Promise<void>,
+): Promise<void> {
+  const prev = chains.get(productionId) ?? Promise.resolve();
   const result = prev.then(() => task());
   const tail = result.catch(() => {});
-  switcherCommandChains.set(productionId, tail);
+  chains.set(productionId, tail);
   void tail.then(() => {
-    if (switcherCommandChains.get(productionId) === tail) {
-      switcherCommandChains.delete(productionId);
+    if (chains.get(productionId) === tail) {
+      chains.delete(productionId);
     }
   });
   return result;
@@ -2377,14 +2394,36 @@ export async function handleMessage(
     }
     case 'FTB': {
       if (!doc.stromFlowId || !doc.mixerBlockId) break;
-      try {
-        const strom = await makeStromClient();
-        const result = await strom.mixer.fadeToBlack(doc.stromFlowId, doc.mixerBlockId, { active: msg.active ?? true, duration_ms: msg.durationMs ?? 1000 });
-        broadcast(productionId, { type: 'FTB_STATE', active: result.active, durationMs: msg.durationMs ?? 1000 });
-      } catch (err) {
-        console.warn('[controller] Strom FTB error:', err);
-        ws.send(JSON.stringify({ type: 'ERROR', error: 'FTB failed' }));
-      }
+      const flowId = doc.stromFlowId;
+      const blockId = doc.mixerBlockId;
+      const durationMs = msg.durationMs ?? 1000;
+      // Strom's FTB endpoint only toggles (its request has no `active`), so a
+      // requested state is reached by reading `ftb_active` first (issue #750).
+      // Without `active` the command toggles, as Classic and Companion expect.
+      await runSerialized(ftbCommandChains, productionId, async () => {
+        let strom: StromClient;
+        try {
+          strom = await makeStromClient();
+          if (typeof msg.active === 'boolean') {
+            const current = (await strom.mixer.getState(flowId, blockId)).ftb_active;
+            if (current === msg.active) {
+              broadcast(productionId, { type: 'FTB_STATE', active: current, durationMs });
+              return;
+            }
+          }
+        } catch (err) {
+          console.warn('[controller] Strom FTB state read error:', err);
+          ws.send(JSON.stringify({ type: 'ERROR', error: `FTB failed: ${stromErrorMessage(err)}` }));
+          return;
+        }
+        try {
+          const result = await strom.mixer.fadeToBlack(flowId, blockId, { duration_ms: durationMs });
+          broadcast(productionId, { type: 'FTB_STATE', active: result.active, durationMs });
+        } catch (err) {
+          console.warn('[controller] Strom FTB error:', err);
+          ws.send(JSON.stringify({ type: 'ERROR', error: 'FTB failed' }));
+        }
+      });
       break;
     }
     case 'SET_OVL': {
@@ -3980,9 +4019,24 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
         }
       }
 
-      // The mixer state the FX sync below reads, reused for the multiview grid
-      // re-read (OL-121, spec multiviewer-tile-layout.md §4) — no extra request.
+      // One vision-mixer state read per connect, whenever there is a mixer: it
+      // gives FTB_STATE below, the FX sync in the audio branch, and the
+      // multiview grid re-read (OL-121, spec multiviewer-tile-layout.md §4).
       let connectMixerState: VisionMixerStateResponse | undefined;
+      if (connectDoc?.stromFlowId && connectDoc.mixerBlockId) {
+        try {
+          const stromMixer = await makeStromClient();
+          connectMixerState = await stromMixer.mixer.getState(connectDoc.stromFlowId, connectDoc.mixerBlockId);
+        } catch {
+          // Non-fatal: no live mixer state (pipeline not running) or an older Strom.
+        }
+      }
+      // Tell every connecting socket, watchers included, whether the program
+      // is black, from Strom's own state (issue #750). Without it a reloaded
+      // controller shows "Fade to black" while the program is black.
+      if (connectMixerState && typeof connectMixerState.ftb_active === 'boolean') {
+        socket.send(JSON.stringify({ type: 'FTB_STATE', active: connectMixerState.ftb_active }));
+      }
       // Sync audio channel state and start meter relay using the audio mixer block
       if (connectDoc?.stromFlowId) {
         try {
@@ -4220,11 +4274,9 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
             const rampUpMs   = rampEntry?.rampUpMs   ?? 300;
             const rampDownMs = rampEntry?.rampDownMs ?? 50;
             socket.send(JSON.stringify({ type: 'AFV_RAMP_STATE', rampUpMs, rampDownMs }));
-            // Fetch live FX state from Strom on connect so fxAvailable is authoritative
-            try {
-              const stromFx = await makeStromClient();
-              const mixerState = await stromFx.mixer.getState(connectDoc.stromFlowId!, connectDoc.mixerBlockId!);
-              connectMixerState = mixerState;
+            // Live FX state from the connect-time mixer read so fxAvailable is authoritative
+            const mixerState = connectMixerState;
+            if (mixerState) {
               if (mixerState.fx_available !== undefined) {
                 fxAvailableByProduction.set(id, mixerState.fx_available);
               }
@@ -4240,8 +4292,6 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
               if (mixerState.master_effect) {
                 masterEffectByProduction.set(id, mixerState.master_effect);
               }
-            } catch {
-              // Non-fatal — older Strom versions may not support this endpoint
             }
             const fxAvailable = fxAvailableByProduction.get(id) ?? false;
             socket.send(JSON.stringify({

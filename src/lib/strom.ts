@@ -454,8 +454,8 @@ export interface DskToggleResponse {
   message: string
 }
 
+/** Strom's FTB endpoint toggles; its request carries only the fade duration. */
 export interface FadeToBlackRequest {
-  active?: boolean
   duration_ms: number
 }
 
