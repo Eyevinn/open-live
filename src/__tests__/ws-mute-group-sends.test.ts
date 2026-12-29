@@ -72,6 +72,10 @@ const PROPS_PATH = `/api/flows/${FLOW}/blocks/${AUDIO_BLOCK}/properties`;
 let mixerState: Record<string, unknown> = {};
 // Keys Strom refuses to change, keeping its current value.
 const refusedKeys = new Set<string>();
+// Group buses the mixer was built with. Strom refuses a write to any other and
+// leaves it out of reads.
+let groupsBuilt = 2;
+const missingBus = (key: string) => Number(/_to_grp(\d+)$/.exec(key)?.[1] ?? 0) > groupsBuilt;
 const patches: Array<{ properties: Record<string, unknown>; ramp_ms_overrides?: Record<string, number> }> = [];
 
 const stromServer: Server = createServer((req, res) => {
@@ -103,10 +107,11 @@ const stromServer: Server = createServer((req, res) => {
       });
       const rejected: Record<string, string> = {};
       for (const [key, value] of Object.entries(properties)) {
-        if (refusedKeys.has(key)) rejected[key] = 'guarded';
+        if (missingBus(key)) rejected[key] = 'element not found';
+        else if (refusedKeys.has(key)) rejected[key] = 'guarded';
         else mixerState[key] = value;
       }
-      const current = Object.fromEntries(Object.keys(properties).map((key) => [key, mixerState[key]]));
+      const current = Object.fromEntries(Object.keys(properties).filter((key) => !missingBus(key)).map((key) => [key, mixerState[key]]));
       res.end(JSON.stringify({ block_id: AUDIO_BLOCK, properties: current, rejected }));
       return;
     }
@@ -158,7 +163,7 @@ function builtMixer(): Record<string, unknown> {
   for (let ch = 1; ch <= NUM_CHANNELS; ch++) {
     props[`ch${ch}_fader`] = 1;
     props[`ch${ch}_to_main`] = true;
-    for (let grp = 1; grp <= NUM_GROUPS; grp++) props[`ch${ch}_to_grp${grp}`] = false;
+    for (let grp = 1; grp <= groupsBuilt; grp++) props[`ch${ch}_to_grp${grp}`] = false;
   }
   return props;
 }
@@ -249,6 +254,7 @@ function lastPatchWith(key: string) {
 beforeEach(async () => {
   clearAudioState(PROD);
   setTally(PROD, { pgm: null, pvw: null });
+  groupsBuilt = 2;
   mixerState = builtMixer();
   refusedKeys.clear();
   patches.length = 0;
@@ -447,6 +453,52 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
 
     expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: true, ch1_to_main: false } });
+    expect(heardInProgram(1)).toBe(true);
+  });
+
+  const refusedGroup = (bus: number) => (m: Record<string, unknown>) =>
+    m['type'] === 'GRP_SEND_STATE' && m['grpBus'] === bus && m['enabled'] === false;
+
+  it('on a mixer with no group buses, assigning one changes nothing and says so', async () => {
+    groupsBuilt = 0;
+    mixerState = builtMixer();
+    const s = await openSocket();
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled: true, cmdId: 'g1' });
+    await s.waitFor((m) => m['type'] === 'NACK' && m['cmdId'] === 'g1');
+    await s.waitFor(refusedGroup(1));
+    expect(patches).toEqual([]);
+    expect(heardInProgram(1)).toBe(true);
+
+    await setMute(s, 1, true);
+    expect(heardInProgram(1)).toBe(false);
+    await setMute(s, 1, false);
+    expect(heardInProgram(1)).toBe(true);
+    const reloaded = await openSocket();
+    expect(reloaded.messages.some((m) => m['type'] === 'GRP_SEND_STATE')).toBe(false);
+  });
+
+  it('assigning a bus beyond the mixer\'s leaves the channel in the groups it has', async () => {
+    groupsBuilt = 1;
+    mixerState = builtMixer();
+    const s = await openSocket();
+    await setGroup(s, 1, 1, true);
+    const before = patches.length;
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 2, level: 1, enabled: true });
+    await s.waitFor((m) => m['type'] === 'ERROR');
+    expect(patches.length).toBe(before);
+    expect((await setMute(s, 1, true)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false });
+  });
+
+  it('asks an unread mixer for its buses before assigning one', async () => {
+    groupsBuilt = 0;
+    mixerState = builtMixer();
+    const fader = mixerState['main_fader'];
+    delete mixerState['main_fader']; // the connect read fails
+    const s = await openSocket();
+    mixerState['main_fader'] = fader;
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled: true });
+    await s.waitFor(refusedGroup(1));
+    expect(patches).toEqual([]);
     expect(heardInProgram(1)).toBe(true);
   });
 

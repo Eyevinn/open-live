@@ -1083,6 +1083,39 @@ const auxMasterByProduction = new Map<string, Map<number, { volume: number; mute
 const grpSendByProduction = new Map<string, Map<string, { level: number; enabled: boolean }>>()
 
 /**
+ * The 1-based group buses each running mixer was built with, recorded when the
+ * mixer is read. No entry means it has not been read.
+ */
+const groupBusesByProduction = new Map<string, Set<number>>()
+
+/** Strom reports a `ch{N}_to_grp{G}` for every group bus the mixer has, and none for others. */
+function mixerGroupBuses(properties: Record<string, unknown>): Set<number> {
+  const buses = new Set<number>()
+  for (const key of Object.keys(properties)) {
+    const m = /^ch\d+_to_grp(\d+)$/.exec(key)
+    if (m) buses.add(parseInt(m[1]!, 10))
+  }
+  return buses
+}
+
+/** Whether the mixer has group bus `grpBus`, asking Strom if it has not been read. */
+async function hasGroupBus(productionId: string, flowId: string, audioBlockId: string, chIdx: number, grpBus: number): Promise<boolean> {
+  const known = groupBusesByProduction.get(productionId)
+  if (known) return known.has(grpBus)
+  const strom = await makeStromClient()
+  const { properties } = await strom.flows.getBlockProperties(flowId, audioBlockId)
+  // Strom answers with no properties while the flow is not running.
+  if (properties?.[`ch${chIdx + 1}_to_main`] === undefined) throw new Error(`Strom returned no routing for ch${chIdx + 1}`)
+  return mixerGroupBuses(properties).has(grpBus)
+}
+
+/** Forgets an assignment to a group bus the mixer lacks and turns it off in every client. */
+function dropGroupSend(productionId: string, elementId: string, grpBus: number, level: number): void {
+  grpSendByProduction.get(productionId)?.delete(`${elementId}_grp${grpBus}`)
+  broadcast(productionId, { type: 'GRP_SEND_STATE', elementId, grpBus, level, enabled: false })
+}
+
+/**
  * The 1-based group buses the operator has assigned channel `elementId` (e.g.
  * "ch1") to, from the GRP send cache.
  */
@@ -1273,6 +1306,7 @@ function forgetMixerState(productionId: string): void {
   mutedElementsByProduction.delete(productionId)
   channelLevelsByProduction.delete(productionId)
   grpSendByProduction.delete(productionId)
+  groupBusesByProduction.delete(productionId)
   audioReads.delete(productionId)
   clearTimeout(audioReadRetries.get(productionId))
   audioReadRetries.delete(productionId)
@@ -1393,6 +1427,7 @@ function adoptAudioState(productionId: string, retryMs = AUDIO_READ_RETRY_MS): P
         readBack.push({ elementId: m[1]!, grpBus: Number(m[2]) });
       }
       grpSendByProduction.set(productionId, sends);
+      groupBusesByProduction.set(productionId, mixerGroupBuses(properties));
       numAudioChannelsByProduction.set(productionId, numChannels);
       channelLevelsByProduction.set(productionId, levels);
       mutedElementsByProduction.set(productionId, muted);
@@ -1400,6 +1435,13 @@ function adoptAudioState(productionId: string, retryMs = AUDIO_READ_RETRY_MS): P
       if (!afvChannelsByProduction.has(productionId)) afvChannelsByProduction.set(productionId, new Set());
       broadcastAudioState(productionId, numChannels, muted, stromMuteState('main', properties));
       for (const send of readBack) broadcast(productionId, { type: 'GRP_SEND_STATE', ...send, level: 1, enabled: true });
+      // Assignments made before the read to a bus this mixer turns out to lack.
+      for (const [key, { level }] of sends) {
+        const m = /^(ch\d+)_grp(\d+)$/.exec(key);
+        if (m && !groupBusesByProduction.get(productionId)!.has(Number(m[2]))) {
+          dropGroupSend(productionId, m[1]!, Number(m[2]), level);
+        }
+      }
 
       // Live keys only; the construction-time ch{N}_hpf_enabled is applied by
       // the flow generator at build and would be refused on a running pipeline.
@@ -3379,7 +3421,20 @@ export async function handleMessage(
       // carries ch{N}_to_main and the channel's other group sends, all computed
       // from the cache when the timer fires: assigning moves the channel from the
       // direct path to the group in ONE update, unassigning moves it back.
+      // A group the mixer lacks must never be assigned: the channel would leave
+      // the direct path and reach nothing.
+      const rejectMissingGroup = () => {
+        dropGroupSend(productionId, msg.elementId, msg.grpBus, msg.level);
+        if (!msg.enabled) return;
+        const errText = `Audio: this show has no group ${msg.grpBus}`;
+        if (cmdId) sendNack(ws, productionId, cmdId, errText);
+        else ws.send(JSON.stringify({ type: 'ERROR', error: errText }));
+      };
       const chMatch = /^ch(\d+)$/.exec(msg.elementId);
+      if (chMatch && groupBusesByProduction.get(productionId)?.has(msg.grpBus) === false) {
+        rejectMissingGroup();
+        break;
+      }
       if (chMatch && doc.stromFlowId && ctx.audioBlockId) {
         const chIdx = parseInt(chMatch[1], 10) - 1;
         const flowId = doc.stromFlowId;
@@ -3390,6 +3445,10 @@ export async function handleMessage(
         pendingVolume.set(debounceKey, setTimeout(async () => {
           pendingVolume.delete(debounceKey);
           try {
+            if (!await hasGroupBus(productionId, flowId, capturedAudioBlockId, chIdx, msg.grpBus)) {
+              rejectMissingGroup();
+              return;
+            }
             const routed = await isChannelRouted(productionId, doc, capturedAudioBlockId, chIdx);
             const assigned = grpSendByProduction.get(productionId)?.get(`ch${chIdx + 1}_grp${msg.grpBus}`)?.enabled ?? false;
             const s = await makeStromClient();

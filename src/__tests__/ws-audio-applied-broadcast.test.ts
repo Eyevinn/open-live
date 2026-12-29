@@ -40,7 +40,7 @@ vi.mock('../lib/strom.js', async (importOriginal) => {
   class StromClient {
     flows = {
       updateBlockProperties: updateBlockPropertiesMock,
-      getBlockProperties: vi.fn().mockResolvedValue({ properties: { ch1_to_main: true } }),
+      getBlockProperties: vi.fn().mockResolvedValue({ properties: { ch1_to_main: true, ch1_to_grp1: false } }),
       get: vi.fn(),
     };
     properties = { updateElement: updateElementMock };
