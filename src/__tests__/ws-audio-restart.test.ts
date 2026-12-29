@@ -22,7 +22,11 @@ vi.mock('../db/index.js', () => {
     if (!doc) throw new Error('not_found');
     return doc;
   });
-  const empty = () => ({ get, insert: vi.fn().mockResolvedValue({ ok: true }), find: vi.fn().mockResolvedValue({ docs: [] }) });
+  const insert = vi.fn(async (doc: Record<string, unknown>) => {
+    docs.set(doc['_id'] as string, doc);
+    return { ok: true, rev: '2-abc' };
+  });
+  const empty = () => ({ get, insert, find: vi.fn().mockResolvedValue({ docs: [] }) });
   return {
     getDb: empty,
     getSourcesDb: empty,
@@ -145,13 +149,15 @@ function newProduction(overrides: Record<string, unknown> = {}): string {
 
 type Frame = Record<string, unknown>;
 
-async function connect(id: string): Promise<{ ws: WebSocket; frames: Frame[] }> {
+/** `early` is sent as soon as the socket opens, ahead of the connect sync. */
+async function connect(id: string, { watch = false, early }: { watch?: boolean; early?: Frame } = {}): Promise<{ ws: WebSocket; frames: Frame[] }> {
   const { port } = app.server.address() as AddressInfo;
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/productions/${id}/controller`);
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/productions/${id}/controller${watch ? '?mode=watch' : ''}`);
   sockets.push(ws);
   const frames: Frame[] = [];
   await new Promise<void>((resolve, reject) => {
     ws.on('error', reject);
+    if (early) ws.on('open', () => ws.send(JSON.stringify(early)));
     ws.on('message', (data) => {
       const frame = JSON.parse(data.toString()) as Frame;
       frames.push(frame);
@@ -352,4 +358,72 @@ describe('first operator connect with no audio state in memory', () => {
     expect(shown(third.frames)['ch2.mute']).toBe(true);
   });
 
+});
+
+describe('inputs that follow the picture, after a restart', () => {
+  // ch1 is video_in_1 and ch2 is video_in_2.
+  const sources = [
+    { sourceId: '__test1__', mixerInput: 'video_in_1' },
+    { sourceId: '__test2__', mixerInput: 'video_in_2' },
+  ];
+  const saved = { flowId: FLOW, inputs: ['video_in_1', 'video_in_2'] };
+  const following = (frames: Frame[]) =>
+    [...new Set(frames.filter((f) => f.type === 'AFV_STATE' && f.enabled).map((f) => f.mixerInput))].sort();
+  const send = (ws: WebSocket, message: Frame) => ws.send(JSON.stringify(message));
+
+  it('saves each change, and reads it back once memory is gone', async () => {
+    const id = newProduction({ sources });
+    const { ws } = await connect(id);
+    send(ws, { type: 'AFV_SET', mixerInput: 'video_in_1', enabled: true });
+    send(ws, { type: 'AFV_SET', mixerInput: 'video_in_2', enabled: true });
+    await waitFor(() => JSON.stringify(docs.get(id)!['audioFollow']) === JSON.stringify(saved));
+    send(ws, { type: 'AFV_SET', mixerInput: 'video_in_2', enabled: false });
+    await waitFor(() => (docs.get(id)!['audioFollow'] as typeof saved).inputs.length === 1);
+    clearAudioState(id);
+    expect(following((await connect(id)).frames)).toEqual(['video_in_1']);
+  });
+
+  it('moves the sound on the next cut, having written nothing on connecting', async () => {
+    mixer = { ...CREW, ch1_to_main: true, ch2_to_main: false };
+    const id = newProduction({ sources, audioFollow: saved, tally: { pgm: 'video_in_1', pvw: null } });
+    const { ws, frames } = await connect(id);
+    expect(following(frames)).toEqual(saved.inputs);
+    expect(shown(frames)).toMatchObject({ 'ch1.mute': false, 'ch2.mute': false });
+    expect(patches).toEqual([]);
+    send(ws, { type: 'CUT', mixerInput: 'video_in_2' });
+    await waitFor(() => mixer['ch2_to_main'] === true && mixer['ch1_to_main'] === false);
+  });
+
+  it('keeps the other inputs when a change is the first thing asked of it', async () => {
+    const id = newProduction({ sources, audioFollow: saved });
+    const { ws } = await connect(id, { early: { type: 'AFV_SET', mixerInput: 'video_in_2', enabled: false } });
+    await waitFor(() => (docs.get(id)!['audioFollow'] as typeof saved).inputs.length === 1);
+    expect((docs.get(id)!['audioFollow'] as typeof saved).inputs).toEqual(['video_in_1']);
+    ws.close();
+  });
+
+  it('tells a watcher that connects first', async () => {
+    const id = newProduction({ sources, audioFollow: saved });
+    expect(following((await connect(id, { watch: true })).frames)).toEqual(saved.inputs);
+  });
+
+  it('ignores what was saved for another flow', async () => {
+    const id = newProduction({ sources, audioFollow: { ...saved, flowId: 'flow-old' } });
+    expect(following((await connect(id)).frames)).toEqual([]);
+  });
+
+  it('reports a followed channel closed while on program as muted', async () => {
+    mixer = { ...CREW, ch1_to_main: false, ch2_to_main: false };
+    const id = newProduction({ sources, audioFollow: saved, tally: { pgm: 'video_in_1', pvw: null } });
+    expect(shown((await connect(id)).frames)).toMatchObject({ 'ch1.mute': true, 'ch2.mute': false });
+  });
+
+  it('reaches a socket that connected while the mixer could not be read', async () => {
+    readFails = true;
+    const id = newProduction({ sources, audioFollow: saved });
+    const { frames } = await connect(id);
+    frames.length = 0;
+    readFails = false;
+    await waitFor(() => following(frames).length === 2);
+  });
 });
