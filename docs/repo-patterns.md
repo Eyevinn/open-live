@@ -1100,9 +1100,11 @@ and broadcasts the operator's `enabled` unchanged. Consequences:
   `to_grp` is open), or use the mute registry.
 - **The guest-return mirror takes `routed`**, not the new `to_main`
   (`mirrorToMainForPersistedReturns(..., new Map([[ch, routed]]))`).
-- The assignment lives only in the in-memory `grpSendByProduction`, so the
-  first-connect/reactivation init opens `to_main`, closes every group send (from the mixer block's
-  `num_groups`) and clients get GRP_STATE_RESET — a backend restart drops the groups.
+- The assignment lives only in the in-memory `grpSendByProduction`, and the first-connect read
+  writes no routing, so it rebuilds the assignments from the group sends Strom holds open. A
+  closed send cannot be told from an unassigned one.
+- Until that read succeeds there is no mute registry: GRP_SEND_SET asks Strom whether the channel
+  is routed, and writes nothing if Strom cannot say.
 
 Never mute with `ch{N}_mute` for this — it also silences post-fader aux sends, PFL and meters. Any
 new path that writes a channel's program routing must go through `channelRoutingProps()`

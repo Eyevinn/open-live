@@ -121,7 +121,7 @@ process.env['STROM_URL'] = `http://127.0.0.1:${(stromServer.address() as Address
 afterAll(() => stromServer.close());
 
 const { buildServer } = await import('../server.js');
-const { clearAudioState } = await import('../ws/controller.js');
+const { clearAudioState, reinitConnectedControllers } = await import('../ws/controller.js');
 const { setTally } = await import('../services/tally.service.js');
 
 const PROD = 'prod-mute-groups';
@@ -148,6 +148,17 @@ function makeProductionDoc() {
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   };
+}
+
+/** The mixer as Strom builds it: full level, every channel on MAIN and in no group. */
+function builtMixer(): Record<string, unknown> {
+  const props: Record<string, unknown> = { main_fader: 1 };
+  for (let ch = 1; ch <= NUM_CHANNELS; ch++) {
+    props[`ch${ch}_fader`] = 1;
+    props[`ch${ch}_to_main`] = true;
+    for (let grp = 1; grp <= NUM_GROUPS; grp++) props[`ch${ch}_to_grp${grp}`] = false;
+  }
+  return props;
 }
 
 /** Whether channel `ch` reaches MAIN: directly, or through any group bus. */
@@ -236,7 +247,7 @@ function lastPatchWith(key: string) {
 beforeEach(async () => {
   clearAudioState(PROD);
   setTally(PROD, { pgm: null, pvw: null });
-  mixerState = {};
+  mixerState = builtMixer();
   refusedKeys.clear();
   patches.length = 0;
   productionDocs.clear();
@@ -251,13 +262,68 @@ afterEach(async () => {
 });
 
 describe('a muted channel in a group is not heard in the program (#730)', () => {
-  it('first connect closes every group send along with the channel reset', async () => {
-    await openSocket();
-    const init = patches[0]!.properties;
-    for (let ch = 1; ch <= NUM_CHANNELS; ch++) {
-      expect(init[`ch${ch}_to_main`]).toBe(true);
-      for (let grp = 1; grp <= NUM_GROUPS; grp++) expect(init[`ch${ch}_to_grp${grp}`]).toBe(false);
-    }
+  const groupSendStates = (s: Live) => s.messages
+    .filter((m) => m['type'] === 'GRP_SEND_STATE')
+    .map((m) => `${m['elementId']}_grp${m['grpBus']}:${m['enabled']}`);
+
+  it('after a restart, reads the open group sends back and writes nothing, so a mute closes them', async () => {
+    Object.assign(mixerState, { ch1_to_main: false, ch1_to_grp1: true, ch2_to_main: false, ch2_to_grp2: true });
+    const s = await openSocket();
+
+    expect(patches).toEqual([]);
+    expect(new Set(groupSendStates(s))).toEqual(new Set(['ch1_grp1:true', 'ch2_grp2:true']));
+    expect(s.messages.some((m) => m['type'] === 'GRP_STATE_RESET')).toBe(false);
+
+    expect((await setMute(s, 1, true)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false });
+    expect(heardInProgram(1)).toBe(false);
+  });
+
+  it('a retried read keeps sends set in the meantime, fills in the rest and tells clients', async () => {
+    Object.assign(mixerState, { ch1_to_main: false, ch1_to_grp1: true, ch3_to_main: false });
+    delete mixerState['main_fader']; // the first read fails
+    const s = await openSocket();
+    expect(groupSendStates(s)).toEqual([]);
+
+    // ch3 is muted in Strom and no read has said so yet.
+    expect(await setGroup(s, 3, 2, true)).toEqual({ properties: { ch3_to_grp2: false, ch3_to_main: false } });
+    expect(heardInProgram(3)).toBe(false);
+
+    mixerState['main_fader'] = 1;
+    await s.waitFor((m) => m['type'] === 'GRP_SEND_STATE' && m['elementId'] === 'ch1', 4000);
+    const reloaded = await openSocket();
+    expect(new Set(groupSendStates(reloaded))).toEqual(new Set(['ch1_grp1:true', 'ch3_grp2:true']));
+    expect((await setMute(reloaded, 1, true)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false });
+  });
+
+  it('writes no group send while Strom reports no routing', async () => {
+    mixerState = {};
+    const s = await openSocket();
+    const warn = vi.spyOn(console, 'warn');
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled: true });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[controller] GRP_SEND_SET error:', expect.anything()));
+    expect(patches).toEqual([]);
+    warn.mockRestore();
+  });
+
+  it('after a reactivation, a socket that stayed open drops the old groups and gets the new flow\'s', async () => {
+    const s = await openSocket();
+    await setGroup(s, 1, 1, true);
+    clearAudioState(PROD);
+    mixerState = { ...builtMixer(), ch2_to_main: false, ch2_to_grp2: true };
+    const seen = s.messages.length;
+
+    await reinitConnectedControllers(PROD);
+
+    await s.waitFor((m) => m['type'] === 'GRP_SEND_STATE' && m['elementId'] === 'ch2');
+    const groupFrames = s.messages.slice(seen).filter((m) => String(m['type']).startsWith('GRP_'));
+    expect(groupFrames.map((m) => m['type'])).toEqual(['GRP_STATE_RESET', 'GRP_SEND_STATE']);
+  });
+
+  it('a grouped channel muted at the restart has no send to read back: unmute puts it on MAIN', async () => {
+    Object.assign(mixerState, { ch1_to_main: false }); // muted, in G1 before the restart
+    const s = await openSocket();
+    expect(groupSendStates(s)).toEqual([]);
+    expect((await setMute(s, 1, false)).properties).toEqual({ ch1_to_main: true });
   });
 
   it('AC1: muting a channel in G1 closes its G1 send in the same update; unmuting reopens it', async () => {

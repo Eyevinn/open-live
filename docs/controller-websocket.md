@@ -68,6 +68,11 @@ activated flow is built at full level, unmuted and routed to main. When the read
 `AUDIO_STATE` value is made up: the server tries again, at intervals growing from 1 s to
 10 s, while an operator stays connected, and broadcasts the values once it has them.
 
+Group assignments are also held only in memory. Every open `chN_to_grpG` send is read back as
+an assignment and reported as `GRP_SEND_STATE`. A send closed because its channel was muted or
+off air cannot be read back: that assignment is forgotten, so opening the channel routes it
+straight to main.
+
 Audio follow (`AFV_STATE`) is held only in memory and is off after a restart. A channel it
 had taken off program then reads as muted until an operator opens it or turns follow on.
 
