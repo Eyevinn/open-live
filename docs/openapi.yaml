@@ -3010,6 +3010,17 @@ components:
           type: string
           format: date-time
           nullable: true
+        startedAt:
+          type: string
+          format: date-time
+          readOnly: true
+          description: >-
+            When the current run went on air: the time the production's Strom
+            flow reached `playing` and the production became `active` (OL-115).
+            Present only while `status` is `active`; absent otherwise. Kept
+            across an open-live restart that finds the flow still running.
+            Set by the server and ignored if sent. Not the same as `airTime`,
+            which is the scheduled on-air time.
         pipeline:
           $ref: '#/components/schemas/Pipeline'
         macros:
