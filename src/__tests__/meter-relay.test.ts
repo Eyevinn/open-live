@@ -91,6 +91,34 @@ describe('meter relay frame routing', () => {
   });
 });
 
+describe('METER_DATA peak hold (decay, issue #752)', () => {
+  // Strom suffix → METER_DATA elementId, covering all five kinds.
+  const kinds: Array<[string, string]> = [
+    ['1', 'ch1'],
+    ['main', 'main'],
+    ['monitor', 'monitor'],
+    ['aux2', 'aux2'],
+    ['group3', 'grp3'],
+  ];
+
+  it.each(kinds)('passes Strom\'s decay through for meter:%s as %s, same values and order', async (suffix, elementId) => {
+    await startAndFlush('flow-A', 'mixer-A');
+    pushRawFrame(JSON.stringify({ type: 'MeterData', data: { flow_id: 'flow-A', element_id: `mixer-A:meter:${suffix}`, rms: [-20, -21], peak: [-10, -11], decay: [-8.5, -9.25] } }));
+    expect(meters()).toEqual([{ type: 'METER_DATA', elementId, peak: [-10, -11], rms: [-20, -21], decay: [-8.5, -9.25] }]);
+  });
+
+  it.each(kinds)('leaves decay out for meter:%s as %s when Strom sent no decay array', async (suffix, elementId) => {
+    await startAndFlush('flow-A', 'mixer-A');
+    pushRawFrame(JSON.stringify({ type: 'MeterData', data: { flow_id: 'flow-A', element_id: `mixer-A:meter:${suffix}`, rms: [-20, -21], peak: [-10, -11] } }));
+    pushRawFrame(JSON.stringify({ type: 'MeterData', data: { flow_id: 'flow-A', element_id: `mixer-A:meter:${suffix}`, rms: [-20, -21], peak: [-10, -11], decay: null } }));
+    expect(meters()).toEqual([
+      { type: 'METER_DATA', elementId, peak: [-10, -11], rms: [-20, -21] },
+      { type: 'METER_DATA', elementId, peak: [-10, -11], rms: [-20, -21] },
+    ]);
+    for (const m of meters()) expect(m).not.toHaveProperty('decay');
+  });
+});
+
 describe('deactivate→reactivate rebind (issue #416)', () => {
   it('a relay started on the torn-down flow is rebound by the next start', async () => {
     forceStopMeterRelay(PROD, 'flow-A'); // deactivate

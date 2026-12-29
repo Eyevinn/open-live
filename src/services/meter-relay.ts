@@ -93,23 +93,26 @@ export function startMeterRelay(productionId: string, flowId: string, mixerBlock
             return;
           }
           if (event.type !== 'MeterData') return;
-          const { flow_id, element_id, rms, peak } = event.data;
+          const { flow_id, element_id, rms, peak, decay } = event.data;
           if (flow_id !== entry.flowId) return;
           if (!element_id.startsWith(entry.meterPrefix)) return;
           const suffix = element_id.slice(entry.meterPrefix.length);
+          // Strom's peak hold, one dB value per channel (#752). Pass it through
+          // only when Strom sent an array; never make one up.
+          const levels = Array.isArray(decay) ? { peak, rms, decay } : { peak, rms };
           if (suffix === 'main') {
-            broadcast(productionId, { type: 'METER_DATA', elementId: 'main', peak, rms });
+            broadcast(productionId, { type: 'METER_DATA', elementId: 'main', ...levels });
             return;
           }
           if (suffix === 'monitor') {
-            broadcast(productionId, { type: 'METER_DATA', elementId: 'monitor', peak, rms });
+            broadcast(productionId, { type: 'METER_DATA', elementId: 'monitor', ...levels });
             return;
           }
           // AUX bus master meters: Strom emits "meter:aux1", "meter:aux2" (1-indexed)
           if (suffix.startsWith('aux')) {
             const auxNum = parseInt(suffix.slice(3), 10);
             if (Number.isFinite(auxNum)) {
-              broadcast(productionId, { type: 'METER_DATA', elementId: `aux${auxNum}`, peak, rms });
+              broadcast(productionId, { type: 'METER_DATA', elementId: `aux${auxNum}`, ...levels });
               return;
             }
           }
@@ -117,13 +120,13 @@ export function startMeterRelay(productionId: string, flowId: string, mixerBlock
           if (suffix.startsWith('group')) {
             const grpNum = parseInt(suffix.slice(5), 10);
             if (Number.isFinite(grpNum)) {
-              broadcast(productionId, { type: 'METER_DATA', elementId: `grp${grpNum}`, peak, rms });
+              broadcast(productionId, { type: 'METER_DATA', elementId: `grp${grpNum}`, ...levels });
               return;
             }
           }
           const chNum = parseInt(suffix, 10);
           if (!Number.isFinite(chNum)) return;
-          broadcast(productionId, { type: 'METER_DATA', elementId: `ch${chNum}`, peak, rms });
+          broadcast(productionId, { type: 'METER_DATA', elementId: `ch${chNum}`, ...levels });
         },
         () => {
           if (!stopped) {
