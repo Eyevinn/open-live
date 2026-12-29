@@ -1124,7 +1124,10 @@ async function isChannelRouted(productionId: string, doc: ProductionDoc, audioBl
   if (afvSet && afvSet.size > 0) {
     const channel = (await loadAudioChannels(doc.sources)).find((c) => c.channel === chIdx)
     if (channel && afvSet.has(channel.assignment.mixerInput)) {
-      return getTally(productionId).pgm === channel.assignment.mixerInput
+      const { pgm } = getTally(productionId)
+      // Audio follow opens every AFV channel while a PiP is on program.
+      if (pgm === null && pgmPipByProduction.get(productionId) != null) return true
+      return pgm === channel.assignment.mixerInput
     }
   }
   const muted = mutedElementsByProduction.get(productionId)

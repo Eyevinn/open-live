@@ -436,6 +436,20 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     }
   });
 
+  it('with a PiP on program, assigning an AFV channel to a group keeps it heard', async () => {
+    const s = await openSocket();
+    setTally(PROD, { pgm: 'video_in_1', pvw: 'video_in_2' });
+    let before = patches.length;
+    s.send({ type: 'AFV_SET', mixerInput: 'video_in_1', enabled: true });
+    await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
+    before = patches.length;
+    s.send({ type: 'TAKE', pip: 0 }); // audio follow opens every AFV channel under a PiP
+    await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
+
+    expect(await setGroup(s, 1, 1, true)).toEqual({ properties: { ch1_to_grp1: true, ch1_to_main: false } });
+    expect(heardInProgram(1)).toBe(true);
+  });
+
   it('AC6: with two channels in G1, muting one leaves the other heard', async () => {
     const s = await openSocket();
     await setMute(s, 3, true);
