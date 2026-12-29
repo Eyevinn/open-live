@@ -1269,6 +1269,7 @@ export function isInputOnProgram(productionId: string, mixerInput: string): bool
 function forgetMixerState(productionId: string): void {
   mutedElementsByProduction.delete(productionId)
   channelLevelsByProduction.delete(productionId)
+  grpSendByProduction.delete(productionId)
   audioReads.delete(productionId)
   clearTimeout(audioReadRetries.get(productionId))
   audioReadRetries.delete(productionId)
@@ -1292,7 +1293,6 @@ export function clearAudioState(productionId: string): void {
   }
   auxSendByProduction.delete(productionId)
   auxMasterByProduction.delete(productionId)
-  grpSendByProduction.delete(productionId)
   grpMasterByProduction.delete(productionId)
   monitorByProduction.delete(productionId)
   pgmPipByProduction.delete(productionId)

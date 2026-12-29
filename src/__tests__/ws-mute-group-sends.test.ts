@@ -62,6 +62,8 @@ vi.mock('../lib/strom-token.js', () => ({
 // ---------------------------------------------------------------------------
 
 const FLOW = 'flow-mute-groups';
+// A rebuilt pipeline; the fake Strom serves it from the same mixer state.
+const NEXT_FLOW = `${FLOW}-next`;
 const AUDIO_BLOCK = 'b-audio-mixer-0';
 const NUM_CHANNELS = 3;
 const NUM_GROUPS = 2;
@@ -78,7 +80,7 @@ const stromServer: Server = createServer((req, res) => {
   req.on('end', () => {
     const raw = Buffer.concat(chunks).toString('utf8');
     const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    const url = req.url ?? '';
+    const url = (req.url ?? '').replace(NEXT_FLOW, FLOW);
     res.writeHead(200, { 'content-type': 'application/json' });
     if (req.method === 'GET' && url === `/api/flows/${FLOW}`) {
       res.end(JSON.stringify({
@@ -317,6 +319,22 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     await s.waitFor((m) => m['type'] === 'GRP_SEND_STATE' && m['elementId'] === 'ch2');
     const groupFrames = s.messages.slice(seen).filter((m) => String(m['type']).startsWith('GRP_'));
     expect(groupFrames.map((m) => m['type'])).toEqual(['GRP_STATE_RESET', 'GRP_SEND_STATE']);
+  });
+
+  it('a group send read from the old flow is not carried to the new one', async () => {
+    Object.assign(mixerState, { ch1_to_main: false, ch1_to_grp1: true });
+    await openSocket();
+    // The pipeline is rebuilt with no clearAudioState after that read, as when a
+    // connect reads a flow that is being torn down.
+    productionDocs.set(PROD, { ...makeProductionDoc(), stromFlowId: NEXT_FLOW });
+    mixerState = builtMixer();
+
+    await reinitConnectedControllers(PROD);
+
+    const reloaded = await openSocket();
+    expect(groupSendStates(reloaded)).toEqual([]);
+    expect((await setMute(reloaded, 1, true)).properties).toEqual({ ch1_to_main: false });
+    expect((await setMute(reloaded, 1, false)).properties).toEqual({ ch1_to_main: true });
   });
 
   it('a grouped channel muted at the restart has no send to read back: unmute puts it on MAIN', async () => {
