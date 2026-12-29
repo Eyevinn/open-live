@@ -763,6 +763,11 @@ allowed. A `streamType` change to anything but `srt`/`efp` clears `audioTracks` 
 `audioTrackLabels`. A config import cannot reach this case: replacing a source that an active
 production uses is already a 409 (`buildConfigImport`).
 
+The same numbering applies to the assignments themselves, so `POST` and `DELETE` of
+`/api/v1/productions/:id/sources` are refused with 409 while the production is activating
+or active if they would add an input, remove one or put another source on it. A `POST` of
+the source already on that input is allowed.
+
 ### 9.5 Out of scope (v1)
 
 Channel-pair splitting inside one stream (§6 Q4), EFP multi-track, WHIP guests and the Ingest

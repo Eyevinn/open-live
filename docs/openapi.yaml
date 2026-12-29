@@ -5107,6 +5107,9 @@ paths:
         (OL-82); a body that still has the removed OL-81 `capture` field is
         refused with 400 `capture was removed; choose sources in the tams output
         assignment's feeds`.
+        While the production is `active` or `activating`, only a request naming
+        the source already on that `mixerInput` is accepted; a new input or
+        another source is refused with 409.
       operationId: assignSource
       tags: [Productions]
       requestBody:
@@ -5171,11 +5174,17 @@ paths:
         '404':
           description: Production not found
         '409':
-          description: '`record-cap-reached`: over RECORDING_MAX_INPUTS recorded inputs.'
+          description: >-
+            The production is `active` or `activating` and the request would
+            change which source is on the input (`Error`), or
+            `record-cap-reached`: over RECORDING_MAX_INPUTS recorded inputs
+            (`InputRecordingError`).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/InputRecordingError'
+                oneOf:
+                  - $ref: '#/components/schemas/Error'
+                  - $ref: '#/components/schemas/InputRecordingError'
 
   /api/v1/productions/{id}/sources/{mixerInput}:
     parameters:
@@ -5199,6 +5208,12 @@ paths:
           description: Removed
         '404':
           description: Not found
+        '409':
+          description: The production is `active` or `activating`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/v1/productions/{id}/sources/{mixerInput}/record:
     parameters:

@@ -199,10 +199,11 @@ from the encoder; the invite gives the guest the return and nothing else.
   slot, and join reports a dead invite as before. Join has the final
   say: the page publishes only when join returns a `whipUrl`, opening the
   camera then if it has not, and releases the camera when join returns none.
-- **Changing a slot's source mid-show.** The WHIP grant follows the slot's
-  current source, while the running flow keeps the inputs it was activated
-  with. A WHIP guest whose slot is switched to another source during the show
-  cannot republish (a reconnect is `403`) until the production is reactivated.
+- **Changing a slot's source mid-show.** Not possible: while the production is
+  activating or active, adding, removing or repointing an input is refused with
+  409 (`audio-stream-selection.md` §9.4.1). The WHIP grant follows the slot's
+  source, so it stays on the source the running flow was built with. Deactivate
+  the production to change it.
 - **Encoder setup stays with the operator.** The page does not show the SRT
   address. An SRT address carries the source's long-lived passphrase; the
   invite token is short-lived and revocable per invite. Showing one to every

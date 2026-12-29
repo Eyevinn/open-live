@@ -60,6 +60,8 @@ const FLOW_POLL_TIMEOUT_MS = 30_000;
 /** Longest an activation waits for the recorder-event socket before `flows.start` (spec §6). */
 const RECORDER_EVENTS_READY_MS = 2000;
 const MAX_DB_WRITE_RETRIES = 3;
+/** Refusal for a change of which source is on a mixer input while a show is running (audio-stream-selection spec §9.4.1). */
+const LIVE_ASSIGNMENT_ERROR = 'Sources cannot be added, removed or changed on an input while the production is active or activating. Deactivate it first.';
 
 /**
  * Production statuses that are not on air. Deleting a source/graphic/output a
@@ -168,6 +170,11 @@ export function resolvePublicBaseUrl(
   }
 
   return `${proto}://${host}`;
+}
+
+/** A flow exists or is being built for the production. */
+function isLive(doc: ProductionDoc): boolean {
+  return doc.status === 'active' || doc.status === 'activating';
 }
 
 /** CouchDB answers a stale `_rev` with 409. */
@@ -2074,6 +2081,13 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
     for (let attempt = 0; attempt < MAX_DB_WRITE_RETRIES; attempt++) {
       try {
         const doc = await getDb().get(req.params.id);
+        // The running flow keeps the inputs it was built with, while channel
+        // numbering follows the stored assignments. Re-posting the same source
+        // on the same input is not a change. Checked on the doc this write is
+        // based on, so a concurrent activation conflicts and is seen on retry.
+        if (isLive(doc) && !doc.sources.some((s) => s.mixerInput === body.mixerInput && s.sourceId === body.sourceId)) {
+          return reply.status(409).send({ error: LIVE_ASSIGNMENT_ERROR, statusCode: 409 });
+        }
         if (assignment.record === 'transcode') {
           const refusal = await checkInputRecordable(doc, assignment.sourceId, assignment.mixerInput);
           if (refusal) return sendRecordRefusal(reply, refusal);
@@ -2111,6 +2125,7 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
           const doc = await getDb().get(req.params.id);
           const exists = doc.sources.some((s) => s.mixerInput === req.params.mixerInput);
           if (!exists) return reply.status(404).send({ error: 'Source assignment not found', statusCode: 404 });
+          if (isLive(doc)) return reply.status(409).send({ error: LIVE_ASSIGNMENT_ERROR, statusCode: 409 });
           // A source on no other pad leaves every `feeds.sources` in this same
           // write (OL-82 spec §3.3).
           const updated: ProductionDoc = {
