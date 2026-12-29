@@ -250,7 +250,7 @@ export const FORBIDDEN_KEYS = [
   'status', 'tally', 'stromFlowId', 'mixerBlockId', 'audioMixerBlockId', 'recorderBlockId', 'loudnessMainBlockId',
   'sourceOffsetBlockIds', 'clipPlayerBlockIds', 'pipeline', 'whepEndpoint', 'pgmWhepEndpoint', 'whipEndpoints',
   'srtOutputUri', 'whepOutputUrls', 'returnWhepUrls', 'previewWhepUrls', 'recording', 'inputRecordings',
-  'activationWarnings', 'intercomProductionId', 'mixerInputMap', 'gpuHours', 'activatedAt', 'health', 'lastSeenAt',
+  'activationWarnings', 'intercomProductionId', 'mixerInputMap', 'gpuHours', 'activatedAt', 'startedAt', 'health', 'lastSeenAt',
   'host', 'stromVersion', 'deviceCount', 'streamingCount', 'inputs', 'connect', 'active', 'tokenHash',
   'secretKeyEnc', 'streamKeyEnc', 'authHeaderValueEnc', 'tokenEnc', 'whipKeyEnc', 'streamKey', 'secretKey',
   'profile', 'profileId', 'valueSet', '_id', '_rev', 'createdAt', 'updatedAt',

@@ -1715,6 +1715,14 @@ export interface ProductionDoc {
    * `/api/v1/usage/gpu` and `/metrics`, and are stripped from the production
    * GET/list/PATCH responses (`toProductionView`) so they never bloat or confuse
    * existing clients (repo-patterns.md §"toApi() spreads the whole doc").
+   *
+   * INVARIANT (OL-115, spec ol-115-control-room.md §2.1): `activatedAt` is the
+   * wall-clock time the flow reached `playing`; no metering code may rewrite it
+   * during a run (the settle sweep writes `gpuHours` only; the accrual floor is
+   * computed, never stored). The public read-only `startedAt` on production
+   * responses is projected from it in `toProductionView`, so anyone changing
+   * this field's meaning or write sites must change that projection in the same
+   * PR. Pinned by `src/__tests__/production-started-at.test.ts`.
    */
   activatedAt?: string;
   /**
