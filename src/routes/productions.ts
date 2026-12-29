@@ -231,10 +231,16 @@ export async function mutateProductionDoc(
  * `GPU_USAGE_RETENTION_HOURS` bucket keys) and confuse existing clients — the
  * same `...doc` over-spread hazard called out in repo-patterns.md §"toApi()
  * spreads the whole doc". Callers add their own derived fields after.
+ *
+ * `startedAt` (OL-115, spec ol-115-control-room.md §2.1) is the one public,
+ * read-only projection of `activatedAt`: the time the current run went on air.
+ * It is added only while `status === 'active'` and only when the stored value
+ * parses as a date (a malformed value yields no field, never a 500). It is not
+ * a stored field, so config export never sees it.
  */
 export function toProductionView<T extends ProductionDoc>(
   doc: T,
-): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors' | 'sourceAudioTamsOffsetBlockIds'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[] } {
+): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors' | 'sourceAudioTamsOffsetBlockIds'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[]; startedAt?: string } {
   // `outputBlocks` is internal (block ids, issue #701, spec output-failure-reporting.md
   // §4.1); `outputErrors` is derived below from flow-health, never echoed from the doc.
   const {
@@ -248,6 +254,12 @@ export function toProductionView<T extends ProductionDoc>(
   const outputErrors = productionOutputErrors(doc);
   // A background upload of an earlier activation's recordings (OL-96 #690): derived, read-only.
   const recordingUpload = recordingUploadProgress(doc._id);
+  // OL-115: the actual start of the current run, projected from the internal
+  // `activatedAt` (stripped above). Absent unless active with a parseable value.
+  const startedAt = doc.status === 'active' && typeof doc.activatedAt === 'string'
+    && Number.isFinite(Date.parse(doc.activatedAt))
+    ? doc.activatedAt
+    : undefined;
   // TAMS capture (OL-81, spec tams-capture.md §3.4): the state is derived, the
   // Strom PAT keys are internal (stripped above) and so is each run flow's block id.
   const view = {
@@ -256,6 +268,7 @@ export function toProductionView<T extends ProductionDoc>(
     tamsCaptureState: tamsCaptureStatus(doc, tamsRuntimeLookup).state,
     ...(recordingUpload ? { recordingUpload } : {}),
     ...(outputErrors.length > 0 ? { outputErrors } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
   };
   // Each input recorder's block id and Strom directory are internal (OL-32, spec §3.2).
   if (view.inputRecordings) {
