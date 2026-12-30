@@ -231,6 +231,17 @@ describe('WS connect snapshot — CLIP_STATE (spec §3)', () => {
     expect(clip!.state).not.toBe('playing');
   });
 
+  it('restore re-cues the persisted clip even when the player reports playing', async () => {
+    productionDocs.set(PROD, makeProductionDoc({
+      clipCues: { video_in_0: { clipId: 'src-clip', positionMs: 0, durationMs: 12000 } },
+    }));
+    playerState = { state: 'playing', position_ns: 0, duration_ns: 12_000_000_000 };
+    playlistBodies.length = 0;
+
+    await connectAndCollect(PROD);
+    expect(playlistBodies).toHaveLength(1);
+  });
+
   it('restore re-cues the persisted clip source, not the assignment (OL-19)', async () => {
     sourceDocs.set('src-clip-b', { ...sourceDocs.get('src-clip'), _id: 'src-clip-b', address: JSON.stringify({ type: 'url', url: CLIP_URL_B }) });
     productionDocs.set(PROD, makeProductionDoc({

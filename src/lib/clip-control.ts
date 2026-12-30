@@ -383,6 +383,11 @@ export function mapPlayerState(
  * {@link preflightClipUrl} / {@link waitForClipReady} (issue #351). This means
  * `cueClip` throws {@link ClipMediaError} instead of ever reporting `cued` for
  * a clip whose media cannot be fetched or loaded.
+ *
+ * The preflight can take as long as `CLIP_PREFLIGHT_TIMEOUT_MS`, and the slot
+ * may be put on air meanwhile, so it is checked again afterwards and a Cue that
+ * finds it playing throws {@link ClipSlotPlayingError} without touching the
+ * player. `restore` marks the reconnect re-cue, which may cue a playing slot.
  */
 export async function cueClip(
   strom: StromClient,
@@ -390,12 +395,14 @@ export async function cueClip(
   source: SourceDoc,
   mixerInput: string,
   clipId?: string,
+  { restore = false }: { restore?: boolean } = {},
 ): Promise<ClipState> {
   const { flowId, blockId } = resolveClipTarget(doc, mixerInput);
   const file = await resolveClipFile(source);
   const ref = deserializeClipReference(source.address);
   const objectLabel = ref.type === 's3' ? `bucket "${ref.bucket || config.minioBucket}", key "${ref.key}"` : undefined;
   await preflightClipUrl(file, config.clipPreflightTimeoutMs, objectLabel);
+  if (!restore) await assertSlotNotPlaying(strom, doc, mixerInput);
   await strom.player.setPlaylist(flowId, blockId, { files: [file] });
   await strom.player.goto(flowId, blockId, { index: 0 });
   // Park at frame 0: Strom's stop = pause + seek 0 (issue #350).
