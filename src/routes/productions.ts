@@ -2202,25 +2202,28 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
-  // Assign a graphic to a DSK pad
+  // Assign a graphic to a DSK pad. Written through `mutateProductionDoc` so a
+  // concurrent write to the same production (e.g. a source change saved right
+  // before) is re-read and retried on 409 instead of failing the DSK write (#761).
   fastify.post<{ Params: { id: string } }>('/api/v1/productions/:id/graphics', async (req, reply) => {
     const body = GraphicAssignmentInput.parse(req.body);
+    const assignment: ProductionGraphicAssignment = { graphicId: body.graphicId, dskInput: body.dskInput };
     try {
-      const doc = await getDb().get(req.params.id);
-      const existing = (doc.graphicAssignments ?? []).findIndex((g) => g.dskInput === body.dskInput);
-      const assignment: ProductionGraphicAssignment = { graphicId: body.graphicId, dskInput: body.dskInput };
-      const graphicAssignments = existing !== -1
-        ? (doc.graphicAssignments ?? []).map((g, i) => (i === existing ? assignment : g))
-        : [...(doc.graphicAssignments ?? []), assignment];
-      const updated: ProductionDoc = { ...doc, graphicAssignments, updatedAt: new Date().toISOString() };
-      const response = await getDb().insert(updated);
-      return reply.status(201).send({ ...assignment, _rev: response.rev });
-    } catch {
-      return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+      const written = await mutateProductionDoc(req.params.id, (doc) => {
+        const current = doc.graphicAssignments ?? [];
+        const existing = current.findIndex((g) => g.dskInput === body.dskInput);
+        const graphicAssignments = existing !== -1
+          ? current.map((g, i) => (i === existing ? assignment : g))
+          : [...current, assignment];
+        return { ...doc, graphicAssignments };
+      });
+      return reply.status(201).send({ ...assignment, _rev: written?.rev });
+    } catch (err) {
+      return sendAssignmentWriteError(reply, req.log, err, 'POST /productions/:id/graphics');
     }
   });
 
-  // Remove a graphic assignment by DSK pad
+  // Remove a graphic assignment by DSK pad (retry-on-409 as above, #761)
   fastify.delete<{ Params: { id: string; dskInput: string } }>(
     '/api/v1/productions/:id/graphics/:dskInput',
     async (req, reply) => {
@@ -2228,19 +2231,18 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
       if (!dskInputParsed.success) {
         return reply.status(400).send({ error: 'Invalid dskInput format', statusCode: 400 });
       }
+      const dskInput = dskInputParsed.data;
       try {
-        const doc = await getDb().get(req.params.id);
-        const exists = (doc.graphicAssignments ?? []).some((g) => g.dskInput === req.params.dskInput);
-        if (!exists) return reply.status(404).send({ error: 'Graphic assignment not found', statusCode: 404 });
-        const updated: ProductionDoc = {
-          ...doc,
-          graphicAssignments: (doc.graphicAssignments ?? []).filter((g) => g.dskInput !== req.params.dskInput),
-          updatedAt: new Date().toISOString(),
-        };
-        await getDb().insert(updated);
+        await mutateProductionDoc(req.params.id, (doc) => {
+          const current = doc.graphicAssignments ?? [];
+          if (!current.some((g) => g.dskInput === dskInput)) {
+            throw new AssignmentRefusal(404, 'Graphic assignment not found');
+          }
+          return { ...doc, graphicAssignments: current.filter((g) => g.dskInput !== dskInput) };
+        });
         return reply.status(204).send();
-      } catch {
-        return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
+      } catch (err) {
+        return sendAssignmentWriteError(reply, req.log, err, 'DELETE /productions/:id/graphics/:dskInput');
       }
     }
   );

@@ -135,6 +135,27 @@ There are two ways to produce the `url` you register.
 For a static logo/bug or a pre-rendered full-frame, host a PNG/JPEG/GIF/WebP (or paste a small
 raster `data:` URI) and use that URL directly. This needs no external tooling.
 
+**Which URLs count as images.** A `data:image/png`, `data:image/jpeg`, `data:image/gif` or
+`data:image/webp` URI, or an `http(s)://` URL whose path ends in `.png`, `.jpg`, `.jpeg`, `.gif`
+or `.webp` (case-insensitive; the query string is ignored, so `logo.PNG?v=2` counts). Open Live
+renders such a URL in a transparent page it generates, so the image's alpha channel is keyed
+over the programme picture. Any other URL is loaded as an HTML page, unchanged — so an image
+served from a path without one of these extensions (e.g. `https://cdn.example.com/logo?id=7`)
+is shown in the browser's opaque image viewer and hides the programme. Give it an image
+extension or wrap it in your own HTML page with a transparent background.
+
+**Placement.** The image is shown at its native size in programme pixels, centred in the
+picture:
+
+- smaller than the programme: native size, centred; the programme shows around it and through
+  its transparent parts (an 800x600 logo on 1280x720 programme covers the middle 800x600);
+- exactly the programme size: fills the picture exactly, with no border or scroll bar;
+- larger than the programme (in either dimension): scaled down, keeping its aspect ratio, until
+  it fits, then centred (a 1920x1440 image on 1280x720 programme is shown at 960x720).
+
+To place a logo in a corner, export it as a full-frame transparent image of the programme size
+with the logo where you want it, or use an HTML graphic.
+
 ### HTML templates (OGraf) — external / authoring-side
 
 For dynamic graphics (animated lower thirds, tickers, data-driven full-frames) author an HTML
