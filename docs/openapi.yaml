@@ -6127,8 +6127,8 @@ paths:
         `comp`/`eq` are main-only; `gain`/`hpf`/`gate` are channel-only. The HPF
         on/off flag (`hpf.enabled`) is a construction-time Strom property — it is
         persisted but only takes effect on the next activation (the HPF cutoff
-        `hpf.freq` is live). The main limiter sits before the master fader until
-        Eyevinn/strom#1023 is fixed.
+        `hpf.freq` is live). The main limiter is on by default and sits after the
+        master fader (before it on a Strom older than f948efbd).
       operationId: updateAudioProcessing
       tags: [Audio]
       requestBody:

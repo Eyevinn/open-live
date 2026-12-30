@@ -240,7 +240,7 @@ export function defaultStageParams(stage: AudioProcStage): StageParams {
         bands: DEFAULT_EQ_FREQS.map((freq, i) => ({ band: i + 1, freq, gain: 0, q: 1 })),
       };
     case 'limiter':
-      return { enabled: false, threshold: -3 };
+      return { enabled: true, threshold: -3 };
   }
 }
 
@@ -338,6 +338,18 @@ export function allStoredStages(store: AudioProcessingStore | undefined): ProcSt
     out.push(...storedStagesForElement(store, elementId));
   }
   return out;
+}
+
+/**
+ * The stages a connecting client is told about: every stored one, and the main
+ * limiter even when unset, because it is built on and clients assume off.
+ */
+export function replayedStages(store: AudioProcessingStore | undefined): ProcStageView[] {
+  const views = allStoredStages(store);
+  if (!views.some((v) => v.elementId === 'main' && v.stage === 'limiter')) {
+    views.push({ elementId: 'main', stage: 'limiter', params: defaultStageParams('limiter') });
+  }
+  return views;
 }
 
 /**

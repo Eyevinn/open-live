@@ -1088,6 +1088,10 @@ export async function activateStromFlow(
       }
       Object.assign(props, returnSendMatrix(rb.auxBus, rb.ownChannel, rb.mode, numChannels));
     }
+    // The main limiter is on unless an operator turns it off (defaultStageParams).
+    // Set it explicitly, since Strom's own default differs between versions; a
+    // stored operator choice below, or a template's own, wins.
+    props['main_limiter_enabled'] ??= true;
     // Seed persisted audio processing (issue #527, OL-25) at flow BUILD time so
     // it survives deactivate/reactivate. This includes the construction-time
     // ch{N}_hpf_enabled flag (Strom marks it live:false), which is why it must
