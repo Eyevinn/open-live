@@ -4379,7 +4379,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
               const source = await resolvePersistedCueSource(connectDoc, mixerInput, persistedCue.clipId, (sid) => getSourcesDb().get(sid) as Promise<SourceDoc>);
               // Re-cue Strom (setPlaylist + goto) so the player is actually ready
               // at the cue point, then seek to a non-zero cue position if any.
-              await cueClip(clipStrom, connectDoc, source, mixerInput, source._id);
+              await cueClip(clipStrom, connectDoc, source, mixerInput, source._id, { restore: true });
               if (persistedCue.positionMs && persistedCue.positionMs > 0) {
                 await clipStrom.player.seek(connectDoc.stromFlowId!, resolveClipTarget(connectDoc, mixerInput).blockId, { position_ns: persistedCue.positionMs * 1e6 });
               }
