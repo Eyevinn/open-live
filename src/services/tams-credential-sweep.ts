@@ -35,7 +35,7 @@ type Log = {
   error: (obj: unknown, msg: string) => void;
 };
 
-/** Most productions one round reads (repo-patterns: `find` returns 25 without a limit). */
+/** Most productions one round reads (a query that names no limit gets `DEFAULT_FIND_LIMIT`). */
 export const TAMS_SWEEP_FIND_LIMIT = 10_000;
 
 export interface TamsSweepResult {

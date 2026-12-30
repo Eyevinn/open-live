@@ -27,18 +27,18 @@ import { renderProductionGateMetrics } from './production-gate.js';
 const HOUR_MS = 3_600_000;
 
 /**
- * Page size for the full-table usage scans. CouchDB Mango silently caps an
- * unbounded `find()`/`findTrusted()` at 25 docs (so an instance with >25
- * production or ledger docs would under-bill), so every usage scan pages through
- * with this explicit limit until a short page ends the set — the same bookmark
- * pagination `migrate-audio-channel-order.ts` uses. 200 matches the explicit
- * `limit` the activation conflict check already sets.
+ * Page size for the full-table usage scans. A `find()`/`findTrusted()` with no
+ * limit stops at `DEFAULT_FIND_LIMIT` docs, so every usage scan pages through
+ * with this explicit limit until a short page ends the set (a missed production
+ * or ledger doc would under-bill) — the same bookmark pagination
+ * `migrate-audio-channel-order.ts` uses. 200 matches the explicit `limit` the
+ * activation conflict check already sets.
  */
 const USAGE_SCAN_PAGE_LIMIT = 200;
 
 /**
  * Bookmark-paginate a trusted (literal-selector, no request data — #257) Mango
- * scan to the FULL result set, past the 25-doc Mango cap. Mirrors the paging loop
+ * scan to the FULL result set, however large. Mirrors the paging loop
  * in `migrate-audio-channel-order.ts`: a page shorter than the limit ends the scan.
  */
 async function findAllTrusted<T>(
@@ -360,8 +360,8 @@ export async function settleActiveProductions(log: FastifyBaseLogger, nowMs: num
   if (!isGpuMeteringEnabled() || !isDbConnected()) return;
   let docs: { _id: string }[];
   try {
-    // Page the FULL active set — an unbounded findTrusted() is capped at 25 docs
-    // by Mango, which would leave the 26th+ live production's hours un-settled
+    // Page the FULL active set — a single query stops at its limit, which would
+    // leave the hours of any live production past it un-settled
     // (under-billing). Only `_id` is needed; settleOneProduction re-reads each.
     docs = await findAllTrusted<{ _id: string }>(getDb(), { type: 'production', status: 'active' }, ['_id']);
   } catch (err) {
@@ -488,8 +488,8 @@ function hoursForProduction(doc: ProductionDoc, nowMs: number, includeCurrentPar
 
 async function loadProductions(log: FastifyBaseLogger): Promise<ProductionDoc[]> {
   try {
-    // Page the FULL set — an unbounded findTrusted() is Mango-capped at 25 docs,
-    // which would silently drop the 26th+ production from every usage read.
+    // Page the FULL set — a single query stops at its limit, which would
+    // silently drop any production past it from every usage read.
     return await findAllTrusted<ProductionDoc>(getDb(), { type: 'production' });
   } catch (err) {
     log.warn({ err }, '[gpu-usage] production query failed');

@@ -89,8 +89,8 @@ export async function migrateAudioChannelOrder(log: FastifyBaseLogger): Promise<
   }
 
   const db = getDb();
-  // Scan the FULL production set: Mango caps an unbounded find() at 25 docs, so
-  // page through with an explicit limit until a short page ends the set. The
+  // Scan the FULL production set: a single query stops at its limit, so page
+  // through with an explicit limit until a short page ends the set. The
   // instance marker is only written once this whole scan + migrate loop finishes.
   const PAGE_LIMIT = 200;
   const productions: ProductionDoc[] = [];

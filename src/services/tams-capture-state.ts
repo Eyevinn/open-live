@@ -131,7 +131,7 @@ export function trackedTamsFlow(productionId: string): string | undefined {
   return tracked.get(productionId)?.stromFlowId;
 }
 
-/** Most live productions the restart resume reads (repo-patterns: `find` returns 25 without a limit). */
+/** Most live productions the restart resume reads (a query that names no limit gets `DEFAULT_FIND_LIMIT`). */
 const RESUME_LIMIT = 10_000;
 
 /**

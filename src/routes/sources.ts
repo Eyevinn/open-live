@@ -431,7 +431,6 @@ function sourceCheckDeps(log: SourceCheckDeps['log']): SourceCheckDeps {
     },
     getSource: (id) => getSourcesDb().get(id),
     // findTrusted: operators are literals; no request value in the selector (#257).
-    // limit: CouchDB find() returns 25 docs by default.
     findLiveProductions: async () => (await getDb().findTrusted({
       selector: { type: 'production', status: { $in: ['active', 'activating'] } },
       fields: ['_id', 'sources'],
