@@ -118,3 +118,25 @@ describe('activateStromFlow — persisted AUX pre/post override (issue #395)', (
     expect(props['ch1_aux2_pre']).toBe(true);
   });
 });
+
+describe('activateStromFlow — main limiter default', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  async function mixerProps(overrides: Record<string, unknown> = {}) {
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = { ...makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }]), ...overrides };
+    await activateStromFlow(production as never, strom as never);
+    const blocks = strom.capturedFlows[0]!['blocks'] as Array<Record<string, unknown>>;
+    return auxMixer(blocks)['properties'] as Record<string, unknown>;
+  }
+
+  it('builds the main limiter on, as Open Live reports it', async () => {
+    expect((await mixerProps())['main_limiter_enabled']).toBe(true);
+  });
+
+  it('keeps a stored operator choice to turn it off', async () => {
+    const props = await mixerProps({ audioProcessing: { main: { limiter: { enabled: false } } } });
+    expect(props['main_limiter_enabled']).toBe(false);
+  });
+});

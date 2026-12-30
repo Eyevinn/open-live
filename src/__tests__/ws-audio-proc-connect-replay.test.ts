@@ -118,7 +118,7 @@ describe('WS connect replay — AUDIO_PROC_STATE (#527, acceptance #6)', () => {
     expect(mainLimiter!.params).toEqual({ enabled: true, threshold: -6 });
   });
 
-  it('replays nothing for a production that never set any processing', async () => {
+  it('replays only the main limiter, on, for a production that never set any processing', async () => {
     mockGet.mockResolvedValue({
       _id: 'prod-proc-none',
       _rev: '1-abc',
@@ -137,6 +137,8 @@ describe('WS connect replay — AUDIO_PROC_STATE (#527, acceptance #6)', () => {
     });
 
     const messages = await connectAndCollect('prod-proc-none');
-    expect(messages.filter((m) => m.type === 'AUDIO_PROC_STATE')).toHaveLength(0);
+    const proc = messages.filter((m) => m.type === 'AUDIO_PROC_STATE');
+    expect(proc).toHaveLength(1);
+    expect(proc[0]).toMatchObject({ elementId: 'main', stage: 'limiter', params: { enabled: true, threshold: -3 } });
   });
 });

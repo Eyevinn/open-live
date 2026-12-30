@@ -162,6 +162,7 @@
           "num_aux_buses": 2,
           "num_channels": 6,
           "num_groups": 0,
+          "main_limiter_enabled": true,
           "latency": 100,
           "min_upstream_latency": 125,
           "ch1_label": "Cam src-a",

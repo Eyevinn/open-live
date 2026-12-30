@@ -31,7 +31,7 @@ import {
   stageAllowedOnElement,
   stageToStromProps,
   mergeIntoStore,
-  allStoredStages,
+  replayedStages,
   liveStromPropsFromStore,
 } from '../lib/audio-processing.js';
 import {
@@ -4127,10 +4127,10 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
                   .catch((err) => console.warn('[controller] connect audio-processing re-apply error:', err));
               }
             }
-            // Replay the current (non-default) audio processing state to THIS
-            // socket so a client that connects after the changes restores every
-            // set stage without sending anything (issue #527 §scope 2).
-            for (const { elementId, stage, params } of allStoredStages(connectDoc.audioProcessing)) {
+            // Replay the audio processing state to THIS socket so a client that
+            // connects after the changes restores every set stage without
+            // sending anything (issue #527 §scope 2).
+            for (const { elementId, stage, params } of replayedStages(connectDoc.audioProcessing)) {
               socket.send(JSON.stringify({ type: 'AUDIO_PROC_STATE', elementId, stage, params }));
             }
             // Restore fader levels and mute state.
