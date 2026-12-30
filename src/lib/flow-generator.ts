@@ -18,6 +18,7 @@ import { decryptAddressPassphrase } from './srt-passphrase-crypto.js';
 import { decryptStreamKey } from './rtmp-credentials-crypto.js';
 import { composeRtmpUrl } from './rtmp.js';
 import { safeFlowProjection } from './log-redact.js';
+import { graphicRenderUrl } from './graphic-render-url.js';
 import { VIRTUAL_SOURCES, assignAudioChannels, audioChannelLabel, audioTrackLabel, sourceAudioTracks, type AudioChannel } from './audio-channels.js';
 import type { AudioMapInput } from './audio-map.js';
 import { assignReturnBuses, returnSendMatrix } from './return-feeds.js';
@@ -1564,6 +1565,9 @@ export async function activateStromFlow(
   if (graphicAssignments.length > 0 && mixerBlockId) {
     const graphicsDb = getGraphicsDb();
     let maxDskIndex = -1;
+    // Programme size a raster graphic is laid out in (its native size in
+    // programme pixels); the template default when pgm_resolution is unparseable.
+    const [dskPgmWidth, dskPgmHeight] = parseResolution(pgmResolution) ?? [1280, 720];
 
     for (const assignment of graphicAssignments) {
       const dskMatch = /dsk_in_(\d+)$/.exec(assignment.dskInput);
@@ -1584,7 +1588,10 @@ export async function activateStromFlow(
       flow.elements.push({
         id: elemId,
         element_type: 'cefsrc',
-        properties: { url: graphic.url },
+        // A raster image URL gets a transparent HTML wrapper page so it keys
+        // over the programme instead of opening in Chromium's opaque image
+        // viewer (issue #760). HTML graphics are passed through unchanged.
+        properties: { url: graphicRenderUrl(graphic.url, dskPgmWidth, dskPgmHeight) },
         position: [COL_ELEM, dskY],
       });
       // Resolution only — deliberately no framerate. cefsrc advertises

@@ -334,6 +334,21 @@ describe('flow-health: one poll snapshot right after activation is not a stop (i
     expect(trackedProductionFlow(PROD)).toBe(FLOW);
   });
 
+  it('the poll leaves a newly tracked flow alone even when a re-read would agree it is stopped', async () => {
+    await watchActive();
+    fakeTimers();
+    trackProductionFlow(PROD, FLOW);
+    stromFlows.set(FLOW, false);
+
+    const poll = pollOnce();
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS);
+    await poll;
+
+    expect(productions.get(PROD)?.status).toBe('active');
+    expect(inserts).toHaveLength(0);
+    expect(mockDeactivateStromFlow).not.toHaveBeenCalled();
+  });
+
   it('a running: false poll the re-check finds running again does not end the production', async () => {
     await watchActive();
     fakeTimers();
