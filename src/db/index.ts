@@ -53,6 +53,18 @@ export function safeSelector<T>(selector: T): T {
 }
 
 /**
+ * The `limit` for a query that names none. CouchDB's own default is 25, which
+ * silently cuts off list responses and scans; this is far above any real
+ * instance.
+ */
+export const DEFAULT_FIND_LIMIT = 10_000;
+
+const withDefaultLimit = (query: Nano.MangoQuery): Nano.MangoQuery => ({
+  ...query,
+  limit: query.limit ?? DEFAULT_FIND_LIMIT,
+});
+
+/**
  * A `DocumentScope` with the Mango-injection guard wired onto `find()`, plus a
  * `findTrusted()` escape hatch for selectors written as literals in application
  * code (#257).
@@ -99,7 +111,7 @@ export function withTypeGuard<T extends { type?: string }>(
           if (query && typeof query === 'object') {
             safeSelector(query.selector);
           }
-          return boundFind(query, ...rest);
+          return boundFind(withDefaultLimit(query), ...rest);
         };
       }
       if (prop === 'findTrusted') {
@@ -111,7 +123,7 @@ export function withTypeGuard<T extends { type?: string }>(
         // request data — use find() for anything user-derived. Every bypass is
         // visible via `grep -rn findTrusted src/`, which is the audit list.
         return (query: Nano.MangoQuery, ...rest: unknown[]): Promise<unknown> =>
-          boundFind(query, ...rest);
+          boundFind(withDefaultLimit(query), ...rest);
       }
       return Reflect.get(target, prop, receiver);
     },

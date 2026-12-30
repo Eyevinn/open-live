@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { safeSelector, MangoInjectionError, withTypeGuard } from '../db/index.js';
+import { safeSelector, MangoInjectionError, withTypeGuard, DEFAULT_FIND_LIMIT } from '../db/index.js';
 import type Nano from 'nano';
 import type { ProductionDoc } from '../db/types.js';
 
@@ -64,7 +64,7 @@ describe('findTrusted (#257)', () => {
     };
 
     await expect(db.findTrusted(query)).resolves.toEqual({ docs: [] });
-    expect(calls[0]).toEqual(query);
+    expect(calls[0]).toEqual({ ...query, limit: DEFAULT_FIND_LIMIT });
   });
 
   it('still rejects the same selector via plain find()', () => {

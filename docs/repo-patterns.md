@@ -735,12 +735,10 @@ nothing and returns an `FX:` error, and PiP backgrounds/zone sources drop it. On
 
 ## CouchDB `find()` returns at most 25 documents unless you pass `limit`
 
-Mango `_find` has a default `limit` of 25. A list query written as
-`db.find({ selector: { type: 'source' } })` silently stops at 25 documents — no error, no
-paging hint. Several existing list routes (`GET /api/v1/sources`, `/outputs`, `/graphics`,
-`/gateways`, `/productions`) are written that way. Anything that must see every document passes
-an explicit `limit`: the config export (`src/routes/config-export.ts`, OL-78a) uses 10 000 per
-document type, `storage-connections.ts` uses 500/1000.
+Mango `_find` has a default `limit` of 25 and truncates without an error. `withTypeGuard`
+(`src/db/index.ts`) therefore gives every `find()` and `findTrusted()` that names no limit
+`DEFAULT_FIND_LIMIT` (10 000), so queries go through the collection getters (`getSourcesDb()`
+and the rest), not the raw nano handle. A limit the query does name is kept, however small.
 
 ## Config files: project, never spread, and strip the passphrase from the stored form
 
