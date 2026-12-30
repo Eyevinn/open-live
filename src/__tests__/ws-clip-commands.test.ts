@@ -702,3 +702,37 @@ describe('clip playback stall watchdog (issue #351)', () => {
     expect(clipStates().find((m) => m.state === 'error')).toBeUndefined();
   }, 10000);
 });
+
+describe('CLIP_CUE whose clip URL is slow to answer', () => {
+  const SLOW = 'src-slow';
+
+  it('is refused when the slot was put on air during the wait', async () => {
+    sourceDocs.set(SLOW, makeSourceDoc({ _id: SLOW, address: JSON.stringify({ type: 'url', url: CLIP_URL_B }) }));
+    const interceptor = globalThis.fetch;
+    let release!: () => void;
+    const answer = new Promise<void>((resolve) => { release = resolve; });
+    const preflight = vi.fn();
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== CLIP_URL_B) return interceptor(input, init);
+      preflight();
+      await answer;
+      return new Response(null, { status: 200 });
+    }) as typeof fetch;
+    try {
+      playerState = { state: 'paused', duration_ns: 12_000_000_000, position_ns: 0 };
+      await send({ type: 'CLIP_CUE', mixerInput: 'video_in_0' });
+      stromRequests.length = 0;
+      const done = send({ type: 'CLIP_CUE', mixerInput: 'video_in_0', clipId: SLOW });
+      await vi.waitFor(() => expect(preflight).toHaveBeenCalled());
+      playerState = { state: 'playing', duration_ns: 12_000_000_000, position_ns: 1_000_000_000 };
+      await send({ type: 'CLIP_PLAY', mixerInput: 'video_in_0' });
+      release();
+      await done;
+      expect(playerReqs('playlist')).toEqual([]);
+      expect(clipStates().at(-1)).toMatchObject({ state: 'playing', clipId: 'src-clip' });
+      expect(errorFrames().at(-1)?.error).toMatch(/slot is playing/);
+    } finally {
+      globalThis.fetch = interceptor;
+    }
+  });
+});
