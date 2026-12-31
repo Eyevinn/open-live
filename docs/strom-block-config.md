@@ -13,7 +13,7 @@ Video vision mixer with DSK overlay support.
 | Property | Type | Notes |
 |---|---|---|
 | `num_inputs` | string (integer) | any integer `"2"`–`"16"` (Strom `MIN_NUM_INPUTS`/`MAX_NUM_INPUTS`, strom#488) — **non-live**, set at creation |
-| `num_dsk_inputs` | string (enum) | `"0"`, `"1"`, `"2"` — number of downstream keyer inputs, **non-live** |
+| `num_dsk_inputs` | string (enum) | `"0"` … `"4"` — number of downstream keyer inputs (pads `dsk_in_0` … `dsk_in_3`), **non-live**. Open Live accepts only those four pads (`MAX_DSK_INPUTS`, `src/lib/dsk.ts`); older Strom releases may cap it at `"2"` |
 | `dsk_N_alpha_mode` | string (enum) | `"straight"` (default), `"premultiplied"` — alpha of the source on `dsk_in_N`, **non-live**. Open Live sets `"premultiplied"` for every DSK input fed by `cefsrc`. Eyevinn/strom#809, merged after v0.9.0 and not in a Strom release yet; older Strom ignores it |
 | `pgm_resolution` | string (enum) | `"3840x2160"`, `"1920x1080"`, `"1280x720"`, `"720x576"`, `"720x480"` |
 | `multiview_resolution` | string (enum) | same values as `pgm_resolution` |

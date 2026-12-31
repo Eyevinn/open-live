@@ -19,6 +19,7 @@ import { decryptStreamKey } from './rtmp-credentials-crypto.js';
 import { composeRtmpUrl } from './rtmp.js';
 import { safeFlowProjection } from './log-redact.js';
 import { graphicRenderUrl } from './graphic-render-url.js';
+import { MAX_DSK_INPUTS, dskInputIndex } from './dsk.js';
 import { VIRTUAL_SOURCES, assignAudioChannels, audioChannelLabel, audioTrackLabel, sourceAudioTracks, type AudioChannel } from './audio-channels.js';
 import type { AudioMapInput } from './audio-map.js';
 import { assignReturnBuses, returnSendMatrix } from './return-feeds.js';
@@ -1574,10 +1575,22 @@ export async function activateStromFlow(
     const [dskPgmWidth, dskPgmHeight] = parseResolution(pgmResolution) ?? [1280, 720];
     const cefsrcDskIndexes: number[] = [];
 
+    // Assignments stored before issue #764 may name a pad the mixer does not
+    // have (dsk_in_4+, dsk_in_01) or repeat a pad. Skip them: linking one
+    // would point at a missing pad, push num_dsk_inputs past the mixer's
+    // MAX_DSK_INPUTS, or repeat the DSK element and block ids.
+    const usedDskIndexes = new Set<number>();
     for (const assignment of graphicAssignments) {
-      const dskMatch = /dsk_in_(\d+)$/.exec(assignment.dskInput);
-      if (!dskMatch) continue;
-      const dskIndex = parseInt(dskMatch[1], 10);
+      const dskIndex = dskInputIndex(assignment.dskInput);
+      if (dskIndex === null) {
+        console.warn(`[flow-generator] DSK pad ${JSON.stringify(assignment.dskInput)} is not one of dsk_in_0 … dsk_in_${MAX_DSK_INPUTS - 1} — skipping graphic ${assignment.graphicId}`);
+        continue;
+      }
+      if (usedDskIndexes.has(dskIndex)) {
+        console.warn(`[flow-generator] DSK pad ${assignment.dskInput} is assigned more than once — skipping graphic ${assignment.graphicId}`);
+        continue;
+      }
+      usedDskIndexes.add(dskIndex);
       maxDskIndex = Math.max(maxDskIndex, dskIndex);
 
       let graphic: GraphicDoc;

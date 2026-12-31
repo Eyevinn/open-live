@@ -95,10 +95,18 @@ describe('POST /api/v1/productions/:id/graphics — dskInput validation (issue #
     expect(mockInsert).toHaveBeenCalledOnce();
   });
 
-  it('accepts a multi-digit dskInput (dsk_in_12)', async () => {
-    const res = await postGraphic({ graphicId: 'gfx-x', dskInput: 'dsk_in_12' });
+  it('accepts the highest pad the mixer has (dsk_in_3)', async () => {
+    const res = await postGraphic({ graphicId: 'gfx-x', dskInput: 'dsk_in_3' });
     expect(res.statusCode).toBe(201);
     expect(mockInsert).toHaveBeenCalledOnce();
+  });
+
+  // Strom's vision mixer has at most 4 DSK inputs: dsk_in_0 … dsk_in_3 (issue #764).
+  it.each(['dsk_in_4', 'dsk_in_12', 'dsk_in_01', 'xdsk_in_1'])('rejects a pad the mixer does not have (%s)', async (dskInput) => {
+    const res = await postGraphic({ graphicId: 'gfx-x', dskInput });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error).toBe('Validation error');
+    expect(mockInsert).not.toHaveBeenCalled();
   });
 
   it('rejects a dskInput with an injected pad separator (dsk_in_0:injected_pad)', async () => {
@@ -138,6 +146,13 @@ describe('DELETE /api/v1/productions/:id/graphics/:dskInput — dskInput validat
     const res = await deleteGraphic('dsk_in_0');
     expect(res.statusCode).toBe(204);
     expect(mockInsert).toHaveBeenCalledOnce();
+  });
+
+  it.each(['dsk_in_4', 'dsk_in_01'])('rejects a pad the mixer does not have as path param (%s)', async (dskInput) => {
+    const res = await deleteGraphic(dskInput);
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).error).toBe('Invalid dskInput format');
+    expect(mockInsert).not.toHaveBeenCalled();
   });
 
   it('rejects a malformed dskInput path param with 400', async () => {
