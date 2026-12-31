@@ -50,6 +50,7 @@ import { checkProductionStartAllowed } from '../services/production-gate.js';
 import { cancelSourceChecks, clearLastCheckForSources } from '../services/source-check.js';
 import { resolveOffsetBlockIdsByName } from '../lib/offset-block-names.js';
 import { multiviewGridMessage, readMultiviewGrid, type MultiviewBuild } from '../lib/multiview-grid.js';
+import { dskInputSchema, storedDskInputSchema } from '../lib/dsk.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -1563,12 +1564,8 @@ const ProductionPatch = z.object({
 // mixerInput must match the Strom pad naming convention (e.g. "video_in_0", "video_in_15")
 const mixerInputSchema = z.string().regex(/^video_in_\d{1,2}$/, 'mixerInput must match video_in_N format').max(20);
 
-// dskInput must match the Strom DSK pad naming convention (e.g. "dsk_in_0"). It is
-// forwarded verbatim into a Strom flow link `to` field by flow-generator.ts
-// (`${mixerBlockId}:${assignment.dskInput}`), so an unvalidated value containing a
-// `:` or other unexpected characters corrupts the flow topology (issue #61). Mirror
-// the mixerInput allowlist so only well-formed pad names reach the Strom pipeline.
-const dskInputSchema = z.string().regex(/^dsk_in_\d+$/, 'dskInput must match dsk_in_N format').max(20);
+// dskInput is validated by the shared `dskInputSchema` (src/lib/dsk.ts): only the
+// pads the mixer has (dsk_in_0 … dsk_in_3) pass (issues #61, #764).
 
 /**
  * Declares a source assignment as a guest slot (issue #381 item 1): a return
@@ -2227,7 +2224,9 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete<{ Params: { id: string; dskInput: string } }>(
     '/api/v1/productions/:id/graphics/:dskInput',
     async (req, reply) => {
-      const dskInputParsed = dskInputSchema.safeParse(req.params.dskInput);
+      // Matched only against stored values, never sent to Strom: accept the
+      // pre-#764 shape so an out-of-range stored pad (dsk_in_5) can still be removed.
+      const dskInputParsed = storedDskInputSchema.safeParse(req.params.dskInput);
       if (!dskInputParsed.success) {
         return reply.status(400).send({ error: 'Invalid dskInput format', statusCode: 400 });
       }

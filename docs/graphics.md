@@ -98,8 +98,13 @@ A graphic document (`GraphicDoc` in [`src/db/types.ts`](../src/db/types.ts)) is 
 | `POST /api/v1/productions/:id/graphics` | Assign a graphic to a DSK pad (`{ graphicId, dskInput }`) |
 | `DELETE /api/v1/productions/:id/graphics/:dskInput` | Remove the assignment on that pad |
 
-`dskInput` must match the pad naming convention `dsk_in_N` (e.g. `dsk_in_0`, `dsk_in_1`); it is
-validated by `dskInputSchema` because the value is forwarded verbatim into a Strom flow link.
+`dskInput` must name a pad the vision mixer has: `dsk_in_0` … `dsk_in_3` (Strom's maximum of
+4 DSK inputs, `MAX_DSK_INPUTS` in [`src/lib/dsk.ts`](../src/lib/dsk.ts); no zero-padding). It is
+validated by the shared `dskInputSchema` because the value is forwarded verbatim into a Strom
+flow link; a config-file import is checked the same way and also rejects a pad assigned twice.
+Assignments stored before this check may still name another pad (`dsk_in_5`, `dsk_in_01`) or
+repeat one. Activation skips them, export leaves them out (the first assignment of a pad wins), and
+`DELETE` still takes any `dsk_in_<digits>` so they can be removed.
 The mapping is stored as `ProductionGraphicAssignment { graphicId, dskInput }`.
 
 **Live control (WebSocket)** — `/ws/productions/:id/controller`, handled in
@@ -124,7 +129,8 @@ When a production is activated, [`src/lib/flow-generator.ts`](../src/lib/flow-ge
 walks `production.graphicAssignments` and, for each `dsk_in_N` assignment, builds a `cefsrc`
 element with `properties.url = graphic.url`, formats it to the programme resolution, links it
 into the mixer's `dsk_in_N` pad, and sets `num_dsk_inputs` on the vision mixer so the pad
-exists. So the graphic's URL is fetched and rendered by the pipeline, not by the browser.
+exists. A stored assignment that names any other pad, or repeats a pad already used, is skipped
+with a warning. So the graphic's URL is fetched and rendered by the pipeline, not by the browser.
 
 ## Authoring a graphic
 

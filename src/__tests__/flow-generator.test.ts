@@ -268,6 +268,43 @@ describe('activateStromFlow — DSK graphic alpha mode', () => {
     expect(alphaModeKeys(props)).toEqual(['dsk_1_alpha_mode']);
   });
 
+  // Assignments stored before issue #764 may name a missing pad or repeat one.
+  it('skips stored assignments for a pad the mixer does not have, or a repeated pad', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { activateStromFlow } = await import('../lib/flow-generator.js');
+    const strom = makeStromClient();
+    const production = makeProduction([{ sourceId: '__test1__', mixerInput: 'video_in_1' }], {}, [
+      { graphicId: 'gfx-lower-third', dskInput: 'dsk_in_0' },
+      { graphicId: 'gfx-bug', dskInput: 'dsk_in_5' },
+      { graphicId: 'gfx-bug', dskInput: 'dsk_in_01' },
+      { graphicId: 'gfx-bug', dskInput: 'dsk_in_0' },
+      { graphicId: 'gfx-bug', dskInput: 'dsk_in_3' },
+    ]);
+
+    await activateStromFlow(production as never, strom as never);
+    const dskWarnings = warn.mock.calls.filter((c) => String(c[0]).includes('DSK pad'));
+    warn.mockRestore();
+
+    const flow = strom.capturedFlows[0]!;
+    const blocks = flow['blocks'] as Array<Record<string, unknown>>;
+    const elements = flow['elements'] as Array<Record<string, unknown>>;
+    const links = flow['links'] as Array<{ from: string; to: string }>;
+    const mixer = blocks.find((b) => b['block_definition_id'] === 'builtin.vision_mixer')!;
+    const props = mixer['properties'] as Record<string, unknown>;
+
+    expect(props['num_dsk_inputs']).toBe(4);
+    expect(alphaModeKeys(props)).toEqual(['dsk_0_alpha_mode', 'dsk_3_alpha_mode']);
+    const cefsrcs = elements.filter((e) => e['element_type'] === 'cefsrc');
+    expect(cefsrcs).toHaveLength(2);
+    // dsk_in_0 keeps its first graphic; the repeat is not linked.
+    expect(cefsrcs.find((e) => String(e['id']).startsWith('e-dsk-0-'))!['properties']).toMatchObject({ url: 'https://example.com/l3.html' });
+    const dskPads = links.filter((l) => l.to.startsWith(`${mixer['id'] as string}:dsk_`)).map((l) => l.to.split(':')[1]).sort();
+    expect(dskPads).toEqual(['dsk_in_0', 'dsk_in_3']);
+    const ids = [...elements, ...blocks].map((x) => x['id']);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(dskWarnings).toHaveLength(3);
+  });
+
   it('sets no alpha mode when the production has no graphics', async () => {
     const { props } = await mixerPropsFor([]);
 

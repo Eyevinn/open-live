@@ -330,6 +330,36 @@ describe('ConfigFileSchema', () => {
     expect(ConfigFileSchema.safeParse(file).success).toBe(false);
   });
 
+  describe('production graphicAssignments dskInput (issue #764)', () => {
+    const withAssignments = (graphicAssignments: Array<{ graphicRef: string; dskInput: string }>) => {
+      const file = JSON.parse(JSON.stringify(buildProductionConfigFile(seedProduction(), seedData(), META)));
+      file.production.graphicAssignments = graphicAssignments;
+      return ConfigFileSchema.safeParse(file);
+    };
+
+    it('accepts every pad the mixer has (dsk_in_0 … dsk_in_3)', () => {
+      const result = withAssignments(['dsk_in_0', 'dsk_in_1', 'dsk_in_2', 'dsk_in_3'].map((dskInput) => ({ graphicRef: 'gfx-score', dskInput })));
+      expect(result.success).toBe(true);
+    });
+
+    it.each(['dsk_in_4', 'dsk_in_01', 'xdsk_in_1', 'dsk_in_0:x'])('rejects a pad the mixer does not have (%s)', (dskInput) => {
+      const result = withAssignments([{ graphicRef: 'gfx-score', dskInput }]);
+      expect(result.success).toBe(false);
+      expect(result.error!.issues[0]!.path).toEqual(['production', 'graphicAssignments', 0, 'dskInput']);
+    });
+
+    it('rejects a pad assigned twice and names it', () => {
+      const result = withAssignments([
+        { graphicRef: 'gfx-score', dskInput: 'dsk_in_1' },
+        { graphicRef: 'gfx-gone', dskInput: 'dsk_in_1' },
+      ]);
+      expect(result.success).toBe(false);
+      expect(result.error!.issues).toHaveLength(1);
+      expect(result.error!.issues[0]!.path).toEqual(['production', 'graphicAssignments', 1, 'dskInput']);
+      expect(result.error!.issues[0]!.message).toContain('dsk_in_1');
+    });
+  });
+
   it('rejects an unknown section name', () => {
     const file = { ...buildIoConfigFile(seedData(), ['graphics'], META), sections: ['graphics', 'bogus'] };
     expect(ConfigFileSchema.safeParse(file).success).toBe(false);

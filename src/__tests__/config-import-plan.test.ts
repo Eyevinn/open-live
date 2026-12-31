@@ -468,6 +468,42 @@ describe('planConfigImport — production files', () => {
     expect(line(p, 'src-srt').needsSecret).toEqual(['passphrase']);
   });
 
+  // Issue #764: assignments stored before the stricter schema may name a pad the
+  // mixer does not have or repeat a pad. Export drops what activation skips (the
+  // first assignment of a pad wins), so the file imports again.
+  it('exports a production with legacy or repeated DSK pads as a file that imports again', () => {
+    const data = seedData();
+    const prod = seedProduction();
+    prod.graphicAssignments = [
+      { graphicId: 'gfx-score', dskInput: 'dsk_in_0' },
+      { graphicId: 'gfx-unused', dskInput: 'dsk_in_5' },
+      { graphicId: 'gfx-unused', dskInput: 'dsk_in_0' },
+      { graphicId: 'gfx-unused', dskInput: 'dsk_in_01' },
+      { graphicId: 'gfx-unused', dskInput: 'dsk_in_12' },
+    ];
+    data.productions = [prod];
+    const file = clone(buildProductionConfigFile(prod, data, META));
+    expect(file.production.graphicAssignments).toEqual([{ graphicRef: 'gfx-score', dskInput: 'dsk_in_0' }]);
+    expect(file.dependencies.graphics.map((g) => g.ref)).toEqual(['gfx-score']);
+    const r = planConfigImport(file, data);
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+  });
+
+  it('keeps a valid pad that follows a skipped legacy one, and the graphic it needs', () => {
+    const data = seedData();
+    const prod = seedProduction();
+    prod.graphicAssignments = [
+      { graphicId: 'gfx-score', dskInput: 'dsk_in_4' },
+      { graphicId: 'gfx-unused', dskInput: 'dsk_in_2' },
+      { graphicId: 'gfx-score', dskInput: 'dsk_in_2' },
+    ];
+    data.productions = [prod];
+    const file = clone(buildProductionConfigFile(prod, data, META));
+    expect(file.production.graphicAssignments).toEqual([{ graphicRef: 'gfx-unused', dskInput: 'dsk_in_2' }]);
+    expect(file.dependencies.graphics.map((g) => g.ref)).toEqual(['gfx-unused']);
+    expect(planConfigImport(file, data).ok).toBe(true);
+  });
+
   it('refuses a production that points at a ref not in the file', () => {
     const file = clone(prodFile());
     file.dependencies.sources = file.dependencies.sources.filter((s) => s.ref !== 'src-srt');

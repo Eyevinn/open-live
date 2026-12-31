@@ -47,6 +47,7 @@ import {
 } from '../db/types.js';
 import { VIRTUAL_SOURCES } from './audio-channels.js';
 import { DEFAULT_CONNECTION_ID } from './storage-connection.js';
+import { dskInputSchema, effectiveDskAssignments } from './dsk.js';
 import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
 import {
   TAMS_RETENTION_S_MAX,
@@ -290,7 +291,16 @@ export const ProductionItemSchema = z.object({
   name,
   values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   sources: z.array(ProductionSourceAssignmentItemSchema),
-  graphicAssignments: z.array(z.object({ graphicRef: ref, dskInput: z.string().min(1).max(20) })),
+  /** One graphic per DSK pad: a pad listed twice would repeat the flow's DSK element ids (issue #764). */
+  graphicAssignments: z.array(z.object({ graphicRef: ref, dskInput: dskInputSchema })).superRefine((items, ctx) => {
+    const seen = new Set<string>();
+    items.forEach((item, i) => {
+      if (seen.has(item.dskInput)) {
+        ctx.addIssue({ code: 'custom', path: [i, 'dskInput'], message: `DSK pad ${item.dskInput} is assigned more than once` });
+      }
+      seen.add(item.dskInput);
+    });
+  }),
   /** The production's own overlays. `active` is not saved: they restore as off. */
   graphics: z.array(z.object({ ref, name: z.string(), template: z.string(), params: z.record(z.string(), z.unknown()) })),
   outputAssignments: z.array(OutputAssignmentItemSchema),
@@ -740,7 +750,9 @@ export function buildProductionConfigFile(
   };
 
   const usedGraphics = new Set<string>();
-  const graphicAssignments = (prod.graphicAssignments ?? []).flatMap((g) => {
+  // Only the assignments activation links (issue #764): a stored out-of-range or
+  // repeated pad would make the file fail its own import schema.
+  const graphicAssignments = effectiveDskAssignments(prod.graphicAssignments ?? []).flatMap((g) => {
     if (!graphicsById.has(g.graphicId)) return [];
     usedGraphics.add(g.graphicId);
     return [{ graphicRef: g.graphicId, dskInput: g.dskInput }];
