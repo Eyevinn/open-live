@@ -102,6 +102,9 @@ A graphic document (`GraphicDoc` in [`src/db/types.ts`](../src/db/types.ts)) is 
 4 DSK inputs, `MAX_DSK_INPUTS` in [`src/lib/dsk.ts`](../src/lib/dsk.ts); no zero-padding). It is
 validated by the shared `dskInputSchema` because the value is forwarded verbatim into a Strom
 flow link; a config-file import is checked the same way and also rejects a pad assigned twice.
+Assignments stored before this check may still name another pad (`dsk_in_5`, `dsk_in_01`) or
+repeat one. Activation skips them, export leaves them out (the first assignment of a pad wins), and
+`DELETE` still takes any `dsk_in_<digits>` so they can be removed.
 The mapping is stored as `ProductionGraphicAssignment { graphicId, dskInput }`.
 
 **Live control (WebSocket)** — `/ws/productions/:id/controller`, handled in

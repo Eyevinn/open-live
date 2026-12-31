@@ -47,7 +47,7 @@ import {
 } from '../db/types.js';
 import { VIRTUAL_SOURCES } from './audio-channels.js';
 import { DEFAULT_CONNECTION_ID } from './storage-connection.js';
-import { dskInputSchema } from './dsk.js';
+import { dskInputSchema, effectiveDskAssignments } from './dsk.js';
 import { DEFAULT_TAMS_OSC_SERVICE_ID } from './tams-connection.js';
 import {
   TAMS_RETENTION_S_MAX,
@@ -750,7 +750,9 @@ export function buildProductionConfigFile(
   };
 
   const usedGraphics = new Set<string>();
-  const graphicAssignments = (prod.graphicAssignments ?? []).flatMap((g) => {
+  // Only the assignments activation links (issue #764): a stored out-of-range or
+  // repeated pad would make the file fail its own import schema.
+  const graphicAssignments = effectiveDskAssignments(prod.graphicAssignments ?? []).flatMap((g) => {
     if (!graphicsById.has(g.graphicId)) return [];
     usedGraphics.add(g.graphicId);
     return [{ graphicRef: g.graphicId, dskInput: g.dskInput }];

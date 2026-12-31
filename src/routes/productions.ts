@@ -50,7 +50,7 @@ import { checkProductionStartAllowed } from '../services/production-gate.js';
 import { cancelSourceChecks, clearLastCheckForSources } from '../services/source-check.js';
 import { resolveOffsetBlockIdsByName } from '../lib/offset-block-names.js';
 import { multiviewGridMessage, readMultiviewGrid, type MultiviewBuild } from '../lib/multiview-grid.js';
-import { dskInputSchema } from '../lib/dsk.js';
+import { dskInputSchema, storedDskInputSchema } from '../lib/dsk.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -2224,7 +2224,9 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.delete<{ Params: { id: string; dskInput: string } }>(
     '/api/v1/productions/:id/graphics/:dskInput',
     async (req, reply) => {
-      const dskInputParsed = dskInputSchema.safeParse(req.params.dskInput);
+      // Matched only against stored values, never sent to Strom: accept the
+      // pre-#764 shape so an out-of-range stored pad (dsk_in_5) can still be removed.
+      const dskInputParsed = storedDskInputSchema.safeParse(req.params.dskInput);
       if (!dskInputParsed.success) {
         return reply.status(400).send({ error: 'Invalid dskInput format', statusCode: 400 });
       }
