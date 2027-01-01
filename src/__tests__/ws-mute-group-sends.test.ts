@@ -76,6 +76,9 @@ const refusedKeys = new Set<string>();
 // leaves it out of reads.
 let groupsBuilt = 2;
 const missingBus = (key: string) => Number(/_to_grp(\d+)$/.exec(key)?.[1] ?? 0) > groupsBuilt;
+// How long a property read takes, and whether it comes back with nothing.
+let readDelayMs = 0;
+let readsEmpty = false;
 const patches: Array<{ properties: Record<string, unknown>; ramp_ms_overrides?: Record<string, number> }> = [];
 
 const stromServer: Server = createServer((req, res) => {
@@ -116,7 +119,8 @@ const stromServer: Server = createServer((req, res) => {
       return;
     }
     if (req.method === 'GET' && url === PROPS_PATH) {
-      res.end(JSON.stringify({ block_id: AUDIO_BLOCK, properties: { ...mixerState }, rejected: {} }));
+      const properties = readsEmpty ? {} : { ...mixerState };
+      setTimeout(() => res.end(JSON.stringify({ block_id: AUDIO_BLOCK, properties, rejected: {} })), readDelayMs);
       return;
     }
     res.end(JSON.stringify({ success: true }));
@@ -187,7 +191,7 @@ interface Live {
   send: (msg: Record<string, unknown>) => void;
 }
 
-async function openSocket(): Promise<Live> {
+async function openSocket({ snapshot = true } = {}): Promise<Live> {
   const { port } = app.server.address() as AddressInfo;
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/productions/${PROD}/controller`);
   const messages: Array<Record<string, unknown>> = [];
@@ -219,7 +223,7 @@ async function openSocket(): Promise<Live> {
     send: (msg) => ws.send(JSON.stringify(msg)),
   };
   sockets.push(live);
-  await live.waitFor((m) => m['type'] === 'SNAPSHOT_END');
+  if (snapshot) await live.waitFor((m) => m['type'] === 'SNAPSHOT_END');
   return live;
 }
 
@@ -258,6 +262,8 @@ beforeEach(async () => {
   mixerState = builtMixer();
   refusedKeys.clear();
   patches.length = 0;
+  readDelayMs = 0;
+  readsEmpty = false;
   productionDocs.clear();
   productionDocs.set(PROD, makeProductionDoc());
   app = await buildServer();
@@ -301,6 +307,39 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     const reloaded = await openSocket();
     expect(new Set(groupSendStates(reloaded))).toEqual(new Set(['ch1_grp1:true', 'ch3_grp2:true']));
     expect((await setMute(reloaded, 1, true)).properties).toEqual({ ch1_to_main: false, ch1_to_grp1: false });
+  });
+
+  it('a group turned off while the mixer is still being read is closed in Strom', async () => {
+    Object.assign(mixerState, { ch1_to_main: false, ch1_to_grp1: true });
+    readDelayMs = 300;
+    const s = await openSocket({ snapshot: false });
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled: false });
+    await s.waitFor((m) => m['type'] === 'SNAPSHOT_END', 5000);
+    await vi.waitFor(() => expect(mixerState['ch1_to_grp1']).toBe(false), { timeout: 5000 });
+    await setMute(s, 1, true);
+    expect(heardInProgram(1)).toBe(false);
+  });
+
+  it.each([true, false])('a press (enabled %s) that fails before the mixer is read is replaced by what Strom holds', async (enabled) => {
+    // The press asks for the opposite of what Strom holds.
+    if (!enabled) Object.assign(mixerState, { ch1_to_main: false, ch1_to_grp1: true });
+    readsEmpty = true;
+    const s = await openSocket();
+    const warn = vi.spyOn(console, 'warn');
+    s.send({ type: 'GRP_SEND_SET', elementId: 'ch1', grpBus: 1, level: 1, enabled });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[controller] GRP_SEND_SET error:', expect.anything()));
+    warn.mockRestore();
+    readsEmpty = false;
+    await s.waitFor((m) => m['type'] === 'AUDIO_STATE' && m['elementId'] === 'main', 5000);
+    const reloaded = await openSocket();
+    expect(groupSendStates(reloaded)).toEqual(enabled ? [] : ['ch1_grp1:true']);
+    if (!enabled) {
+      expect(groupSendStates(s).slice(-1)).toEqual(['ch1_grp1:true']);
+      await setMute(reloaded, 1, true);
+      expect(heardInProgram(1)).toBe(false);
+    } else {
+      expect(groupSendStates(s).slice(-1)).toEqual(['ch1_grp1:false']);
+    }
   });
 
   it('writes no group send while Strom reports no routing', async () => {

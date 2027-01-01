@@ -3439,6 +3439,7 @@ export async function handleMessage(
         rejectMissingGroup();
         break;
       }
+      const entry = { level: msg.level, enabled: msg.enabled };
       if (chMatch && doc.stromFlowId && ctx.audioBlockId) {
         const chIdx = parseInt(chMatch[1], 10) - 1;
         const flowId = doc.stromFlowId;
@@ -3468,13 +3469,19 @@ export async function handleMessage(
             broadcast(productionId, { type: 'GRP_SEND_STATE', elementId: msg.elementId, grpBus: msg.grpBus, level: msg.level, enabled: msg.enabled, applied: true });
           } catch (err) {
             console.warn('[controller] GRP_SEND_SET error:', err);
+            // Before the mixer is read, a failed press is forgotten, so that the
+            // read reports the send Strom actually holds.
+            const cached = grpSendByProduction.get(productionId)?.get(`ch${chIdx + 1}_grp${msg.grpBus}`);
+            if (!mutedElementsByProduction.has(productionId) && cached === entry) {
+              dropGroupSend(productionId, msg.elementId, msg.grpBus, msg.level);
+            }
           }
         }, 150));
       }
       // Cache for reconnect restore — keyed by 'ch{N}_grp{M}'
       if (/^ch\d+$/.test(msg.elementId)) {
         const cache = grpSendByProduction.get(productionId) ?? new Map()
-        cache.set(`${msg.elementId}_grp${msg.grpBus}`, { level: msg.level, enabled: msg.enabled })
+        cache.set(`${msg.elementId}_grp${msg.grpBus}`, entry)
         grpSendByProduction.set(productionId, cache)
       }
       broadcast(productionId, { type: 'GRP_SEND_STATE', elementId: msg.elementId, grpBus: msg.grpBus, level: msg.level, enabled: msg.enabled });
@@ -4201,10 +4208,10 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       }
       // The first operator after a start of this server or of the pipeline reads
       // the mixer; later ones inherit, and a watcher never reads for them.
-      if (connectDoc?.stromFlowId && !watchOnly) await adoptAudioState(id);
-      // Known from the doc, so this socket's commands reach the mixer also when
-      // Strom cannot be read below.
+      // Known from the doc, and set before the read: this socket's commands reach
+      // the mixer while the read is out and when Strom cannot be read below.
       if (connectDoc?.audioMixerBlockId) ctx.audioBlockId = connectDoc.audioMixerBlockId;
+      if (connectDoc?.stromFlowId && !watchOnly) await adoptAudioState(id);
 
       // Sync audio channel state and start meter relay using the audio mixer block
       if (connectDoc?.stromFlowId) {
