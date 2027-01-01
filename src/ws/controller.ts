@@ -1004,28 +1004,39 @@ function followedInputs(productionId: string, doc: ProductionDoc): Set<string> {
  * One save at a time per production, and at most one more waiting. A burst of
  * toggles then costs two writes, and toggles spread out leave a gap after each
  * save, so a cut's write, which gives up after MAX_DB_WRITE_RETRIES conflicts,
- * still lands beside them.
+ * still lands beside them. A failed save is tried again, later.
  */
 const followSaves = new Map<string, Promise<void>>()
 const followSaveWaiting = new Set<string>()
 const FOLLOW_SAVE_GAP_MS = 250
+const FOLLOW_SAVE_RETRY_MS = 1000
 
 /** Saves the followed inputs as they are when the write is made. */
 function saveFollowedInputs(productionId: string): void {
   if (followSaveWaiting.has(productionId)) return
   followSaveWaiting.add(productionId)
+  let failed = false
   const save = (followSaves.get(productionId) ?? Promise.resolve())
-    .then(() => {
+    .then(async () => {
       followSaveWaiting.delete(productionId)
-      return persistMixerMutation(productionId, 'AFV_SET', (doc) => {
+      await mutateProductionDoc(productionId, (doc) => {
         const held = afvChannelsByProduction.get(productionId)
         // Gone, or another flow's, after a deactivation.
-        if (!held?.flowId || held.flowId !== doc.stromFlowId) return doc
-        return { ...doc, audioFollow: { flowId: held.flowId, inputs: [...held.inputs].sort() } }
-        })
+        if (!held?.flowId || held.flowId !== doc.stromFlowId) return null
+        const inputs = [...held.inputs].sort()
+        const saved = doc.audioFollow
+        if (saved?.flowId === held.flowId && saved.inputs.join() === inputs.join()) return null
+        return { ...doc, audioFollow: { flowId: held.flowId, inputs } }
+      })
     })
-    .catch((err) => console.warn('[controller] save audio follow error:', err))
-    .then(() => new Promise<void>((resolve) => setTimeout(resolve, FOLLOW_SAVE_GAP_MS)))
+    .catch((err) => {
+      console.warn('[controller] save audio follow error:', err)
+      failed = (err as { statusCode?: number }).statusCode !== 404
+    })
+    .then(() => new Promise<void>((resolve) => setTimeout(resolve, failed ? FOLLOW_SAVE_RETRY_MS : FOLLOW_SAVE_GAP_MS)))
+    .then(() => {
+      if (failed && afvChannelsByProduction.has(productionId)) saveFollowedInputs(productionId)
+    })
   followSaves.set(productionId, save)
 }
 
@@ -2498,7 +2509,10 @@ export async function handleMessage(
           }
         }
       }
-      if (doc.stromFlowId && ctx.audioBlockId) {
+      // With no input or PiP on either bus the picture did not change, and
+      // following it would open every followed channel.
+      const tookSomething = tally.pvw !== null || curPvwPip !== null || curPgmPip !== null;
+      if (tookSomething && doc.stromFlowId && ctx.audioBlockId) {
         void applyAudioFollow(productionId, doc, tally.pvw, doc.stromFlowId, ctx.audioBlockId, await makeStromClient(), msg.afvRampUpMs, msg.afvRampDownMs);
       }
       if (cmdId) sendAck(ws, productionId, cmdId, 'executed');

@@ -73,8 +73,10 @@ an assignment and reported as `GRP_SEND_STATE`. A send closed because its channe
 off air cannot be read back: that assignment is forgotten, so opening the channel routes it
 straight to main.
 
-Audio follow (`AFV_STATE`) is held only in memory and is off after a restart. A channel it
-had taken off program then reads as muted until an operator opens it or turns follow on.
+Audio follow (`AFV_STATE`) is saved on the production with the flow it belongs to, and is read
+back after a restart while that flow runs. A newly activated flow starts with none. Fade times
+are not saved. A follow change made while the show has no running flow is not saved. A `TAKE`
+with no input or PiP on either bus leaves the sound as it is.
 
 Any other `mode` value is rejected: the server sends an `ERROR` and closes with code 1008,
 rather than treating the connection as an operator.

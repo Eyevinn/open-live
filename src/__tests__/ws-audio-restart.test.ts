@@ -119,6 +119,7 @@ process.env['STROM_URL'] = `http://127.0.0.1:${(stromServer.address() as Address
 afterAll(() => stromServer.close());
 
 const { buildServer } = await import('../server.js');
+const { getDb } = await import('../db/index.js');
 const { applyReturnMode, reinitConnectedControllers, clearAudioState } = await import('../ws/controller.js');
 
 let app: FastifyInstance;
@@ -426,4 +427,44 @@ describe('inputs that follow the picture, after a restart', () => {
     readFails = false;
     await waitFor(() => following(frames).length === 2);
   });
+
+  const onAir = { pgm: 'video_in_1', pvw: null };
+
+  it('leaves the sound alone on a TAKE with nothing in preview', async () => {
+    mixer = { ...CREW, ch1_to_main: true, ch2_to_main: false };
+    const id = newProduction({ sources, audioFollow: saved, tally: onAir });
+    const { ws, frames } = await connect(id);
+    send(ws, { type: 'TAKE' });
+    await waitFor(() => frames.some((f) => f.type === 'TALLY' && f.pgm === null));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(patches).toEqual([]);
+  });
+
+  it('tries a failed save again', async () => {
+    const id = newProduction({ sources });
+    const { ws } = await connect(id);
+    vi.mocked(getDb().insert).mockRejectedValueOnce(new Error('database is away'));
+    send(ws, { type: 'AFV_SET', mixerInput: 'video_in_1', enabled: true });
+    await waitFor(() => (docs.get(id)!['audioFollow'] as typeof saved | undefined)?.inputs.length === 1);
+  });
+
+  it('writes nothing to the production while it has no running flow', async () => {
+    const id = newProduction({ sources, status: 'inactive', stromFlowId: undefined });
+    const { ws, frames } = await connect(id);
+    vi.mocked(getDb().insert).mockClear();
+    send(ws, { type: 'AFV_SET', mixerInput: 'video_in_1', enabled: true });
+    await waitFor(() => frames.some((f) => f.type === 'AFV_STATE'));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(getDb().insert).not.toHaveBeenCalled();
+  });
+
+  it('renames a show whose doc changed under the rename, and does not return the saved inputs', async () => {
+    const id = newProduction({ sources, audioFollow: saved });
+    vi.mocked(getDb().insert).mockRejectedValueOnce(Object.assign(new Error('conflict'), { statusCode: 409 }));
+    const res = await app.inject({ method: 'PATCH', url: `/api/v1/productions/${id}`, payload: { name: 'Renamed' } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).not.toHaveProperty('audioFollow');
+    expect(docs.get(id)).toMatchObject({ name: 'Renamed', audioFollow: saved });
+  });
+
 });

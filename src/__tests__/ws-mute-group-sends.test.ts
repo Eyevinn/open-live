@@ -507,9 +507,8 @@ describe('a muted channel in a group is not heard in the program (#730)', () => 
     s.send({ type: 'AFV_SET', mixerInput: 'video_in_1', enabled: true });
     await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
     if (take) {
-      before = patches.length;
-      s.send({ type: 'TAKE' }); // audio follow opens every AFV channel
-      await vi.waitFor(() => expect(patches.length).toBeGreaterThan(before));
+      s.send({ type: 'TAKE' }); // takes nothing, so the channel stays open
+      await s.waitFor((m) => m['type'] === 'TALLY' && m['pgm'] === null);
     }
     expect(heardInProgram(1)).toBe(take);
 

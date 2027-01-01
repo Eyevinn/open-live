@@ -248,14 +248,16 @@ export async function mutateProductionDoc(
  */
 export function toProductionView<T extends ProductionDoc>(
   doc: T,
-): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors' | 'sourceAudioTamsOffsetBlockIds'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[]; startedAt?: string } {
+): Omit<T, 'activatedAt' | 'gpuHours' | 'tamsCredentialKeys' | 'outputBlocks' | 'outputErrors' | 'sourceAudioTamsOffsetBlockIds' | 'audioFollow'> & { tamsCaptureState: TamsCaptureState; recordingUpload?: RecordingUploadProgress; outputErrors?: OutputError[]; startedAt?: string } {
   // `outputBlocks` is internal (block ids, issue #701, spec output-failure-reporting.md
   // §4.1); `outputErrors` is derived below from flow-health, never echoed from the doc.
   const {
     activatedAt: _activatedAt, gpuHours: _gpuHours, tamsCredentialKeys: _tamsCredentialKeys,
     outputBlocks: _outputBlocks, outputErrors: _storedOutputErrors,
     // OL-105: TAMS audio offset block ids are internal (spec §6).
-    sourceAudioTamsOffsetBlockIds: _sourceAudioTamsOffsetBlockIds, ...rest
+    sourceAudioTamsOffsetBlockIds: _sourceAudioTamsOffsetBlockIds,
+    // Restart state for audio follow; clients get it as AFV_STATE.
+    audioFollow: _audioFollow, ...rest
   } = doc;
   // Output parts of the running activation that reported a pipeline error (#701, spec §3.3):
   // present only while `active` and at least one part errored.
@@ -1843,16 +1845,14 @@ const productionsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.patch<{ Params: { id: string } }>('/api/v1/productions/:id', async (req, reply) => {
     const body = ProductionPatch.parse(req.body);
     try {
-      const doc = await getDb().get(req.params.id);
-      const updated: ProductionDoc = {
+      // Retried on 409: mixer commands write the same doc during a show.
+      const written = await mutateProductionDoc(req.params.id, (doc) => ({
         ...doc,
         ...(body.name !== undefined && { name: body.name }),
         ...(body.values !== undefined && { values: { ...(doc.values ?? {}), ...body.values } }),
         ...(body.airTime !== undefined && { airTime: body.airTime ?? undefined }),
-        updatedAt: new Date().toISOString(),
-      };
-      const response = await getDb().insert(updated);
-      return reply.send({ ...toProductionView(updated), _rev: response.rev });
+      }));
+      return reply.send({ ...toProductionView(written!.doc), _rev: written!.rev });
     } catch {
       return reply.status(404).send({ error: 'Production not found', statusCode: 404 });
     }
