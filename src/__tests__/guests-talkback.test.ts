@@ -149,6 +149,9 @@ beforeAll(async () => {
 // ---- Fake intercom-manager (spec §3.1) ----
 
 const MANAGER = 'https://intercom.example.com/api/v1';
+/** osc mode (#766): the OSC token service and the SAT it mints for intercom-manager. */
+const TOKEN_URL = 'https://token.svc.prod.osaas.io/servicetoken';
+const OSC_SAT = 'osc-sat-CANARY-77a0/+=';
 const PROD = '7';
 const LINES: Record<string, string> = { 'guest-video_in_0': '42', 'guest-video_in_1': '43' };
 
@@ -159,6 +162,7 @@ interface ManagerCall {
   line?: string;
   tail?: string;
   auth?: string;
+  cookie?: string;
   contentType?: string;
   body?: string;
 }
@@ -195,6 +199,9 @@ function fakeManager(): FakeManager {
   };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const u = String(url);
+    if (u === TOKEN_URL) {
+      return new Response(JSON.stringify({ token: OSC_SAT, expiry: Math.floor(Date.now() / 1000) + 3600 }), { status: 200 });
+    }
     if (!u.startsWith(MANAGER)) throw new Error(`unexpected fetch ${u}`);
     const path = u.slice(MANAGER.length);
     const method = (init?.method ?? 'GET').toUpperCase();
@@ -214,6 +221,7 @@ function fakeManager(): FakeManager {
       line: wm[3],
       tail: decodeURIComponent(wm[4]!),
       auth: headers.get('authorization') ?? undefined,
+      cookie: headers.get('cookie') ?? undefined,
       contentType: headers.get('content-type') ?? undefined,
       body: typeof init?.body === 'string' ? init.body : undefined,
     };
@@ -512,7 +520,7 @@ describe('guest talkback POST (§3.2)', () => {
       const res = await guestPost(g, 'whep');
       expect(res.statusCode).toBe(502);
       expect(res.json().error).toBe('Intercom manager unreachable');
-      expect(logLines.some((l) => l.includes('talkback: intercom-manager rejected INTERCOM_WHIP_AUTH_KEY'))).toBe(true);
+      expect(logLines.some((l) => l.includes('talkback: intercom-manager rejected the WHIP/WHEP credentials'))).toBe(true);
     });
 
     it('manager 5xx → 502', async () => {
@@ -942,5 +950,75 @@ describe('key never leaks (must-have, §7)', () => {
     for (const line of logLines) {
       expect(line).not.toContain(WHIP_KEY);
     }
+  });
+});
+
+describe('osc mode (#766): WHIP key as Bearer, SAT in the cookie', () => {
+  const COOKIE = `eyevinn-intercom-manager.sat=${encodeURIComponent(`Bearer ${OSC_SAT}`)}`;
+
+  async function withConfig(patch: Record<string, unknown>, fn: () => Promise<void>) {
+    const { config } = await import('../config.js');
+    const mutable = config as unknown as Record<string, unknown>;
+    const saved = Object.fromEntries(Object.keys(patch).map((k) => [k, mutable[k]]));
+    Object.assign(mutable, patch);
+    try {
+      await fn();
+    } finally {
+      Object.assign(mutable, saved);
+    }
+  }
+
+  it('with a WHIP key: guest and Studio start and end talkback with Bearer <key> + SAT cookie; management calls do not get the cookie', async () => {
+    await withConfig({ intercomManagerAuthMode: 'osc' }, async () => {
+      const g = await joinGuest();
+      const sid = String((await guestPost(g, 'whip')).headers['etag']);
+      expect((await guestDelete(g, 'whip', sid)).statusCode).toBe(204);
+      const crew = await crewPost(g, 'whep');
+      expect(crew.statusCode).toBe(201);
+      const crewDel = await inject({
+        method: 'DELETE',
+        url: `/api/v1/productions/prod-1/guests/${g.guestId}/talkback/whep/${String(crew.headers['etag'])}`,
+        headers: AUTH,
+      });
+      expect(crewDel.statusCode).toBe(204);
+
+      const talkback = mgr.calls.filter((c) => c.kind);
+      expect(talkback.map((c) => c.method)).toEqual(['POST', 'DELETE', 'POST', 'DELETE']);
+      for (const c of talkback) expect(c).toMatchObject({ auth: `Bearer ${WHIP_KEY}`, cookie: COOKIE });
+    });
+  });
+
+  it('without a WHIP key: the SAT is the Bearer and no cookie is sent (unchanged)', async () => {
+    await withConfig({ intercomManagerAuthMode: 'osc', intercomWhipAuthKey: undefined }, async () => {
+      const g = await joinGuest();
+      const sid = String((await guestPost(g, 'whep')).headers['etag']);
+      await guestDelete(g, 'whep', sid);
+      const talkback = mgr.calls.filter((c) => c.kind);
+      expect(talkback).toHaveLength(2);
+      for (const c of talkback) {
+        expect(c.auth).toBe(`Bearer ${OSC_SAT}`);
+        expect(c.cookie).toBeUndefined();
+      }
+    });
+  });
+
+  it('a manager 401 is logged as a WHIP credential rejection naming the stored key too; the SAT never leaks', async () => {
+    await withConfig({ intercomManagerAuthMode: 'osc' }, async () => {
+      const g = await joinGuest();
+      const encoded = encodeURIComponent(`Bearer ${OSC_SAT}`);
+      mgr.offer = () => new Response(`bad ${OSC_SAT} ${encoded}`, { status: 401 });
+      expect((await guestPost(g, 'whip')).statusCode).toBe(502);
+      mgr.offer = () => new Response(JSON.stringify({ message: `nope ${OSC_SAT} ${encoded}` }), { status: 406 });
+      expect((await guestPost(g, 'whip')).statusCode).toBe(406);
+      mgr.offer = () => {
+        throw new TypeError(`socket hang up ${COOKIE}`);
+      };
+      expect((await guestPost(g, 'whip')).statusCode).toBe(502);
+      expect(logLines.some((l) => l.includes('rejected the WHIP/WHEP credentials') && l.includes('stored key'))).toBe(true);
+      for (const text of [...responses.map((r) => r.body + JSON.stringify(r.headers)), ...logLines]) {
+        expect(text).not.toContain(OSC_SAT);
+        expect(text).not.toContain(encoded);
+      }
+    });
   });
 });

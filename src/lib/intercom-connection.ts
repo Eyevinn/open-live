@@ -22,7 +22,9 @@
  * mode — the instance's own OSC PAT (`config.oscPat`, the `OscAccessToken`
  * option) is exchanged for an `eyevinn-intercom-manager` SAT. It is NEVER the
  * Strom token. Any other host uses `direct` mode with the manager API key the
- * operator entered, plus an optional WHIP key.
+ * operator entered. Both modes take an optional WHIP key (in `osc` mode since
+ * issue #766): talkback sends it as the Bearer on WHIP/WHEP, and in `osc` mode
+ * the SAT then travels in the `eyevinn-intercom-manager.sat` cookie.
  *
  * Secrets (`tokenEnc`, `whipKeyEnc`) are encrypted with the shared
  * credential-encryption key family (ADR-009 Decision 1, ADR-013 D2): the
@@ -62,7 +64,7 @@ export interface ResolvedIntercomConnection {
    * (see `problem`), i.e. talkback stays disabled. NEVER logged or returned.
    */
   credential?: string;
-  /** `direct` mode only: the manager's WHIP/WHEP key. NEVER logged or returned. */
+  /** The manager's WHIP/WHEP key, either mode (optional). NEVER logged or returned. */
   whipKey?: string;
   /** True when a manager API key (direct) / INTERCOM_MANAGER_TOKEN (env) is set. */
   tokenSet: boolean;
@@ -216,16 +218,21 @@ export function resolveStoredIntercomConnection(doc: IntercomConnectionDoc): Res
     whipKeySet: !!doc.whipKeyEnc,
     updatedAt: doc.updatedAt,
   };
+  const whip = decryptOrProblem(doc.whipKeyEnc, 'WHIP key');
   if (doc.mode === 'osc') {
+    // A WHIP key is optional in osc mode too (issue #766): talkback then sends
+    // it as the Bearer and carries the SAT in the intercom-manager cookie.
     const pat = config.oscPat;
+    const problem = pat ? whip.problem : OSC_PAT_MISSING;
     return {
       ...base,
       patSource: 'OscAccessToken',
-      ...(pat ? { credential: pat } : { problem: OSC_PAT_MISSING }),
+      ...(pat && !problem ? { credential: pat } : {}),
+      ...(whip.value ? { whipKey: whip.value } : {}),
+      ...(problem ? { problem } : {}),
     };
   }
   const token = decryptOrProblem(doc.tokenEnc, 'manager API key');
-  const whip = decryptOrProblem(doc.whipKeyEnc, 'WHIP key');
   const problem =
     token.problem ?? whip.problem ?? (doc.tokenEnc ? undefined : 'direct mode needs the manager API key, which is not set');
   return {
@@ -262,7 +269,7 @@ export function resolveEnvIntercomConnection(): ResolvedIntercomConnection | und
     modeOverridden: false,
     ...(mode === 'osc' ? { patSource: 'INTERCOM_MANAGER_TOKEN' as const } : {}),
     ...(token ? { credential: token } : { problem: 'INTERCOM_MANAGER_TOKEN is not set' }),
-    ...(mode === 'direct' && whipKey ? { whipKey } : {}),
+    ...(whipKey ? { whipKey } : {}),
     tokenSet: !!token,
     whipKeySet: !!whipKey,
   };

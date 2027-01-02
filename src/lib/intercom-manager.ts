@@ -114,9 +114,10 @@ async function connectionOf(conn?: ResolvedIntercomConnection): Promise<Resolved
 /**
  * The Bearer value for intercom-manager management calls: the manager API key
  * as-is in `direct` mode, or the Service Access Token the PAT is exchanged for
- * in `osc` mode. Shared by the management client (`authHeaders`), the talkback
- * WHIP/WHEP proxy (`talkbackAuthorization`) and the connection test, so the SAT
- * path lives in one place.
+ * in `osc` mode. Shared by the management client (`request`), the talkback
+ * WHIP/WHEP proxy (`talkbackAuthorization`; with a WHIP key set in `osc` mode
+ * the SAT goes in a cookie) and the connection test, so the SAT path lives in
+ * one place.
  *
  * @throws {IntercomManagerError} when the `osc` SAT exchange fails.
  */
@@ -133,12 +134,9 @@ export async function managerBearer(conn?: ResolvedIntercomConnection): Promise<
   }
 }
 
-async function authHeaders(conn: ResolvedIntercomConnection): Promise<Record<string, string>> {
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${await managerBearer(conn)}`,
-  };
-}
+/** The SAT cookie intercom-manager reads when `Authorization` carries a WHIP key (intercom-manager#468). */
+export const INTERCOM_SAT_COOKIE = 'eyevinn-intercom-manager.sat';
+
 
 /**
  * One management call. `redirect: 'manual'` (issue #617, spec §6): a `3xx` is
@@ -146,13 +144,14 @@ async function authHeaders(conn: ResolvedIntercomConnection): Promise<Record<str
  */
 async function request(path: string, init: RequestInit, conn?: ResolvedIntercomConnection): Promise<unknown> {
   const c = await connectionOf(conn);
-  const headers = await authHeaders(c);
+  const bearer = await managerBearer(c);
+  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${bearer}` };
   let res: Response;
   try {
     res = await fetch(`${c.url}${path}`, { ...init, headers, redirect: 'manual' });
   } catch (err) {
     throw new IntercomManagerError(
-      `intercom-manager unreachable: ${scrubKey(err instanceof Error ? err.message : String(err), c)}`,
+      `intercom-manager unreachable: ${scrubKey(err instanceof Error ? err.message : String(err), c, [bearer])}`,
     );
   }
   if (res.status >= 300 && res.status < 400) {
@@ -162,7 +161,7 @@ async function request(path: string, init: RequestInit, conn?: ResolvedIntercomC
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new IntercomManagerError(
-      `intercom-manager error: ${res.status} ${res.statusText} — ${scrubKey(body.slice(0, 200), c)}`,
+      `intercom-manager error: ${res.status} ${res.statusText} — ${scrubKey(body, c, [bearer]).slice(0, 200)}`,
       res.status,
     );
   }
@@ -335,27 +334,59 @@ export function talkbackUsername(raw: string | null | undefined, fallback: strin
   return clean.trim() ? clean : fallback.replace(/[^\w .-]/g, '_').slice(0, 200);
 }
 
-/**
- * The `Authorization` value for the manager's WHIP/WHEP endpoints (spec §7,
- * OQ3): the SAT in `osc` mode (via `managerBearer`), else the connection's WHIP
- * key (`INTERCOM_WHIP_AUTH_KEY` or the stored one), else none (manager WHIP
- * auth off). Never logged.
- */
-export async function talkbackAuthorization(conn?: ResolvedIntercomConnection): Promise<string | undefined> {
-  const c = await connectionOf(conn);
-  if (c.mode === 'osc') return `Bearer ${await managerBearer(c)}`;
-  return c.whipKey ? `Bearer ${c.whipKey}` : undefined;
+/** Auth headers for one WHIP/WHEP call, plus the secrets they carry (for scrubbing). */
+interface TalkbackAuth {
+  headers: Record<string, string>;
+  /** Secrets sent beyond the connection's own (the SAT, raw and cookie-encoded). */
+  secrets: string[];
+}
+
+async function talkbackAuth(conn: ResolvedIntercomConnection): Promise<TalkbackAuth> {
+  if (conn.mode !== 'osc') {
+    return { headers: conn.whipKey ? { Authorization: `Bearer ${conn.whipKey}` } : {}, secrets: [] };
+  }
+  const sat = await managerBearer(conn);
+  if (!conn.whipKey) return { headers: { Authorization: `Bearer ${sat}` }, secrets: [sat] };
+  const cookieValue = encodeURIComponent(`Bearer ${sat}`);
+  return {
+    headers: { Authorization: `Bearer ${conn.whipKey}`, Cookie: `${INTERCOM_SAT_COOKIE}=${cookieValue}` },
+    secrets: [sat, cookieValue],
+  };
 }
 
 /**
- * Remove the connection's secrets (WHIP key, manager API key / PAT) from any
- * manager-supplied text before it reaches a client or a log.
+ * The auth headers for the manager's WHIP/WHEP endpoints (spec §7, OQ3):
+ * - `direct`: `Authorization: Bearer <WHIP key>` (`INTERCOM_WHIP_AUTH_KEY` or
+ *   the stored one), else none (manager WHIP auth off).
+ * - `osc` without a WHIP key: `Authorization: Bearer <SAT>` (via `managerBearer`).
+ * - `osc` with a WHIP key (issue #766): `Authorization: Bearer <WHIP key>` for
+ *   the manager's own WHIP check, and the SAT in the
+ *   `eyevinn-intercom-manager.sat` cookie (value: URL-encoded `Bearer <SAT>`)
+ *   for the OSC gateway (intercom-manager#468).
+ *
+ * Only the WHIP/WHEP proxy uses this; management calls always send the SAT as
+ * the Bearer and never a cookie. Never logged.
  */
-function scrubKey(text: string, conn?: Pick<ResolvedIntercomConnection, 'whipKey' | 'credential'>): string {
+export async function talkbackAuthorization(conn?: ResolvedIntercomConnection): Promise<Record<string, string>> {
+  return (await talkbackAuth(await connectionOf(conn))).headers;
+}
+
+/**
+ * Remove the connection's secrets (WHIP key, manager API key / PAT) and any
+ * `extra` ones (the SAT, raw and cookie-encoded) from manager-supplied text
+ * before it reaches a client or a log.
+ */
+function scrubKey(
+  text: string,
+  conn?: Pick<ResolvedIntercomConnection, 'whipKey' | 'credential'>,
+  extra: ReadonlyArray<string | undefined> = [],
+): string {
   let out = text;
-  for (const secret of [conn?.whipKey, conn?.credential]) {
-    if (secret) out = out.split(secret).join('[REDACTED]');
-  }
+  // Longest first, so a secret that contains another is replaced whole.
+  const secrets = [conn?.whipKey, conn?.credential, ...extra]
+    .filter((v): v is string => !!v)
+    .sort((a, b) => b.length - a.length);
+  for (const secret of secrets) out = out.split(secret).join('[REDACTED]');
   return out;
 }
 
@@ -375,6 +406,9 @@ export type TalkbackDeleteResult =
   | { ok: false; status: 502 | 503; error: string; retryAfter?: string };
 
 const UNREACHABLE = 'Intercom manager unreachable';
+/** Logged on a manager `401` to WHIP/WHEP: the key may come from env or the stored connection. */
+const WHIP_REJECTED =
+  'talkback: intercom-manager rejected the WHIP/WHEP credentials (the WHIP key — INTERCOM_WHIP_AUTH_KEY or the stored key — or, in osc mode, the service access token)';
 
 function managerUrl(base: string, kind: TalkbackKind, productionId: string, lineId: string, tail: string): string {
   return `${base}/${kind}/${productionId}/${lineId}/${encodeURIComponent(tail)}`;
@@ -421,7 +455,12 @@ function retryAfterOf(res: Response): string {
 }
 
 /** Turn a manager error body into a short, key-free message for a pass-through status. */
-async function managerMessage(res: Response, fallback: string, conn: ResolvedIntercomConnection): Promise<string> {
+async function managerMessage(
+  res: Response,
+  fallback: string,
+  conn: ResolvedIntercomConnection,
+  extra: ReadonlyArray<string> = [],
+): Promise<string> {
   const text = (await res.text().catch(() => '')).trim();
   let message = text;
   try {
@@ -431,7 +470,7 @@ async function managerMessage(res: Response, fallback: string, conn: ResolvedInt
   } catch {
     /* plain-text body */
   }
-  message = scrubKey(message, conn).slice(0, 200);
+  message = scrubKey(message, conn, extra).slice(0, 200);
   return message || fallback;
 }
 
@@ -462,20 +501,20 @@ export async function postTalkbackOffer(opts: {
   const conn = opts.conn ?? (await activeIntercomConnection());
   if (!conn?.credential) return { ok: false, status: 404, error: 'Talkback unavailable' };
   let res: Response;
+  let secrets: string[] = [];
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/sdp' };
-    const authorization = await talkbackAuthorization(conn);
-    if (authorization) headers['Authorization'] = authorization;
+    const auth = await talkbackAuth(conn);
+    secrets = auth.secrets;
     res = await fetch(managerUrl(conn.url, kind, productionId, lineId, opts.username), {
       method: 'POST',
-      headers,
+      headers: { 'Content-Type': 'application/sdp', ...auth.headers },
       body: opts.sdp,
       redirect: 'manual',
       signal: AbortSignal.timeout(TALKBACK_TIMEOUT_MS),
     });
   } catch (err) {
     log.warn(
-      { kind, reason: scrubKey(err instanceof Error ? err.message : String(err), conn) },
+      { kind, reason: scrubKey(err instanceof Error ? err.message : String(err), conn, secrets) },
       'talkback: intercom-manager unreachable',
     );
     return { ok: false, status: 502, error: UNREACHABLE };
@@ -504,13 +543,13 @@ export async function postTalkbackOffer(opts: {
       return { ok: false, status: 400, error: 'Malformed SDP' };
     case 401:
       await res.body?.cancel().catch(() => undefined);
-      log.warn({ kind, status: 401 }, 'talkback: intercom-manager rejected INTERCOM_WHIP_AUTH_KEY');
+      log.warn({ kind, status: 401 }, WHIP_REJECTED);
       return { ok: false, status: 502, error: UNREACHABLE };
     case 404:
       await res.body?.cancel().catch(() => undefined);
       return { ok: false, status: 404, error: 'Talkback unavailable' };
     case 406:
-      return { ok: false, status: 406, error: await managerMessage(res, 'Not Acceptable', conn) };
+      return { ok: false, status: 406, error: await managerMessage(res, 'Not Acceptable', conn, secrets) };
     case 415:
       await res.body?.cancel().catch(() => undefined);
       return { ok: false, status: 415, error: 'Unsupported Media Type' };
@@ -551,19 +590,19 @@ export async function deleteTalkbackSession(opts: {
     return { ok: false, status: 502, error: UNREACHABLE };
   }
   let res: Response;
+  let secrets: string[] = [];
   try {
-    const headers: Record<string, string> = {};
-    const authorization = await talkbackAuthorization(conn);
-    if (authorization) headers['Authorization'] = authorization;
+    const auth = await talkbackAuth(conn);
+    secrets = auth.secrets;
     res = await fetch(managerUrl(conn.url, kind, productionId, lineId, sessionId), {
       method: 'DELETE',
-      headers,
+      headers: auth.headers,
       redirect: 'manual',
       signal: AbortSignal.timeout(TALKBACK_TIMEOUT_MS),
     });
   } catch (err) {
     log.warn(
-      { kind, reason: scrubKey(err instanceof Error ? err.message : String(err), conn) },
+      { kind, reason: scrubKey(err instanceof Error ? err.message : String(err), conn, secrets) },
       'talkback: intercom-manager unreachable on DELETE',
     );
     return { ok: false, status: 502, error: UNREACHABLE };
@@ -576,7 +615,7 @@ export async function deleteTalkbackSession(opts: {
     return { ok: false, status: 503, error: 'Intercom manager busy', retryAfter: retryAfterOf(res) };
   }
   if (res.status === 401) {
-    log.warn({ kind, status: 401 }, 'talkback: intercom-manager rejected INTERCOM_WHIP_AUTH_KEY');
+    log.warn({ kind, status: 401 }, WHIP_REJECTED);
   } else {
     log.warn({ kind, status: res.status }, 'talkback: intercom-manager error on DELETE');
   }
@@ -741,7 +780,9 @@ export interface IntercomTestResult {
   url: string;
   /**
    * The WHIP key cannot be verified without a live line (spec §4): `not-verifiable`
-   * when one is set, `not-set` when none is (direct), `not-used` in osc mode.
+   * when one is set, `not-set` when none is, in either mode. `not-used` is no
+   * longer returned (osc mode reported it before issue #766); it stays in the
+   * type and the OpenAPI enum so older clients still parse the result.
    */
   whipKey: 'not-verifiable' | 'not-set' | 'not-used';
 }
@@ -768,7 +809,7 @@ export async function testIntercomConnection(
     mode: conn.mode,
     patSource: conn.mode === 'osc' ? (conn.patSource ?? null) : null,
     url: conn.url,
-    whipKey: conn.mode === 'osc' ? ('not-used' as const) : conn.whipKey ? ('not-verifiable' as const) : ('not-set' as const),
+    whipKey: conn.whipKey ? ('not-verifiable' as const) : ('not-set' as const),
   };
   const fail = (status: IntercomTestStatus, message: string, httpStatus?: number): IntercomTestResult => ({
     ok: false,

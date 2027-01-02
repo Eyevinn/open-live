@@ -632,8 +632,13 @@ object (#598, `docs/specs/guest-talkback.md` §3.1).
 The talkback proxy (#599) cannot reuse `intercom-manager.ts`'s `request()`: it forces JSON and
 parses the body, but SDP must pass through untouched and the raw `Location`/`ETag`/`Retry-After`
 headers are needed. Use `postTalkbackOffer` / `deleteTalkbackSession` there, and
-`talkbackAuthorization()` for the Bearer (SAT in `osc` mode via `managerBearer()`, else
-`INTERCOM_WHIP_AUTH_KEY`, else none). Never forward the manager's `Link` header (TURN creds).
+`talkbackAuthorization()` for the auth headers (a headers object since #766: `direct` → WHIP key
+Bearer or none; `osc` without a WHIP key → SAT Bearer via `managerBearer()`; `osc` with a WHIP key
+→ WHIP key Bearer plus the SAT in the `eyevinn-intercom-manager.sat` cookie, URL-encoded
+`Bearer <SAT>`). The SAT is not the connection's `credential` (that is the PAT), so `scrubKey()`
+must be handed the SAT, raw and cookie-encoded, as `extra` secrets on every path that echoes
+manager text or a fetch error. Never send the cookie on management calls. Never forward the
+manager's `Link` header (TURN creds).
 Fastify content-type parsers are scoped to the plugin that registers them, so `guests.ts` has its
 own `application/sdp` parser (with the 64 KiB `bodyLimit`) next to the ones in `whip.ts` and
 `returns.ts`. To assert something never reaches the logs, build the server with

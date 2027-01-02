@@ -6774,8 +6774,10 @@ paths:
         and line come from the guest's live session, never from the request;
         the manager-side username is the invite label (sanitized to
         `[\w .-]`, at most 200 characters; fallback `Guest <slot number>`).
-        open-live holds the manager key (`INTERCOM_WHIP_AUTH_KEY`, or the SAT in
-        `osc` mode). On `201` the session id is bound to the guest; a new POST
+        open-live holds the manager key (`INTERCOM_WHIP_AUTH_KEY` or the stored
+        WHIP key, or the SAT in `osc` mode without a WHIP key; with one, `osc`
+        mode sends the WHIP key and the SAT in the `eyevinn-intercom-manager.sat`
+        cookie, issue #766). On `201` the session id is bound to the guest; a new POST
         replaces it and ends the previous manager session. No PATCH: the
         manager has no trickle ICE.
       operationId: guestTalkbackOffer
@@ -6861,8 +6863,8 @@ paths:
         '502':
           description: >-
             `Intercom manager unreachable` — network error or timeout, a manager
-            5xx, a manager 401 (`INTERCOM_WHIP_AUTH_KEY` mismatch; logged as
-            `talkback: intercom-manager rejected INTERCOM_WHIP_AUTH_KEY`), or a
+            5xx, a manager 401 (WHIP key or SAT mismatch; logged as
+            `talkback: intercom-manager rejected the WHIP/WHEP credentials (…)`), or a
             manager `Location`/`ETag` that is not
             `/api/v1/{kind}/<p>/<l>/<uuid>` on the manager origin (R4)
           content:
@@ -7419,8 +7421,8 @@ paths:
         '502':
           description: >-
             `Intercom manager unreachable` — network error or timeout, a manager
-            5xx, a manager 401 (`INTERCOM_WHIP_AUTH_KEY` mismatch; logged as
-            `talkback: intercom-manager rejected INTERCOM_WHIP_AUTH_KEY`), or a
+            5xx, a manager 401 (WHIP key or SAT mismatch; logged as
+            `talkback: intercom-manager rejected the WHIP/WHEP credentials (…)`), or a
             manager `Location`/`ETag` that is not
             `/api/v1/{kind}/<p>/<l>/<uuid>` on the manager origin (R4)
           content:
@@ -7869,11 +7871,15 @@ paths:
                 apiKey:
                   type: string
                   writeOnly: true
-                  description: Manager API key (`direct` mode only).
+                  description: Manager API key (`direct` mode only; refused in `osc` mode).
                 whipKey:
                   type: [string, 'null']
                   writeOnly: true
-                  description: Manager WHIP/WHEP key (`direct` mode only). `null` clears it.
+                  description: >-
+                    Manager WHIP/WHEP key, optional in both modes (`osc` since #766, for an OSC
+                    instance that sets `whipAuthKey`). Omitted keeps the stored one for the same
+                    manager origin; `null` clears it. In `osc` mode talkback then sends it as the
+                    WHIP/WHEP Bearer and the SAT in the `eyevinn-intercom-manager.sat` cookie.
       responses:
         '200':
           description: Stored; the new status
@@ -7908,7 +7914,8 @@ paths:
       description: |
         Tests unsaved form values (`{ url, apiKey?, whipKey?, mode? }`, never persisted or logged) or,
         with an empty body, the connection in effect. Creates no state on the manager and does not
-        use `GET /productionlist`. The WHIP key is reported as `not-verifiable`. See
+        use `GET /productionlist`. `whipKey` is accepted in both modes (`apiKey` only in `direct`).
+        The WHIP key is reported as `not-verifiable` when set, else `not-set`. See
         `docs/specs/intercom-connection.md` §2.4.
       operationId: testIntercomConnection
       tags: [Intercom connection]
@@ -7959,6 +7966,10 @@ paths:
                   whipKey:
                     type: string
                     enum: [not-verifiable, not-set, not-used]
+                    description: >-
+                      `not-verifiable` when a WHIP key is set, `not-set` when none is, in either
+                      mode. `not-used` is no longer returned (osc mode before #766); kept so older
+                      clients still parse the result.
                   source:
                     type: string
                     enum: [unsaved, stored, env, none]
