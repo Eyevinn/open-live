@@ -39,6 +39,13 @@ an `eyevinn-intercom-manager` SAT — never the Strom token, whose tenant may di
 Strom. If `oscPat` is missing, the status says so (no fallback). An explicit `osc` override is
 refused for a non-OSC host, so a SAT minted from the instance PAT is never sent elsewhere. A stored
 API/WHIP key is only carried over when the manager origin is unchanged.
+*Amended by #766:* `osc` mode also takes an optional WHIP key (PUT/test `whipKey`; `apiKey` is
+still refused), for an OSC instance that sets `whipAuthKey`. WHIP/WHEP calls then send
+`Authorization: Bearer <WHIP key>` plus the SAT in the cookie
+`eyevinn-intercom-manager.sat=<URL-encoded "Bearer <SAT>">`, which the OSC gateway accepts
+(Eyevinn/intercom-manager#468). The cookie goes only on WHIP/WHEP calls and only when a key is
+set; management calls and the test probe keep the SAT as the Bearer. The env connection applies
+`INTERCOM_WHIP_AUTH_KEY` in `osc` mode the same way (ignored before).
 
 **D5 — Repointing safety via a recorded manager origin.** `ProductionDoc.intercomManagerOrigin`
 records which manager `intercomProductionId` belongs to. Ids are only reused, proxied to or torn
@@ -48,7 +55,8 @@ teardown with a log. Docs written before this ADR are treated as belonging to th
 **D6 — The test probe creates no state.** `PATCH /production/<id no manager can hold>` passes the
 manager's API-key guard (or the OSC gateway) before the handler, so `401`/`403` means a bad
 credential and `404 { message }` means authenticated. `GET /productionlist` is avoided (500s on
-manager 4.1.0, #598). The WHIP key is reported as not verifiable.
+manager 4.1.0, #598). The WHIP key is reported as not verifiable (or not set), in either mode
+since #766.
 
 ## Consequences
 

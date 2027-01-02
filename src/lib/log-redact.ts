@@ -21,6 +21,12 @@
  * `credential` covers the resolved connection's Bearer source
  * (`ResolvedIntercomConnection.credential`).
  *
+ * In `osc` mode with a WHIP key set (issue #766) the talkback proxy sends the
+ * intercom-manager SAT in a `Cookie` header (`eyevinn-intercom-manager.sat`)
+ * instead of `Authorization`; `cookie` covers that header (and `set-cookie`),
+ * and `^sat$` a bare `sat` field. Values are also scrubbed from manager error
+ * text by `scrubKey` in `intercom-manager.ts`, raw and URL-encoded.
+ *
  * TAMS connections (OL-81, issue #645) store `tokenEnc` and the TAMS Output
  * block carries a static gateway token as `api_token`; both are matched by
  * `token` already, and `api_?token` names the block property explicitly
@@ -36,7 +42,7 @@
  */
 
 const SENSITIVE_KEYS =
-  /srt_uri|passphrase|streamid|authorization|token|api_?token|pat|secret|access_?key|auth_?key|whip_?key|api_?key|credential|address|url/i;
+  /srt_uri|passphrase|streamid|authorization|token|api_?token|pat|secret|access_?key|auth_?key|whip_?key|api_?key|credential|cookie|^sat$|address|url/i;
 
 export function redactSensitive(obj: unknown): unknown {
   if (Array.isArray(obj)) {

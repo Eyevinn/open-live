@@ -218,9 +218,39 @@ describe('PUT', () => {
     expect(res.json().problem).toMatch(/OscAccessToken/);
   });
 
-  it('osc refuses an apiKey / whipKey', async () => {
+  it('osc refuses an apiKey (with or without a whipKey)', async () => {
     const res = await call('PUT', '/api/v1/intercom-connection', { url: OSC_URL, apiKey: API_KEY_SECRET });
     expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/apiKey/);
+    const both = await call('PUT', '/api/v1/intercom-connection', { url: OSC_URL, apiKey: API_KEY_SECRET, whipKey: WHIP_SECRET });
+    expect(both.statusCode).toBe(400);
+    expect(store.size).toBe(0);
+  });
+
+  it('osc accepts a whipKey (#766): stored as ciphertext, kept for the same origin, null clears', async () => {
+    const res = await call('PUT', '/api/v1/intercom-connection', { url: OSC_URL, whipKey: WHIP_SECRET });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ mode: 'osc', tokenSet: false, whipKeySet: true, configured: true, problem: null });
+    const stored = store.get('intercom-connection')!;
+    expect(stored.whipKeyEnc?.startsWith('encv1:')).toBe(true);
+    expect(stored.tokenEnc).toBeUndefined();
+    expect(JSON.stringify(stored)).not.toContain(WHIP_SECRET);
+
+    const same = await call('PUT', '/api/v1/intercom-connection', { url: `${OSC_URL}/api/v1` });
+    expect(same.json()).toMatchObject({ mode: 'osc', whipKeySet: true });
+
+    const cleared = await call('PUT', '/api/v1/intercom-connection', { url: OSC_URL, whipKey: null });
+    expect(cleared.json()).toMatchObject({ mode: 'osc', whipKeySet: false });
+    expect(store.get('intercom-connection')!.whipKeyEnc).toBeUndefined();
+  });
+
+  it('osc: a stored whipKey is dropped when the manager origin changes', async () => {
+    await call('PUT', '/api/v1/intercom-connection', { url: OSC_URL, whipKey: WHIP_SECRET });
+    const moved = await call('PUT', '/api/v1/intercom-connection', {
+      url: 'https://other-ic.eyevinn-intercom-manager.auto.prod.osaas.io',
+    });
+    expect(moved.statusCode).toBe(200);
+    expect(moved.json()).toMatchObject({ mode: 'osc', whipKeySet: false });
   });
 
   it('osc mode is refused for a non-OSC host (never send the instance SAT elsewhere)', async () => {
@@ -287,7 +317,7 @@ describe('POST /test', () => {
   it('unsaved OSC URL: OK, mode osc, PAT source OscAccessToken — nothing saved', async () => {
     const res = await call('POST', '/api/v1/intercom-connection/test', { url: OSC_URL });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ ok: true, status: 'ok', mode: 'osc', patSource: 'OscAccessToken', source: 'unsaved', whipKey: 'not-used' });
+    expect(res.json()).toMatchObject({ ok: true, status: 'ok', mode: 'osc', patSource: 'OscAccessToken', source: 'unsaved', whipKey: 'not-set' });
     expect(store.size).toBe(0);
     // SAT exchange, then the probe, with the SAT as Bearer and redirect: manual.
     const probe = calls.find((c) => c.url.startsWith(OSC_URL))!;
@@ -295,6 +325,28 @@ describe('POST /test', () => {
     expect(probe.auth).toBe(`Bearer ${SAT}`);
     expect(probe.redirect).toBe('manual');
     expect(calls.some((c) => c.url.includes('/productionlist'))).toBe(false);
+  });
+
+  it('unsaved OSC URL with a whipKey (#766): accepted, reported not-verifiable, probe still uses the SAT', async () => {
+    const res = await call('POST', '/api/v1/intercom-connection/test', { url: OSC_URL, whipKey: WHIP_SECRET });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, status: 'ok', mode: 'osc', source: 'unsaved', whipKey: 'not-verifiable' });
+    const probe = calls.find((c) => c.url.startsWith(OSC_URL))!;
+    expect(probe.auth).toBe(`Bearer ${SAT}`);
+    expect(store.size).toBe(0);
+  });
+
+  it('unsaved OSC URL still refuses an apiKey', async () => {
+    const res = await call('POST', '/api/v1/intercom-connection/test', { url: OSC_URL, apiKey: API_KEY_SECRET });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('unsaved OSC URL without a whipKey reuses the stored one for the same origin (#766)', async () => {
+    await call('PUT', '/api/v1/intercom-connection', { url: OSC_URL, whipKey: WHIP_SECRET });
+    const res = await call('POST', '/api/v1/intercom-connection/test', { url: OSC_URL });
+    expect(res.json()).toMatchObject({ ok: true, mode: 'osc', whipKey: 'not-verifiable' });
+    const empty = await call('POST', '/api/v1/intercom-connection/test');
+    expect(empty.json()).toMatchObject({ ok: true, mode: 'osc', source: 'stored', whipKey: 'not-verifiable' });
   });
 
   it('saved OSC URL, empty body: tests the connection in effect', async () => {

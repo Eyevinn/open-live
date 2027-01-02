@@ -291,6 +291,13 @@ export async function buildServer(opts: BuildServerOptions = {}) {
           '*.address',
           'req.headers.authorization',
           'headers.authorization',
+          // osc-mode talkback with a WHIP key sends the intercom-manager SAT in
+          // the `eyevinn-intercom-manager.sat` cookie (issue #766).
+          'req.headers.cookie',
+          'headers.cookie',
+          'headers.Cookie',
+          'sat',
+          '*.sat',
         ],
         censor: '[REDACTED]',
       },
