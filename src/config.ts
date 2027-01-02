@@ -556,7 +556,8 @@ export const config = {
    * - `direct` (default): sent as-is as `Authorization: Bearer <token>`.
    * - `osc`: the token is an OSC PAT, exchanged for a Service Access Token
    *   scoped to `eyevinn-intercom-manager` and sent as the Bearer (OSC-hosted,
-   *   SAT-gated manager; leave the instance's `whipAuthKey` unset in that mode).
+   *   SAT-gated manager). If the instance sets `whipAuthKey`, set
+   *   `INTERCOM_WHIP_AUTH_KEY` to the same value (issue #766).
    * Any value other than `osc` means `direct`.
    */
   intercomManagerAuthMode: (process.env['INTERCOM_MANAGER_AUTH_MODE'] === 'osc' ? 'osc' : 'direct') as
@@ -565,10 +566,12 @@ export const config = {
   /**
    * Bearer for intercom-manager's per-line WHIP/WHEP endpoints (the manager's
    * `WHIP_AUTH_KEY`; guest-talkback spec §7, issue #599). Used only by the
-   * talkback proxy in `direct` auth mode; when unset the proxy sends no
-   * `Authorization` (manager WHIP auth off). In `osc` mode the SAT is sent
-   * instead and this is ignored. Held server-side only — never sent to a
-   * browser — and redacted in `src/lib/log-redact.ts` and the logger paths.
+   * talkback proxy. `direct` mode: the WHIP/WHEP Bearer; when unset the proxy
+   * sends no `Authorization` (manager WHIP auth off). `osc` mode (issue #766;
+   * ignored there before): the WHIP/WHEP Bearer, with the SAT in the
+   * `eyevinn-intercom-manager.sat` cookie; when unset the SAT is the Bearer.
+   * Held server-side only — never sent to a browser — and redacted in
+   * `src/lib/log-redact.ts` and the logger paths.
    */
   intercomWhipAuthKey: process.env['INTERCOM_WHIP_AUTH_KEY'] || undefined,
   /**

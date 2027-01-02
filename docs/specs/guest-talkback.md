@@ -381,14 +381,14 @@ The line itself is **not** deleted on leave. It belongs to the slot and is reuse
 |---------|----------|---------|---------|
 | `INTERCOM_MANAGER_URL` | to enable talkback | — | Existing. Base URL **including `/api/v1`** (documented; it is already required by the existing client) |
 | `INTERCOM_MANAGER_TOKEN` | to enable talkback | — | Existing. Management Bearer (the manager's `API_KEY`) |
-| `INTERCOM_WHIP_AUTH_KEY` | when the manager sets `WHIP_AUTH_KEY` | — | **New.** Bearer for the manager's WHIP/WHEP endpoints. When unset, the proxy sends no `Authorization` (manager WHIP auth off). A manager `401` is logged as `talkback: intercom-manager rejected INTERCOM_WHIP_AUTH_KEY` and surfaces as 502 |
+| `INTERCOM_WHIP_AUTH_KEY` | when the manager sets `WHIP_AUTH_KEY` | — | **New.** Bearer for the manager's WHIP/WHEP endpoints. When unset, the proxy sends no `Authorization` (manager WHIP auth off). In `osc` mode (since #766) it is also the WHIP/WHEP Bearer and the SAT goes in the `eyevinn-intercom-manager.sat` cookie (see OQ3). A manager `401` is logged as `talkback: intercom-manager rejected the WHIP/WHEP credentials (…)` (names `INTERCOM_WHIP_AUTH_KEY`, the stored key and, in osc mode, the SAT) and surfaces as 502 |
 
 - **Talkback on/off:** talkback is offered exactly when `isIntercomEnabled()` is true and
   provisioning succeeded. No separate feature flag.
 - **Redaction:** add `INTERCOM_WHIP_AUTH_KEY` and the config key `intercomWhipAuthKey` to
   `src/lib/log-redact.ts` and to the Fastify logger redact paths, alongside
-  `INTERCOM_MANAGER_TOKEN`. The proxy never logs request `Authorization` headers or the outbound
-  headers object.
+  `INTERCOM_MANAGER_TOKEN`. The proxy never logs request `Authorization` / `Cookie` headers or
+  the outbound headers object; `cookie` and `sat` are redacted too (#766).
 - **The key never reaches a browser:** it is set only on the outbound request. Neither the
   manager's `Link` header nor its raw `Location` is forwarded.
 - **OSC catalog (`eyevinn-intercom-manager`):** config options are `whipAuthKey` (sensitive),
@@ -433,9 +433,18 @@ Decided by this team (proposed decisions; team-lead confirms at the Phase 1 gate
    an unauthenticated `GET {INTERCOM_MANAGER_URL}/productionlist`, then the same call with a SAT.
    If the instance is SAT-gated, add `INTERCOM_MANAGER_AUTH_MODE=osc`. That mode reuses the
    `strom-token.ts` PAT→SAT exchange, generalised to take a `serviceId`
-   (`eyevinn-intercom-manager`), and sends the SAT for management and WHIP/WHEP calls. The
-   instance's `whipAuthKey` is then left unset, because one header cannot carry both. If it is
+   (`eyevinn-intercom-manager`), and sends the SAT for management and WHIP/WHEP calls. (Until
+   #766 the instance's `whipAuthKey` had to stay empty here, as one header cannot carry both; see
+   the update below.) If it is
    not SAT-gated, `direct` mode as specced. Either way no browser sees any token.
+   **Update (#766):** the OSC gateway also accepts the SAT in the cookie
+   `eyevinn-intercom-manager.sat=<URL-encoded "Bearer <SAT>">` (Eyevinn/intercom-manager#468),
+   with any other `Authorization` value. So `whipAuthKey` may now be set in `osc` mode: when a
+   WHIP key is configured (`INTERCOM_WHIP_AUTH_KEY` or the stored one), WHIP/WHEP calls send
+   `Authorization: Bearer <WHIP key>` plus that cookie; without one, the SAT stays the Bearer.
+   Management calls always send the SAT as the Bearer and no cookie. Verified 2027-01-02 against
+   the `openlivedev` beta intercom with a SAT from Open Live's own exchange: cookie +
+   `Authorization: Bearer test` → 200, `Authorization: Bearer test` alone → 401.
 4. **OQ4: Line granularity.** Proposed: **one line per guest slot** (`guest-<mixerInput>`),
    reused (§3.6). Rejected: one shared "guests" line (every guest would hear every other guest's
    off-air talk); one line per guest session (needs line deletion, which the manager refuses

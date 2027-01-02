@@ -176,6 +176,34 @@ describe('resolveIntercomConnection — resolution order', () => {
     });
   });
 
+  it('stored osc with a WHIP key (#766): the key is decrypted and carried on the connection', async () => {
+    setEnv({ oscPat: 'instance-pat' });
+    storeDoc({ whipKeyEnc: ic.encryptIntercomSecret('osc-whip') });
+    const conn = await ic.resolveIntercomConnection();
+    expect(conn).toMatchObject({ mode: 'osc', credential: 'instance-pat', whipKey: 'osc-whip', whipKeySet: true });
+    expect(conn?.problem).toBeUndefined();
+    expect(JSON.stringify(ic.intercomConnectionStatus(conn))).not.toContain('osc-whip');
+  });
+
+  it('stored osc with an undecryptable WHIP key is unusable with a plain reason', async () => {
+    setEnv({ oscPat: 'instance-pat' });
+    storeDoc({ whipKeyEnc: 'encv1:AAAA' });
+    const conn = await ic.resolveIntercomConnection();
+    expect(conn?.credential).toBeUndefined();
+    expect(conn?.whipKey).toBeUndefined();
+    expect(conn?.problem).toMatch(/WHIP key could not be decrypted/);
+  });
+
+  it('env osc mode now applies INTERCOM_WHIP_AUTH_KEY (#766)', async () => {
+    setEnv({
+      intercomManagerUrl: 'https://env.example.com/api/v1',
+      intercomManagerToken: 'pat',
+      intercomManagerAuthMode: 'osc',
+      intercomWhipAuthKey: 'env-whip',
+    });
+    expect(await ic.resolveIntercomConnection()).toMatchObject({ mode: 'osc', whipKey: 'env-whip', whipKeySet: true });
+  });
+
   it('stored osc without oscPat says so plainly and never falls back to another token', async () => {
     setEnv({ intercomManagerUrl: 'https://env.example.com/api/v1', intercomManagerToken: 'env-key' });
     storeDoc({});

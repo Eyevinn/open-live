@@ -677,9 +677,13 @@ class ImportBuilder {
     check('intercom', () => {
       target = validateTarget(item.url, item.modeOverridden ? item.mode : undefined);
     });
-    // Manager keys are kept only for the same origin in direct mode (as PUT /intercom-connection).
+    // Manager keys are kept only for the same origin (as PUT /intercom-connection): the API key
+    // only in direct mode, the WHIP key in either mode (#766).
     const keep = (field: 'tokenEnc' | 'whipKeyEnc', set: boolean) =>
-      set && target.mode === 'direct' && previous?.mode === 'direct' && previous[field] && originOf(previous.url) === target.origin
+      set &&
+      (field === 'whipKeyEnc' || (target.mode === 'direct' && previous?.mode === 'direct')) &&
+      previous?.[field] &&
+      originOf(previous.url) === target.origin
         ? previous[field]
         : undefined;
     const tokenEnc = keep('tokenEnc', item.secretSet);

@@ -68,12 +68,16 @@ Body:
 { "url": "https://intercom.example.com", "apiKey": "<manager API_KEY>", "whipKey": "<manager WHIP_AUTH_KEY>" }
 ```
 
+```json
+{ "url": "https://acme.eyevinn-intercom-manager.auto.prod.osaas.io", "whipKey": "<instance whipAuthKey>" }
+```
+
 | Field | Rules |
 |---|---|
 | `url` | Required. http(s), no credentials / query / fragment. With or without `/api/v1`; normalised (§5). SSRF-gated (§6). |
 | `mode` | Optional advanced override, `osc` \| `direct`. Default: inferred from the host (§5). `osc` is only accepted for an OSC host (`*.osaas.io`) over https. |
 | `apiKey` | `direct` only; required unless a key is already stored for the **same manager origin** (then omitted = keep it). Refused in `osc` mode. |
-| `whipKey` | `direct` only, optional. Omitted = keep the stored one (same origin only); `null` = clear. Refused in `osc` mode. |
+| `whipKey` | Optional, both modes (`osc` since #766). Omitted = keep the stored one (same origin only); `null` = clear. Set it in `osc` mode when the OSC instance sets `whipAuthKey` (§5). |
 
 A stored secret is never carried over to a different manager origin: changing the URL to another
 host requires entering the key again, so a stored key is never sent to a host it was not entered for.
@@ -88,8 +92,9 @@ wrong inputs for the mode, or a missing API key; `409` on a concurrent write.
 ### 2.4 `POST /api/v1/intercom-connection/test` — test
 
 Body (optional): unsaved form values `{ "url": "...", "apiKey"?: "...", "whipKey"?: "...", "mode"?: "osc"|"direct" }`.
-Unsaved values are validated like §2.2, never persisted and never logged. In `direct` mode an
-omitted `apiKey` / `whipKey` falls back to the stored one only for the same manager origin.
+Unsaved values are validated like §2.2 (`apiKey` is refused in `osc` mode; `whipKey` is accepted
+in both), never persisted and never logged. An omitted `apiKey` (`direct`) / `whipKey` (either
+mode) falls back to the stored one only for the same manager origin.
 With an empty body the connection in effect (stored, else env) is tested.
 
 `200` (always, for a probe that ran):
@@ -103,7 +108,7 @@ With an empty body the connection in effect (stored, else env) is tested.
   "mode": "osc",
   "patSource": "OscAccessToken",
   "url": "https://acme.eyevinn-intercom-manager.auto.prod.osaas.io/api/v1",
-  "whipKey": "not-used",
+  "whipKey": "not-set",
   "source": "unsaved"
 }
 ```
@@ -119,8 +124,10 @@ With an empty body the connection in effect (stored, else env) is tested.
 | `not-configured` | Empty body and no connection in effect (`source: "none"`). |
 
 `source` is `unsaved` \| `stored` \| `env` \| `none`. `whipKey` is `not-verifiable` when a WHIP key is
-set (it cannot be checked without a live line), `not-set` when none is (`direct`), `not-used` in
-`osc` mode. `400` for invalid unsaved values (same messages as §2.2).
+set (it cannot be checked without a live line) and `not-set` when none is, in either mode. `not-used`
+(what `osc` mode reported before #766) is no longer returned but stays in the OpenAPI enum so older
+clients still parse the result. The probe is a management call, so in `osc` mode it always sends
+the SAT as the Bearer, with or without a WHIP key. `400` for invalid unsaved values (same messages as §2.2).
 
 **Probe.** `PATCH {url}/production/999999999999999999999999999999` with body
 `{"name":"open-live-connection-test"}`, `Authorization: Bearer <api key | SAT>`,
@@ -158,7 +165,7 @@ interface IntercomConnectionDoc {
   mode: 'osc' | 'direct';
   modeOverridden: boolean;
   tokenEnc?: string;                // direct: manager API key, "encv1:…"
-  whipKeyEnc?: string;              // direct: WHIP key, "encv1:…"
+  whipKeyEnc?: string;              // either mode (osc since #766): WHIP key, "encv1:…"
   createdAt: string;
   updatedAt: string;
 }
@@ -179,8 +186,14 @@ Secrets use the shared credential-encryption key family (ADR-009 D1, ADR-013 D2)
 - **Mode inference:** host `osaas.io` or `*.osaas.io` → `osc`; anything else → `direct`.
   - `osc` (stored): the instance's own PAT, `config.oscPat` (`OSC_PAT`, else `OSC_ACCESS_TOKEN` = the
     `OscAccessToken` option), is exchanged for an `eyevinn-intercom-manager` SAT. Never the Strom
-    token. If `oscPat` is unset the status says so and talkback stays off. The SAT is also the
-    WHIP/WHEP Bearer; no WHIP key.
+    token. If `oscPat` is unset the status says so and talkback stays off. Management calls send
+    the SAT as the Bearer. WHIP/WHEP calls: without a WHIP key the SAT is the Bearer; with a WHIP
+    key (#766, for an instance that sets `whipAuthKey`) they send `Authorization: Bearer <WHIP key>`
+    for the manager's own WHIP check plus the cookie
+    `eyevinn-intercom-manager.sat=<URL-encoded "Bearer <SAT>">`, which the OSC gateway accepts in
+    place of the header (Eyevinn/intercom-manager#468). The cookie is sent only on WHIP/WHEP calls
+    and only when a WHIP key is set. The env connection (`INTERCOM_MANAGER_AUTH_MODE=osc`) applies
+    `INTERCOM_WHIP_AUTH_KEY` the same way (ignored there before #766).
   - `direct`: the manager API key is the Bearer for management calls; the WHIP key (optional) is the
     Bearer for the WHIP/WHEP proxy.
 - **Repointing:** provisioning reuses `intercomProductionId` only when `intercomManagerOrigin`
@@ -200,9 +213,10 @@ Secrets use the shared credential-encryption key family (ADR-009 D1, ADR-013 D2)
 - **Redirects:** every call that carries a Bearer (management `request()`, the talkback proxy, the
   test probe) uses `redirect: 'manual'`; a `3xx` is an error and is never followed.
 - **Secrets:** write-only; stored as `encv1:` ciphertext; responses carry only `tokenSet` /
-  `whipKeySet`. Log redaction covers `tokenEnc`, `whipKeyEnc`, `whipKey`, `apiKey`, `credential`
-  (`src/lib/log-redact.ts` patterns and `src/server.ts` redact paths); manager error text is
-  scrubbed of the key / PAT before it is logged or returned.
+  `whipKeySet`. Log redaction covers `tokenEnc`, `whipKeyEnc`, `whipKey`, `apiKey`, `credential`,
+  and the SAT cookie (`cookie` / `sat`) (`src/lib/log-redact.ts` patterns and `src/server.ts`
+  redact paths); manager error text is scrubbed of the key / PAT and of the SAT, raw and in its
+  URL-encoded cookie form, before it is logged or returned.
 
 ## 7. Acceptance criteria → tests
 

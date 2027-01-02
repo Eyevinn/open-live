@@ -93,9 +93,13 @@ export function validateTarget(rawUrl: string, mode: IntercomAuthMode | undefine
   return { ...n, mode: effective, modeOverridden: mode !== undefined };
 }
 
-/** A stored secret is only carried over when the manager origin is unchanged — never sent to a new host. */
+/**
+ * A stored secret is only carried over when the manager origin is unchanged —
+ * never sent to a new host. The manager API key (`tokenEnc`) exists only in
+ * `direct` mode; the WHIP key (`whipKeyEnc`) is kept in either mode (#766).
+ */
 export function keepSecret(existing: IntercomConnectionDoc | undefined, origin: string, field: 'tokenEnc' | 'whipKeyEnc') {
-  if (!existing?.[field] || existing.mode !== 'direct') return undefined;
+  if (!existing?.[field] || (field === 'tokenEnc' && existing.mode !== 'direct')) return undefined;
   try {
     return new URL(existing.url).origin === origin ? existing[field] : undefined;
   } catch {
@@ -127,10 +131,10 @@ const intercomConnectionRoutes: FastifyPluginAsync = async (fastify) => {
       if (err instanceof IntercomConnectionInputError) return badRequest(reply, err.message);
       throw err;
     }
-    if (target.mode === 'osc' && (body.apiKey !== undefined || (body.whipKey !== undefined && body.whipKey !== null))) {
+    if (target.mode === 'osc' && body.apiKey !== undefined) {
       return badRequest(
         reply,
-        'osc mode uses this instance’s OSC access token; do not send apiKey or whipKey (use mode "direct" for an API-key manager)',
+        'osc mode uses this instance’s OSC access token; do not send apiKey (use mode "direct" for an API-key manager)',
       );
     }
 
@@ -143,19 +147,20 @@ const intercomConnectionRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     let tokenEnc: string | undefined;
-    let whipKeyEnc: string | undefined;
     if (target.mode === 'direct') {
       tokenEnc = body.apiKey !== undefined ? encryptIntercomSecret(body.apiKey) : keepSecret(existing, target.origin, 'tokenEnc');
       if (!tokenEnc) {
         return badRequest(reply, 'apiKey is required for a direct-mode manager (a stored key is only kept when the manager URL’s origin is unchanged)');
       }
-      whipKeyEnc =
-        body.whipKey === null
-          ? undefined
-          : body.whipKey !== undefined
-            ? encryptIntercomSecret(body.whipKey)
-            : keepSecret(existing, target.origin, 'whipKeyEnc');
     }
+    // The WHIP key is optional in both modes (#766): null clears, a value
+    // replaces, omitted keeps the stored one for the same manager origin.
+    const whipKeyEnc =
+      body.whipKey === null
+        ? undefined
+        : body.whipKey !== undefined
+          ? encryptIntercomSecret(body.whipKey)
+          : keepSecret(existing, target.origin, 'whipKeyEnc');
 
     const now = new Date().toISOString();
     const doc: IntercomConnectionDoc = {
@@ -238,8 +243,8 @@ const intercomConnectionRoutes: FastifyPluginAsync = async (fastify) => {
         if (err instanceof IntercomConnectionInputError) return badRequest(reply, err.message);
         throw err;
       }
-      if (target.mode === 'osc' && (body.apiKey !== undefined || body.whipKey !== undefined)) {
-        return badRequest(reply, 'osc mode uses this instance’s OSC access token; do not send apiKey or whipKey');
+      if (target.mode === 'osc' && body.apiKey !== undefined) {
+        return badRequest(reply, 'osc mode uses this instance’s OSC access token; do not send apiKey');
       }
       source = 'unsaved';
       let credential: string | undefined;
@@ -249,6 +254,13 @@ const intercomConnectionRoutes: FastifyPluginAsync = async (fastify) => {
         credential = config.oscPat;
         if (!credential) {
           problem = 'osc mode needs the instance OSC access token (OscAccessToken / OSC_PAT), which is not set on this instance';
+        }
+        // Unsaved WHIP key wins; a stored one is reused only for the same manager origin.
+        try {
+          const keptWhip = keepSecret(existing, target.origin, 'whipKeyEnc');
+          whipKey = body.whipKey ?? (keptWhip ? decryptIntercomSecret(keptWhip) : undefined);
+        } catch {
+          problem ??= 'The stored WHIP key could not be decrypted; enter it again';
         }
       } else {
         // Unsaved values win; a stored secret is reused only for the same manager origin.

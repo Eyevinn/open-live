@@ -652,6 +652,38 @@ describe('POST /api/v1/config/import/apply', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  describe('intercom connection in osc mode with a WHIP key (#766)', () => {
+    const OSC_IC = 'https://acme-ic.eyevinn-intercom-manager.auto.prod.osaas.io/api/v1';
+    const oscIntercom = (url = OSC_IC) => ({
+      ...seedIntercom(), url, mode: 'osc', modeOverridden: false, tokenEnc: undefined, _rev: '1-a',
+    });
+
+    it('replace keeps the stored WHIP key for the same origin, never a tokenEnc', async () => {
+      stores['intercom-connection'] = [oscIntercom() as unknown as Doc];
+      const file = await exportIo();
+      const res = await apply({ file, resolutions: { 'intercom-connection': 'replace' } });
+      expect(res.statusCode).toBe(200);
+      const r = res.json() as Result;
+      expect(r.needsSecret.find((n) => n.id === 'intercom-connection')).toBeUndefined();
+      const doc = byId('intercom-connection', 'intercom-connection')!;
+      expect(doc).toMatchObject({ mode: 'osc', url: OSC_IC, whipKeyEnc: seedIntercom().whipKeyEnc });
+      expect(doc['tokenEnc']).toBeUndefined();
+    });
+
+    it('drops the stored WHIP key when the file points at another manager origin', async () => {
+      stores['intercom-connection'] = [oscIntercom() as unknown as Doc];
+      const file = await exportIo();
+      const other = 'https://other-ic.eyevinn-intercom-manager.auto.prod.osaas.io/api/v1';
+      (file['intercom'] as Array<Record<string, unknown>>)[0]!['url'] = other;
+      const res = await apply({ file, resolutions: { 'intercom-connection': 'replace' } });
+      expect(res.statusCode).toBe(200);
+      const doc = byId('intercom-connection', 'intercom-connection')!;
+      expect(doc).toMatchObject({ mode: 'osc', url: other });
+      expect(doc['whipKeyEnc']).toBeUndefined();
+      expect((res.json() as Result).needsSecret.find((n) => n.id === 'intercom-connection')?.fields).toEqual(['whipKey']);
+    });
+  });
+
   it('refuses keepBoth for the intercom connection', async () => {
     const file = await exportIo();
     (byId('intercom-connection', 'intercom-connection')!)['modeOverridden'] = false;

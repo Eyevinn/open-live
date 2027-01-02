@@ -54,6 +54,16 @@ describe('redactSensitive', () => {
     expect(JSON.stringify(out)).not.toContain('whip-canary');
   });
 
+  it('redacts the intercom-manager SAT in header and cookie form (issue #766)', () => {
+    const out = redactSensitive({
+      headers: { Cookie: 'eyevinn-intercom-manager.sat=Bearer%20sat-canary', 'set-cookie': 'x=sat-canary' },
+      sat: 'sat-canary',
+      status: 502,
+    });
+    expect(JSON.stringify(out)).not.toContain('sat-canary');
+    expect(out).toMatchObject({ status: 502 });
+  });
+
   it('preserves non-object primitives', () => {
     expect(redactSensitive('plain')).toBe('plain');
     expect(redactSensitive(42)).toBe(42);
