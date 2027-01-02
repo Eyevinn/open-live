@@ -72,7 +72,7 @@ const stromServer: Server = createServer((req, res) => {
       if (goneFlows.has(m[1])) return send(404, { error: 'no flow' });
       return send(200, { flow: { id: m[1], blocks: [{ id: 'amix', block_definition_id: 'builtin.mixer', properties: { num_channels: 2 } }] } });
     }
-    if (url.endsWith('/properties')) return send(200, { block_id: 'amix', properties: body?.properties ?? {}, rejected: {} });
+    if (url.endsWith('/properties')) return send(200, { block_id: 'amix', properties: body?.properties ?? { main_fader: 1 }, rejected: {} });
     send(200, { success: true });
   });
 });
@@ -130,7 +130,7 @@ async function connect(query = '') {
   if (!await until(() => got.some((m) => m.type === 'SNAPSHOT_END'))) throw new Error('no snapshot end');
   return { got, send: (m: unknown) => ws.send(JSON.stringify(m)), close: () => new Promise<void>((r) => { ws.once('close', () => r()); ws.close(); }) };
 }
-const patches = (flow: string) => reqs.filter((r) => r.method === 'PATCH' && r.url.includes(`/${flow}/`) && r.url.endsWith('/properties'));
+const mixerReads = (flow: string) => reqs.filter((r) => r.method === 'GET' && r.url.includes(`/${flow}/`) && r.url.endsWith('/properties'));
 const puts = (flow: string, slot?: number) => reqs.filter((r) => r.method === 'PUT' && r.url.includes(`/${flow}/`) && r.url.includes(slot === undefined ? '/pip/' : `/pip/${slot}`));
 const last = <T,>(a: T[]) => a[a.length - 1];
 
@@ -162,7 +162,7 @@ describe('restoring a saved PiP layout into a new flow', () => {
     pipDelay = () => 1000;
     const run = activate('flow-a');
     await until(() => puts('flow-a').length > 0);
-    expect(patches('flow-a')).toHaveLength(1);
+    expect(mixerReads('flow-a')).toHaveLength(1);
     expect(getMeterRelayRefCount(PROD)).toBe(1);
     await run;
   });
@@ -224,8 +224,8 @@ describe('restoring a saved PiP layout into a new flow', () => {
     productionDocs.set(PROD, activeDoc('flow-a'));
     pipDelay = () => 1000;
     await connect(); // resolves at SNAPSHOT_END
-    await until(() => patches('flow-a').length > 0, 500);
-    expect(patches('flow-a')).toHaveLength(1);
+    await until(() => mixerReads('flow-a').length > 0, 500);
+    expect(mixerReads('flow-a').length).toBeGreaterThan(0);
     expect(getMeterRelayRefCount(PROD)).toBe(1);
   });
 

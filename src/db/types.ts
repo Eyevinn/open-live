@@ -1637,6 +1637,11 @@ export interface ProductionDoc {
    */
   clipCues?: Record<string, PersistedClipCue>;
   /**
+   * The mixer inputs whose sound follows the picture, as last set on the flow
+   * `flowId`. Read back after a restart of this server while that flow runs.
+   */
+  audioFollow?: { flowId: string; inputs: string[] };
+  /**
    * Per-guest return feed topology (epic #208, issue #300) — set on activate,
    * cleared on deactivate. Each entry maps a guest's mixerInput to its return aux
    * bus, its own audio channel (excluded in `program-minus`) and the live mode,

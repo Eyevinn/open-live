@@ -975,12 +975,70 @@ function stromChannelRouted(chNum: number, props: Record<string, unknown>): bool
 // ---------------------------------------------------------------------------
 
 /**
- * Per-production set of mixerInput values that have AFV enabled.
- * Populated by AFV_SET messages from the frontend. Only channels in this set
- * have their routing updated on cuts — channels not in the set are under
- * manual operator control and are never touched by the switcher.
+ * Per-production set of mixerInput values that have AFV enabled, and the flow it
+ * belongs to. Changed by AFV_SET messages and saved on the production doc, so
+ * that a restart of this server keeps it; read through followedInputs(). Only
+ * channels in this set have their routing updated on cuts — channels not in the
+ * set are under manual operator control and are never touched by the switcher.
  */
-const afvChannelsByProduction = new Map<string, Set<string>>()
+const afvChannelsByProduction = new Map<string, { flowId?: string; inputs: Set<string> }>()
+
+/**
+ * The inputs that follow the picture. Where memory holds none for the doc's
+ * flow, they are loaded from the doc; those saved for another flow are ignored,
+ * so a new activation starts with none.
+ */
+function followedInputs(productionId: string, doc: ProductionDoc): Set<string> {
+  const flowId = doc.stromFlowId
+  let held = afvChannelsByProduction.get(productionId)
+  if (!held || (held.flowId && flowId && held.flowId !== flowId)) {
+    const saved = flowId && doc.audioFollow?.flowId === flowId ? doc.audioFollow.inputs : []
+    held = { flowId, inputs: new Set(saved) }
+    afvChannelsByProduction.set(productionId, held)
+  }
+  held.flowId ??= flowId
+  return held.inputs
+}
+
+/**
+ * One save at a time per production, and at most one more waiting. A burst of
+ * toggles then costs two writes, and toggles spread out leave a gap after each
+ * save, so a cut's write, which gives up after MAX_DB_WRITE_RETRIES conflicts,
+ * still lands beside them. A failed save is tried again, later.
+ */
+const followSaves = new Map<string, Promise<void>>()
+const followSaveWaiting = new Set<string>()
+const FOLLOW_SAVE_GAP_MS = 250
+const FOLLOW_SAVE_RETRY_MS = 1000
+
+/** Saves the followed inputs as they are when the write is made. */
+function saveFollowedInputs(productionId: string): void {
+  if (followSaveWaiting.has(productionId)) return
+  followSaveWaiting.add(productionId)
+  let failed = false
+  const save = (followSaves.get(productionId) ?? Promise.resolve())
+    .then(async () => {
+      followSaveWaiting.delete(productionId)
+      await mutateProductionDoc(productionId, (doc) => {
+        const held = afvChannelsByProduction.get(productionId)
+        // Gone, or another flow's, after a deactivation.
+        if (!held?.flowId || held.flowId !== doc.stromFlowId) return null
+        const inputs = [...held.inputs].sort()
+        const saved = doc.audioFollow
+        if (saved?.flowId === held.flowId && saved.inputs.join() === inputs.join()) return null
+        return { ...doc, audioFollow: { flowId: held.flowId, inputs } }
+      })
+    })
+    .catch((err) => {
+      console.warn('[controller] save audio follow error:', err)
+      failed = (err as { statusCode?: number }).statusCode !== 404
+    })
+    .then(() => new Promise<void>((resolve) => setTimeout(resolve, failed ? FOLLOW_SAVE_RETRY_MS : FOLLOW_SAVE_GAP_MS)))
+    .then(() => {
+      if (failed && afvChannelsByProduction.has(productionId)) saveFollowedInputs(productionId)
+    })
+  followSaves.set(productionId, save)
+}
 
 /**
  * Per-production set of elementIds (e.g. "ch1") whose ON/OFF is currently OFF.
@@ -991,6 +1049,37 @@ const afvChannelsByProduction = new Map<string, Set<string>>()
  * commingled with AFV routing).
  */
 const mutedElementsByProduction = new Map<string, Set<string>>()
+
+/**
+ * Count of program-routing writes per production, bumped when one starts and
+ * when it ends. A read of Strom that the count moved under may be stale.
+ */
+const routingWritesByProduction = new Map<string, number>()
+function noteRoutingWrite(productionId: string): void {
+  routingWritesByProduction.set(productionId, (routingWritesByProduction.get(productionId) ?? 0) + 1)
+}
+
+/**
+ * The read of Strom's mixer state in progress per production, and the timer of
+ * the next try after a failed one. clearAudioState drops both, so a read for a
+ * pipeline that is gone records nothing.
+ */
+const audioReads = new Map<string, Promise<void>>()
+const audioReadRetries = new Map<string, NodeJS.Timeout>()
+const AUDIO_READ_RETRY_MS = 1000
+const AUDIO_READ_RETRY_MAX_MS = 10000
+/** Every connect waits on the one shared read, and Strom's flow read has no time limit of its own. */
+const AUDIO_READ_FLOW_TIMEOUT_MS = 5000
+/** Longer than a cut takes to move a followed channel's sound. */
+const FOLLOW_SETTLE_MS = 500
+
+function withinMs<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Strom did not answer within ${ms} ms`)), ms) }),
+  ]).finally(() => clearTimeout(timer))
+}
 
 /**
  * Last-seen stromFlowId per production.
@@ -1054,6 +1143,39 @@ const auxMasterByProduction = new Map<string, Map<number, { volume: number; mute
 const grpSendByProduction = new Map<string, Map<string, { level: number; enabled: boolean }>>()
 
 /**
+ * The 1-based group buses each running mixer was built with, recorded when the
+ * mixer is read. No entry means it has not been read.
+ */
+const groupBusesByProduction = new Map<string, Set<number>>()
+
+/** Strom reports a `ch{N}_to_grp{G}` for every group bus the mixer has, and none for others. */
+function mixerGroupBuses(properties: Record<string, unknown>): Set<number> {
+  const buses = new Set<number>()
+  for (const key of Object.keys(properties)) {
+    const m = /^ch\d+_to_grp(\d+)$/.exec(key)
+    if (m) buses.add(parseInt(m[1]!, 10))
+  }
+  return buses
+}
+
+/** Whether the mixer has group bus `grpBus`, asking Strom if it has not been read. */
+async function hasGroupBus(productionId: string, flowId: string, audioBlockId: string, chIdx: number, grpBus: number): Promise<boolean> {
+  const known = groupBusesByProduction.get(productionId)
+  if (known) return known.has(grpBus)
+  const strom = await makeStromClient()
+  const { properties } = await strom.flows.getBlockProperties(flowId, audioBlockId)
+  // Strom answers with no properties while the flow is not running.
+  if (properties?.[`ch${chIdx + 1}_to_main`] === undefined) throw new Error(`Strom returned no routing for ch${chIdx + 1}`)
+  return mixerGroupBuses(properties).has(grpBus)
+}
+
+/** Forgets an assignment to a group bus the mixer lacks and turns it off in every client. */
+function dropGroupSend(productionId: string, elementId: string, grpBus: number, level: number): void {
+  grpSendByProduction.get(productionId)?.delete(`${elementId}_grp${grpBus}`)
+  broadcast(productionId, { type: 'GRP_SEND_STATE', elementId, grpBus, level, enabled: false })
+}
+
+/**
  * The 1-based group buses the operator has assigned channel `elementId` (e.g.
  * "ch1") to, from the GRP send cache.
  */
@@ -1090,31 +1212,29 @@ function channelRoutingProps(productionId: string, chNum: number, routed: boolea
  * Whether a 0-based channel is currently routed to program: on PGM when AFV
  * owns the channel, otherwise not manually muted. Gates group sends (#730).
  */
-async function isChannelRouted(productionId: string, doc: ProductionDoc, chIdx: number): Promise<boolean> {
-  const afvSet = afvChannelsByProduction.get(productionId)
-  if (afvSet && afvSet.size > 0) {
+async function isChannelRouted(productionId: string, doc: ProductionDoc, audioBlockId: string, chIdx: number): Promise<boolean> {
+  const afvSet = followedInputs(productionId, doc)
+  let askStrom = false
+  if (afvSet.size > 0) {
     const channel = (await loadAudioChannels(doc.sources)).find((c) => c.channel === chIdx)
     if (channel && afvSet.has(channel.assignment.mixerInput)) {
-      return getTally(productionId).pgm === channel.assignment.mixerInput
+      const { pgm } = getTally(productionId)
+      // Audio follow opens every AFV channel while a PiP is on program.
+      if (pgm !== null) return pgm === channel.assignment.mixerInput
+      if (pgmPipByProduction.get(productionId) != null) return true
+      // With nothing on program, audio follow may have left the channel open
+      // (a TAKE from an empty preview) or closed (AFV_SET).
+      askStrom = true
     }
   }
-  return !(mutedElementsByProduction.get(productionId)?.has(`ch${chIdx + 1}`) ?? false)
-}
-
-/** Closes every group send of every channel (first-connect / reactivation init). */
-function closedGroupSendProps(numChannels: number, numGroups: number): Record<string, boolean> {
-  const props: Record<string, boolean> = {}
-  for (let ch = 1; ch <= numChannels; ch++) {
-    for (let grp = 1; grp <= numGroups; grp++) props[`ch${ch}_to_grp${grp}`] = false
-  }
-  return props
-}
-
-/** The mixer block's `num_groups`, or 0 if absent or unparseable. */
-function mixerNumGroups(properties: Record<string, unknown> | undefined): number {
-  const raw = properties?.['num_groups']
-  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? parseInt(raw, 10) : 0
-  return Number.isFinite(n) && n > 0 ? n : 0
+  const muted = mutedElementsByProduction.get(productionId)
+  if (muted && !askStrom) return !muted.has(`ch${chIdx + 1}`)
+  // Otherwise, or while the mixer has not been read, only Strom knows.
+  const strom = await makeStromClient()
+  const { properties } = await strom.flows.getBlockProperties(doc.stromFlowId!, audioBlockId)
+  const routed = stromChannelRouted(chIdx + 1, properties ?? {})
+  if (routed === undefined) throw new Error(`Strom returned no routing for ch${chIdx + 1}`)
+  return routed
 }
 
 /**
@@ -1245,16 +1365,27 @@ export function isInputOnProgram(productionId: string, mixerInput: string): bool
   );
 }
 
+/** Drops what was read from a flow's mixer, and any read of it still to finish. */
+function forgetMixerState(productionId: string): void {
+  mutedElementsByProduction.delete(productionId)
+  channelLevelsByProduction.delete(productionId)
+  grpSendByProduction.delete(productionId)
+  groupBusesByProduction.delete(productionId)
+  audioReads.delete(productionId)
+  clearTimeout(audioReadRetries.get(productionId))
+  audioReadRetries.delete(productionId)
+}
+
 /** Wipe all per-production audio state. Called when the pipeline changes or production deactivates. */
 export function clearAudioState(productionId: string): void {
   afvChannelsByProduction.delete(productionId)
   afvRampByProduction.delete(productionId)
-  mutedElementsByProduction.delete(productionId)
+  forgetMixerState(productionId)
   activeFlowIdByProduction.delete(productionId)
   sourceOffsetsByProduction.delete(productionId)
   sourceAudioOffsetsByProduction.delete(productionId)
   numAudioChannelsByProduction.delete(productionId)
-  channelLevelsByProduction.delete(productionId)
+  routingWritesByProduction.delete(productionId)
   // A write still in flight keeps its own record and settles on its own; it
   // must not count as overlapping with writes made after reactivation.
   const keyPrefix = `${productionId}:`
@@ -1263,7 +1394,6 @@ export function clearAudioState(productionId: string): void {
   }
   auxSendByProduction.delete(productionId)
   auxMasterByProduction.delete(productionId)
-  grpSendByProduction.delete(productionId)
   grpMasterByProduction.delete(productionId)
   monitorByProduction.delete(productionId)
   pgmPipByProduction.delete(productionId)
@@ -1271,13 +1401,12 @@ export function clearAudioState(productionId: string): void {
 }
 
 /**
- * Tells every connected socket the mixer state after first-connect init. Levels
- * come from the cache rather than the init defaults, so a fader moved while the
- * init write was in flight is not reported back at unity.
+ * Tells every connected socket the mixer state just read from Strom. Levels come
+ * from the cache, so a fader moved while the read was in flight is reported
+ * where the operator put it.
  */
-function broadcastAudioReset(productionId: string, numChannels: number, muted: Set<string>): void {
+function broadcastAudioState(productionId: string, numChannels: number, muted: Set<string>, mainMuted: boolean | undefined): void {
   const levels = channelLevelsByProduction.get(productionId);
-  // A fader Strom refused is absent from the cache; skip it rather than report unity.
   const sendLevel = (elementId: string) => {
     const level = levels?.get(elementId);
     if (level !== undefined) broadcast(productionId, { type: 'AUDIO_STATE', elementId, property: 'volume', value: level });
@@ -1287,6 +1416,130 @@ function broadcastAudioReset(productionId: string, numChannels: number, muted: S
     broadcast(productionId, { type: 'AUDIO_STATE', elementId: `ch${i}`, property: 'mute', value: muted.has(`ch${i}`) });
   }
   sendLevel('main');
+  if (mainMuted !== undefined) {
+    broadcast(productionId, { type: 'AUDIO_STATE', elementId: 'main', property: 'mute', value: mainMuted });
+  }
+}
+
+/**
+ * Fills the audio registries of a production this server holds none for, from
+ * what Strom holds, and tells every connected socket. Strom keeps running
+ * through a restart of this server, so no level or routing is written: a new
+ * flow is already built at full level, unmuted and routed to main. Open group
+ * sends are taken as the operator's assignments. Persisted
+ * audio processing is re-applied once the read succeeds (issue #527).
+ *
+ * Callers share one read. A failed one leaves the registries empty and is tried
+ * again, at growing intervals, while an operator stays connected.
+ */
+function adoptAudioState(productionId: string, retryMs = AUDIO_READ_RETRY_MS): Promise<void> {
+  if (mutedElementsByProduction.has(productionId)) return Promise.resolve();
+  const pending = audioReads.get(productionId);
+  if (pending) return pending;
+  clearTimeout(audioReadRetries.get(productionId));
+  audioReadRetries.delete(productionId);
+
+  // Deferred a tick so `read` is in the map before anything compares against it.
+  const read: Promise<void> = Promise.resolve().then(async () => {
+    const current = () => audioReads.get(productionId) === read;
+    try {
+      const doc = await getDb().get(productionId) as ProductionDoc;
+      const flowId = doc.stromFlowId;
+      if (!flowId) return;
+      const strom = await makeStromClient();
+      const { flow } = await withinMs(strom.flows.get(flowId), AUDIO_READ_FLOW_TIMEOUT_MS);
+      const blocks = flow.blocks ?? [];
+      const audioBlockId = doc.audioMixerBlockId ?? blocks.find((b) => b.block_definition_id === 'builtin.mixer')?.id;
+      if (!audioBlockId) return;
+      const rawNumCh = blocks.find((b) => b.id === audioBlockId)?.properties?.num_channels;
+      const numChannels = typeof rawNumCh === 'number' ? rawNumCh
+        : typeof rawNumCh === 'string' ? parseInt(rawNumCh, 10)
+        : 0;
+      const audioChannels = await loadAudioChannels(doc.sources ?? []);
+      const writesBefore = routingWritesByProduction.get(productionId);
+      // A channel that follow already holds off the mix is not an operator's
+      // mute. One on program and closed is.
+      const following = followedInputs(productionId, doc);
+      const { pgm } = getTally(productionId);
+      const heldOff = (input: string) => following.has(input) && input !== pgm;
+      let { properties } = await strom.flows.getBlockProperties(flowId, audioBlockId);
+      // A cut names its program before it moves the sound.
+      if (audioChannels.some((c) => following.has(c.assignment.mixerInput)
+        && !heldOff(c.assignment.mixerInput)
+        && stromMuteState(`ch${c.channel + 1}`, properties ?? {}))) {
+        await new Promise((resolve) => setTimeout(resolve, FOLLOW_SETTLE_MS));
+        ({ properties } = await strom.flows.getBlockProperties(flowId, audioBlockId));
+      }
+      if (!current()) return;
+      // Strom answers with no properties while the flow is not running.
+      if (typeof properties?.['main_fader'] !== 'number') throw new Error('Strom returned no mixer state');
+      if (routingWritesByProduction.get(productionId) !== writesBefore) throw new Error('routing changed during the read');
+      if (getTally(productionId).pgm !== pgm) throw new Error('program changed during the read');
+
+      const muted = new Set<string>();
+      const followed = new Set(audioChannels
+        .filter((c) => heldOff(c.assignment.mixerInput))
+        .map((c) => `ch${c.channel + 1}`));
+      const levels = channelLevelsByProduction.get(productionId) ?? new Map<string, number>();
+      // A level already cached is an operator's move, newer than the read.
+      const keepLevel = (elementId: string) => {
+        const level = properties[`${elementId}_fader`];
+        if (!levels.has(elementId) && typeof level === 'number') levels.set(elementId, level);
+      };
+      for (let i = 1; i <= numChannels; i++) {
+        keepLevel(`ch${i}`);
+        if (!followed.has(`ch${i}`) && stromMuteState(`ch${i}`, properties)) muted.add(`ch${i}`);
+      }
+      keepLevel('main');
+      // An open group send is the only record of an assignment made before a
+      // restart. A cached entry is the operator's and newer than the read.
+      const sends = grpSendByProduction.get(productionId) ?? new Map<string, { level: number; enabled: boolean }>();
+      const readBack: { elementId: string; grpBus: number }[] = [];
+      for (const [key, value] of Object.entries(properties)) {
+        const m = /^(ch\d+)_to_grp(\d+)$/.exec(key);
+        if (!m || value !== true || sends.has(`${m[1]}_grp${m[2]}`)) continue;
+        sends.set(`${m[1]}_grp${m[2]}`, { level: 1, enabled: true });
+        readBack.push({ elementId: m[1]!, grpBus: Number(m[2]) });
+      }
+      grpSendByProduction.set(productionId, sends);
+      groupBusesByProduction.set(productionId, mixerGroupBuses(properties));
+      numAudioChannelsByProduction.set(productionId, numChannels);
+      channelLevelsByProduction.set(productionId, levels);
+      mutedElementsByProduction.set(productionId, muted);
+      activeFlowIdByProduction.set(productionId, flowId);
+      broadcastAudioState(productionId, numChannels, muted, stromMuteState('main', properties));
+      // Also to sockets whose connect snapshot could not read Strom.
+      for (const mixerInput of following) broadcast(productionId, { type: 'AFV_STATE', mixerInput, enabled: true });
+      for (const send of readBack) broadcast(productionId, { type: 'GRP_SEND_STATE', ...send, level: 1, enabled: true });
+      // Assignments made before the read to a bus this mixer turns out to lack.
+      for (const [key, { level }] of sends) {
+        const m = /^(ch\d+)_grp(\d+)$/.exec(key);
+        if (m && !groupBusesByProduction.get(productionId)!.has(Number(m[2]))) {
+          dropGroupSend(productionId, m[1]!, Number(m[2]), level);
+        }
+      }
+
+      // Live keys only; the construction-time ch{N}_hpf_enabled is applied by
+      // the flow generator at build and would be refused on a running pipeline.
+      const procLiveProps = liveStromPropsFromStore(doc.audioProcessing);
+      if (Object.keys(procLiveProps).length > 0) {
+        await strom.flows.updateBlockProperties(flowId, audioBlockId, { properties: procLiveProps })
+          .catch((err) => console.warn('[controller] connect audio-processing re-apply error:', err));
+      }
+    } catch (err) {
+      console.warn('[controller] read mixer state error:', err);
+      if (!current() || getOperatorSockets(productionId).length === 0) return;
+      audioReadRetries.set(productionId, setTimeout(() => {
+        audioReadRetries.delete(productionId);
+        if (getOperatorSockets(productionId).length === 0) return;
+        void adoptAudioState(productionId, Math.min(retryMs * 2, AUDIO_READ_RETRY_MAX_MS));
+      }, retryMs));
+    }
+  }).finally(() => {
+    if (audioReads.get(productionId) === read) audioReads.delete(productionId);
+  });
+  audioReads.set(productionId, read);
+  return read;
 }
 
 /**
@@ -1308,8 +1561,9 @@ function relayHold(ws: WebSocket): RelayHold {
 }
 
 /**
- * Resend tally and PiP state, re-run first-connect audio init and restart the
- * meter/clip relays for a production that has just (re)activated with a NEW Strom flow, targeting the
+ * Resend tally and PiP state, re-run the first-connect mixer read and restart the
+ * meter/clip relays for a production that has just (re)activated with a NEW Strom
+ * flow, targeting the
  * controller operators that stayed connected across a deactivate→reactivate
  * cycle (issue #416).
  *
@@ -1317,16 +1571,14 @@ function relayHold(ws: WebSocket): RelayHold {
  * per-production registries, but a controller socket that stays open is never
  * re-run through the WS connect handler. Without this, such a socket sits on the
  * OLD flow's (now torn-down) relays — so no client gets METER_DATA/LOUDNESS_DATA
- * or CLIP_STATE — and on an un-initialised mixer whose NEXT fresh connect would
- * run first-connect init and reset every channel to fader 1.0 / unmuted / to
- * main, clobbering any change made since reactivation.
+ * or CLIP_STATE — and keeps showing the old flow's mixer.
  *
- * Fixing it here: when at least one operator is connected, initialise the new
- * flow's audio ONCE (so a later fresh connect inherits rather than re-inits).
+ * Fixing it here: when at least one operator is connected, read the new flow's
+ * mixer ONCE (so a later fresh connect inherits it).
  * Restart the meter relay for every connected socket and the clip relay for
  * every operator socket, taking one ref per socket that does not already hold
  * one on this flow, so each relay is torn down only when the last of those
- * sockets closes. Watch-only sockets never trigger init. A no-op when nobody is
+ * sockets closes. Watch-only sockets never trigger the read. A no-op when nobody is
  * connected — the next connect runs the normal path.
  */
 export async function reinitConnectedControllers(productionId: string): Promise<void> {
@@ -1344,6 +1596,9 @@ export async function reinitConnectedControllers(productionId: string): Promise<
 
   // Mark the new flow as current so a subsequent fresh connect does not treat it
   // as a pipeline change and wipe the state we are about to initialise.
+  // A connect during the deactivation can have read the flow being torn down.
+  const lastFlowId = activeFlowIdByProduction.get(productionId);
+  if (lastFlowId && lastFlowId !== flowId) forgetMixerState(productionId);
   if (hasOperator) activeFlowIdByProduction.set(productionId, flowId);
 
   // Activation resets the tally and deactivation clears the PiP state, and a
@@ -1374,64 +1629,13 @@ export async function reinitConnectedControllers(productionId: string): Promise<
         : 0;
       if (hasOperator) numAudioChannelsByProduction.set(productionId, numChannels);
 
-      // Initialise ONCE. If clearAudioState already ran (deactivate) the registry
-      // is cold; if some fresh connect raced ahead and initialised the new flow,
-      // leave its state untouched.
-      const isFirstInit = hasOperator && !afvChannelsByProduction.has(productionId);
-      if (isFirstInit) {
-        afvChannelsByProduction.set(productionId, new Set());
-        const muted = new Set<string>();
-        mutedElementsByProduction.set(productionId, muted);
-        const initProps: Record<string, unknown> = {};
-        const levelCache = channelLevelsByProduction.get(productionId) ?? new Map<string, number>();
-        for (let i = 1; i <= numChannels; i++) {
-          initProps[`ch${i}_fader`] = 1.0;
-          initProps[`ch${i}_mute`] = false;
-          initProps[`ch${i}_to_main`] = true;
-          levelCache.set(`ch${i}`, 1.0);
-        }
-        // Close every group send: the group assignments start empty (GRP_STATE_RESET
-        // below), and a send left open would carry the channel to MAIN past its mute (#730).
-        Object.assign(initProps, closedGroupSendProps(numChannels, mixerNumGroups(mixerBlock?.properties)));
-        grpSendByProduction.delete(productionId);
-        initProps['main_fader'] = 1.0;
-        levelCache.set('main', 1.0);
-        channelLevelsByProduction.set(productionId, levelCache);
-        // The init leaves main mute alone, but this is a new flow: a socket that
-        // stayed open still shows the old flow's main mute.
-        let mainMuted: boolean | undefined;
-        // Mirror the first-connect guard (#396): a channel Strom refused to route
-        // to main is reported muted rather than falsely told live.
-        const seedMutes = (rejected: Record<string, unknown>, current: Record<string, unknown>) => {
-          for (let i = 1; i <= numChannels; i++) {
-            const toMainKey = `ch${i}_to_main`;
-            // Muted = reaches MAIN neither directly nor through a group (#733).
-            if (Object.hasOwn(rejected, toMainKey) || stromChannelRouted(i, current) === false) muted.add(`ch${i}`);
-          }
-          mainMuted = stromMuteState('main', current);
-        };
-        const applied = await strom.flows.updateBlockProperties(flowId, audioBlockId, { properties: initProps })
-          .then((res) => { seedMutes(res.rejected ?? {}, res.properties ?? {}); return true; })
-          .catch((err) => {
-            console.warn('[controller] reinit channel props error:', err);
-            // Keys are independent, so keep what applied; forget a refused fader's
-            // unity level so it is not broadcast below.
-            if (!(err instanceof StromPropertiesRejectedError)) return false;
-            for (const key of Object.keys(err.rejected)) {
-              const fader = /^(ch\d+|main)_fader$/.exec(key);
-              if (fader) levelCache.delete(fader[1]);
-            }
-            seedMutes(err.rejected, err.current);
-            return true;
-          });
-        // Push the freshly-initialised defaults to every connected socket so one
-        // that stayed open across reactivation drops its stale mixer view.
-        // Skipped when the write failed outright: Strom still holds the old values.
-        if (applied) broadcastAudioReset(productionId, numChannels, muted);
-        if (applied && mainMuted !== undefined) {
-          broadcast(productionId, { type: 'AUDIO_STATE', elementId: 'main', property: 'mute', value: mainMuted });
-        }
+      // Read ONCE: if a fresh connect raced ahead and read the new flow, leave
+      // its state alone.
+      if (hasOperator && !mutedElementsByProduction.has(productionId)) {
+        // A socket that stayed open drops the old flow's group sends; the read
+        // then reports any the new flow holds.
         broadcast(productionId, { type: 'GRP_STATE_RESET' });
+        await adoptAudioState(productionId);
       }
 
       // Restart the meter relay against the NEW flow. Deactivate force-stopped
@@ -1770,8 +1974,7 @@ async function applyAudioFollow(
   rampUpMs = 300,
   rampDownMs = 50,
 ): Promise<void> {
-  // Default to empty set — an uninitialised registry never routes all channels.
-  const afvChannels = afvChannelsByProduction.get(productionId) ?? new Set<string>();
+  const afvChannels = followedInputs(productionId, doc);
   const properties: Record<string, unknown> = {};
   const ramp_ms_overrides: Record<string, number> = {};
   const toMainChanges = new Map<number, boolean>();
@@ -1797,8 +2000,10 @@ async function applyAudioFollow(
     toMainChanges,
   ));
   if (Object.keys(properties).length > 0) {
+    noteRoutingWrite(productionId);
     const result = await strom.flows.updateBlockProperties(stromFlowId, audioBlockId, { properties, ramp_ms_overrides })
-      .catch((err) => { console.warn('[controller] audio follow error:', String(err)); return null; });
+      .catch((err) => { console.warn('[controller] audio follow error:', String(err)); return null; })
+      .finally(() => noteRoutingWrite(productionId));
     // Tell clients what actually reached Strom, in the same AUDIO_STATE mute shape
     // as AFV_SET / manual mute (mute = reaches MAIN neither directly nor through
     // a group, #733), instead of leaving them to infer the mix from AFV_STATE +
@@ -1882,12 +2087,18 @@ export async function applyReturnMode(
       ?? (await loadAudioChannels(doc.sources)).length;
     // Honour operator mutes: a muted channel (element ch{N}) stays closed even in
     // program mode. AFV self-corrects on the next cut via applyAudioFollow.
-    const muted = mutedElementsByProduction.get(productionId) ?? new Set<string>();
+    const muted = mutedElementsByProduction.get(productionId);
     const toMainByChannel = new Map<number, boolean>();
     for (let ch = 0; ch < numChannels; ch++) {
-      toMainByChannel.set(ch, !muted.has(`ch${ch + 1}`));
+      toMainByChannel.set(ch, !muted?.has(`ch${ch + 1}`));
     }
-    const props = returnSendMatrix(rb.auxBus, rb.ownChannel, mode, numChannels, toMainByChannel);
+    let props = returnSendMatrix(rb.auxBus, rb.ownChannel, mode, numChannels, toMainByChannel);
+    // With no registry, after a restart of this server, which channels are muted
+    // is unknown, so only the send the two modes differ in is written.
+    if (!muted) {
+      const ownKey = `ch${rb.ownChannel + 1}_aux${rb.auxBus}_level`;
+      props = ownKey in props ? { [ownKey]: props[ownKey]! } : {};
+    }
     try {
       const strom = await makeStromClient();
       await strom.flows.updateBlockProperties(doc.stromFlowId, doc.audioMixerBlockId, { properties: props });
@@ -2298,7 +2509,10 @@ export async function handleMessage(
           }
         }
       }
-      if (doc.stromFlowId && ctx.audioBlockId) {
+      // With no input or PiP on either bus the picture did not change, and
+      // following it would open every followed channel.
+      const tookSomething = tally.pvw !== null || curPvwPip !== null || curPgmPip !== null;
+      if (tookSomething && doc.stromFlowId && ctx.audioBlockId) {
         void applyAudioFollow(productionId, doc, tally.pvw, doc.stromFlowId, ctx.audioBlockId, await makeStromClient(), msg.afvRampUpMs, msg.afvRampDownMs);
       }
       if (cmdId) sendAck(ws, productionId, cmdId, 'executed');
@@ -2892,6 +3106,7 @@ export async function handleMessage(
           let failure: unknown;
           let applied = false;
           let unclear = false;
+          noteRoutingWrite(productionId);
           try {
             await strom.flows.updateBlockProperties(flowId, blockId, {
               properties: props,
@@ -2924,6 +3139,7 @@ export async function handleMessage(
               writes.unclear = unclear = true;
             }
           }
+          noteRoutingWrite(productionId);
           // Strom answered that the write was not applied: tell the sender now,
           // whatever the overlapping writes do.
           const refused = failure !== undefined && !unclear;
@@ -3073,13 +3289,11 @@ export async function handleMessage(
     case 'AFV_SET': {
       // Register or deregister this mixer input in the per-production AFV set
       // so that applyAudioFollow knows which channels to route on cuts.
-      if (!afvChannelsByProduction.has(productionId)) {
-        afvChannelsByProduction.set(productionId, new Set());
-      }
-      const afvSet = afvChannelsByProduction.get(productionId)!;
+      const afvSet = followedInputs(productionId, doc);
 
       if (msg.enabled) {
         afvSet.add(msg.mixerInput);
+        saveFollowedInputs(productionId);
         // Immediately apply routing based on current tally so the channel
         // doesn't have to wait for the next cut to take effect.
         if (doc.stromFlowId && ctx.audioBlockId) {
@@ -3100,6 +3314,7 @@ export async function handleMessage(
               Object.assign(properties, channelRoutingProps(productionId, chIdx + 1, isOnPgm));
             }
             const strom = await makeStromClient();
+            noteRoutingWrite(productionId);
             await strom.flows.updateBlockProperties(doc.stromFlowId, `${ctx.audioBlockId}`, {
               properties: {
                 ...properties,
@@ -3110,10 +3325,12 @@ export async function handleMessage(
                 ),
               },
             }).catch((err) => console.warn('[controller] AFV_SET routing error:', err));
+            noteRoutingWrite(productionId);
           }
         }
       } else {
         afvSet.delete(msg.mixerInput);
+        saveFollowedInputs(productionId);
         // No Strom call here — the frontend sends AUDIO_SET mute immediately after
         // AFV_SET disable to set the desired routing state (ON → open, OFF → closed).
         // Letting AFV_SET touch to_main_vol_N would race with that message.
@@ -3281,7 +3498,21 @@ export async function handleMessage(
       // carries ch{N}_to_main and the channel's other group sends, all computed
       // from the cache when the timer fires: assigning moves the channel from the
       // direct path to the group in ONE update, unassigning moves it back.
+      // A group the mixer lacks must never be assigned: the channel would leave
+      // the direct path and reach nothing.
+      const rejectMissingGroup = () => {
+        dropGroupSend(productionId, msg.elementId, msg.grpBus, msg.level);
+        if (!msg.enabled) return;
+        const errText = `Audio: this show has no group ${msg.grpBus}`;
+        if (cmdId) sendNack(ws, productionId, cmdId, errText);
+        else ws.send(JSON.stringify({ type: 'ERROR', error: errText }));
+      };
       const chMatch = /^ch(\d+)$/.exec(msg.elementId);
+      if (chMatch && groupBusesByProduction.get(productionId)?.has(msg.grpBus) === false) {
+        rejectMissingGroup();
+        break;
+      }
+      const entry = { level: msg.level, enabled: msg.enabled };
       if (chMatch && doc.stromFlowId && ctx.audioBlockId) {
         const chIdx = parseInt(chMatch[1], 10) - 1;
         const flowId = doc.stromFlowId;
@@ -3292,27 +3523,38 @@ export async function handleMessage(
         pendingVolume.set(debounceKey, setTimeout(async () => {
           pendingVolume.delete(debounceKey);
           try {
-            const routed = await isChannelRouted(productionId, doc, chIdx);
+            if (!await hasGroupBus(productionId, flowId, capturedAudioBlockId, chIdx, msg.grpBus)) {
+              rejectMissingGroup();
+              return;
+            }
+            const routed = await isChannelRouted(productionId, doc, capturedAudioBlockId, chIdx);
             const assigned = grpSendByProduction.get(productionId)?.get(`ch${chIdx + 1}_grp${msg.grpBus}`)?.enabled ?? false;
             const s = await makeStromClient();
+            noteRoutingWrite(productionId);
             await s.flows.updateBlockProperties(flowId, capturedAudioBlockId, {
               properties: {
                 // An unassigned group is not in channelRoutingProps: close it explicitly.
                 [`ch${chIdx + 1}_to_grp${msg.grpBus}`]: routed && assigned,
                 ...channelRoutingProps(productionId, chIdx + 1, routed),
               },
-            });
+            }).finally(() => noteRoutingWrite(productionId));
             // Confirm to all clients what reached Strom (the debounced final value).
             broadcast(productionId, { type: 'GRP_SEND_STATE', elementId: msg.elementId, grpBus: msg.grpBus, level: msg.level, enabled: msg.enabled, applied: true });
           } catch (err) {
             console.warn('[controller] GRP_SEND_SET error:', err);
+            // Before the mixer is read, a failed press is forgotten, so that the
+            // read reports the send Strom actually holds.
+            const cached = grpSendByProduction.get(productionId)?.get(`ch${chIdx + 1}_grp${msg.grpBus}`);
+            if (!mutedElementsByProduction.has(productionId) && cached === entry) {
+              dropGroupSend(productionId, msg.elementId, msg.grpBus, msg.level);
+            }
           }
         }, 150));
       }
       // Cache for reconnect restore — keyed by 'ch{N}_grp{M}'
       if (/^ch\d+$/.test(msg.elementId)) {
         const cache = grpSendByProduction.get(productionId) ?? new Map()
-        cache.set(`${msg.elementId}_grp${msg.grpBus}`, { level: msg.level, enabled: msg.enabled })
+        cache.set(`${msg.elementId}_grp${msg.grpBus}`, entry)
         grpSendByProduction.set(productionId, cache)
       }
       broadcast(productionId, { type: 'GRP_SEND_STATE', elementId: msg.elementId, grpBus: msg.grpBus, level: msg.level, enabled: msg.enabled });
@@ -3807,7 +4049,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       // `mode` key is handled below; any genuinely unrelated param (a
       // cache-buster, etc.) is left untouched and the connection proceeds. A
       // passive client (e.g. a tally logger) that typo'd the key must not
-      // silently open as an operator and run first-connect audio init (#424).
+      // silently open as an operator and run the first-connect writes (#424).
       const confusableModeKey = Object.keys(req.query).find(
         (key) => key !== 'mode' && /^mode(\[.*\])?$/i.test(key),
       );
@@ -3817,7 +4059,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
         return;
       }
       // Fail closed on an unknown mode: a mistyped `watch` must not fall back to
-      // an operator connection that can run first-connect audio init.
+      // an operator connection that can write.
       if (mode !== undefined && mode !== 'watch') {
         socket.send(JSON.stringify({ type: 'ERROR', error: `Unknown controller mode: ${mode}` }));
         socket.close(1008, 'unknown mode');
@@ -4037,6 +4279,13 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
       if (connectMixerState && typeof connectMixerState.ftb_active === 'boolean') {
         socket.send(JSON.stringify({ type: 'FTB_STATE', active: connectMixerState.ftb_active }));
       }
+      // The first operator after a start of this server or of the pipeline reads
+      // the mixer; later ones inherit, and a watcher never reads for them.
+      // Known from the doc, and set before the read: this socket's commands reach
+      // the mixer while the read is out and when Strom cannot be read below.
+      if (connectDoc?.audioMixerBlockId) ctx.audioBlockId = connectDoc.audioMixerBlockId;
+      if (connectDoc?.stromFlowId && !watchOnly) await adoptAudioState(id);
+
       // Sync audio channel state and start meter relay using the audio mixer block
       if (connectDoc?.stromFlowId) {
         try {
@@ -4059,74 +4308,6 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
               : typeof rawNumCh === 'string' ? parseInt(rawNumCh, 10)
               : 0;
             if (!watchOnly) numAudioChannelsByProduction.set(id, numChannels);
-            // Only initialise registries on first connect for this production.
-            // Subsequent connects (refresh, second operator) inherit existing state.
-            // A watcher never initialises; the first operator connect does.
-            const isFirstConnect = !watchOnly && !afvChannelsByProduction.has(id);
-            if (isFirstConnect) {
-              afvChannelsByProduction.set(id, new Set());
-              mutedElementsByProduction.set(id, new Set());
-              // All channels: open at unity gain, routed to main, unmuted.
-              // Explicitly set faders so the UI always shows a consistent 1.0 on fresh start
-              // regardless of what Strom's internal default happens to be.
-              const initProps: Record<string, unknown> = {};
-              const levelCache = channelLevelsByProduction.get(id) ?? new Map<string, number>();
-              for (let i = 1; i <= numChannels; i++) {
-                initProps[`ch${i}_fader`]   = 1.0;
-                initProps[`ch${i}_mute`]    = false;
-                initProps[`ch${i}_to_main`] = true;
-                levelCache.set(`ch${i}`, 1.0);
-              }
-              // Close every group send. A backend restart loses the live-only group
-              // assignments (clients get GRP_STATE_RESET below), while Strom would keep
-              // the sends open and carry a channel to MAIN past its mute (#730).
-              Object.assign(initProps, closedGroupSendProps(numChannels, mixerNumGroups(mixerBlock?.properties)));
-              grpSendByProduction.delete(id);
-              initProps['main_fader'] = 1.0;
-              levelCache.set('main', 1.0);
-              channelLevelsByProduction.set(id, levelCache);
-              // Strom may refuse to route a channel to main on this reset (e.g. a guard
-              // left over from an earlier session where the channel was deliberately taken
-              // off program). Seed the mute registry from what Strom reports, so the client
-              // is not told a still-muted channel is live (#396).
-              const seedMutes = (rejected: Record<string, unknown>, current: Record<string, unknown>) => {
-                const initMuted = mutedElementsByProduction.get(id) ?? new Set<string>();
-                for (let i = 1; i <= numChannels; i++) {
-                  const toMainKey = `ch${i}_to_main`;
-                  // Muted = reaches MAIN neither directly nor through a group (#733).
-                  if (Object.hasOwn(rejected, toMainKey) || stromChannelRouted(i, current) === false) initMuted.add(`ch${i}`);
-                }
-                mutedElementsByProduction.set(id, initMuted);
-              };
-              const applied = await strom.flows.updateBlockProperties(connectDoc.stromFlowId!, audioBlockId, { properties: initProps })
-                .then((res) => { seedMutes(res.rejected ?? {}, res.properties ?? {}); return true; })
-                .catch((err) => {
-                  console.warn('[controller] init channel props error:', err);
-                  // Keys are independent, so keep what applied; forget a refused fader's
-                  // unity level so the restore below reports Strom's value instead.
-                  if (!(err instanceof StromPropertiesRejectedError)) return false;
-                  for (const key of Object.keys(err.rejected)) {
-                    const fader = /^(ch\d+|main)_fader$/.exec(key);
-                    if (fader) levelCache.delete(fader[1]);
-                  }
-                  seedMutes(err.rejected, err.current);
-                  return true;
-                });
-              // Watchers that connected first were shown Strom's pre-reset values.
-              // Skipped when the write failed outright: Strom still holds those values.
-              if (applied) broadcastAudioReset(id, numChannels, mutedElementsByProduction.get(id) ?? new Set<string>());
-              // Re-apply persisted audio processing (issue #527, OL-25) to the
-              // running flow. The connect-time init above only resets
-              // fader/mute/to_main — it NEVER touches processing keys, so this
-              // RESTORES rather than clears them. Live keys only; the
-              // construction-time ch{N}_hpf_enabled is applied by the flow
-              // generator at build and would be refused on a running pipeline.
-              const procLiveProps = liveStromPropsFromStore(connectDoc.audioProcessing);
-              if (Object.keys(procLiveProps).length > 0) {
-                await strom.flows.updateBlockProperties(connectDoc.stromFlowId!, audioBlockId, { properties: procLiveProps })
-                  .catch((err) => console.warn('[controller] connect audio-processing re-apply error:', err));
-              }
-            }
             // Replay the audio processing state to THIS socket so a client that
             // connects after the changes restores every set stage without
             // sending anything (issue #527 §scope 2).
@@ -4148,13 +4329,14 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
               if (volume !== undefined) {
                 socket.send(JSON.stringify({ type: 'AUDIO_STATE', elementId: `ch${i}`, property: 'volume', value: volume }));
               }
-              // No registry yet (only a watcher has connected): report Strom's routing.
-              // A channel in a group has to_main closed while live, so muted means
-              // it reaches MAIN neither directly nor through a group (#733).
+              // No registry yet (a watcher, or the read failed): report Strom's
+              // routing, and nothing where Strom gives none.
               const isMuted = mutedSet
                 ? mutedSet.has(`ch${i}`)
-                : blockProps ? stromChannelRouted(i, blockProps.properties) === false : false;
-              socket.send(JSON.stringify({ type: 'AUDIO_STATE', elementId: `ch${i}`, property: 'mute', value: isMuted }));
+                : stromMuteState(`ch${i}`, blockProps?.properties ?? {});
+              if (isMuted !== undefined) {
+                socket.send(JSON.stringify({ type: 'AUDIO_STATE', elementId: `ch${i}`, property: 'mute', value: isMuted }));
+              }
             }
             // Restore main fader level
             const cachedMain = levelCache?.get('main');
@@ -4163,7 +4345,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
             if (mainVolume !== undefined) {
               socket.send(JSON.stringify({ type: 'AUDIO_STATE', elementId: 'main', property: 'volume', value: mainVolume }));
             }
-            // Main mute is not cached or reset by the init; Strom holds it.
+            // Main mute is not cached; Strom holds it.
             const mainMuted = blockProps ? stromMuteState('main', blockProps.properties) : undefined;
             if (mainMuted !== undefined) {
               socket.send(JSON.stringify({ type: 'AUDIO_STATE', elementId: 'main', property: 'mute', value: mainMuted }));
@@ -4244,7 +4426,7 @@ const controllerWs: FastifyPluginAsync = async (fastify) => {
             }
             // Send current AFV state to this connecting client so it can restore
             // its store without the operator having to re-enable AFV per strip.
-            const currentAfvSet = afvChannelsByProduction.get(id) ?? new Set<string>();
+            const currentAfvSet = followedInputs(id, connectDoc);
             for (const mixerInput of currentAfvSet) {
               socket.send(JSON.stringify({ type: 'AFV_STATE', mixerInput, enabled: true }));
             }

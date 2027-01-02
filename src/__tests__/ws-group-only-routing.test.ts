@@ -153,6 +153,17 @@ function makeProductionDoc() {
   };
 }
 
+/** The mixer as Strom builds it: full level, every channel on MAIN and in no group. */
+function builtMixer(): Record<string, unknown> {
+  const props: Record<string, unknown> = { main_fader: 1 };
+  for (let ch = 1; ch <= NUM_CHANNELS; ch++) {
+    props[`ch${ch}_fader`] = 1;
+    props[`ch${ch}_to_main`] = true;
+    for (let grp = 1; grp <= NUM_GROUPS; grp++) props[`ch${ch}_to_grp${grp}`] = false;
+  }
+  return props;
+}
+
 /** Whether channel `ch` reaches MAIN: directly, or through any group bus. */
 function heardInProgram(ch: number): boolean {
   if (mixerState[`ch${ch}_to_main`] === true) return true;
@@ -239,7 +250,7 @@ function lastPatchWith(key: string) {
 beforeEach(async () => {
   clearAudioState(PROD);
   setTally(PROD, { pgm: null, pvw: null });
-  mixerState = {};
+  mixerState = builtMixer();
   refusedKeys.clear();
   patches.length = 0;
   productionDocs.clear();
@@ -424,13 +435,13 @@ describe('a channel in a group reaches the program only through the group (#733)
       .toEqual([expect.objectContaining({ value: false })]);
   });
 
-  it('first connect / restart resets to today\'s state: MAIN open, every group send closed, no assignments', async () => {
+  it('after a restart, a live grouped channel stays in its group and shows as on', async () => {
+    Object.assign(mixerState, { ch1_to_main: false, ch1_to_grp1: true });
     const s = await openSocket();
-    const init = patches[0]!.properties;
-    for (let ch = 1; ch <= NUM_CHANNELS; ch++) {
-      expect(init[`ch${ch}_to_main`]).toBe(true);
-      for (let grp = 1; grp <= NUM_GROUPS; grp++) expect(init[`ch${ch}_to_grp${grp}`]).toBe(false);
-    }
-    expect(s.messages.some((m) => m['type'] === 'GRP_SEND_STATE')).toBe(false);
+
+    expect(patches).toEqual([]);
+    expect(s.messages).toContainEqual(expect.objectContaining({ type: 'GRP_SEND_STATE', elementId: 'ch1', grpBus: 1, enabled: true }));
+    expect(s.messages).toContainEqual(expect.objectContaining({ type: 'AUDIO_STATE', elementId: 'ch1', property: 'mute', value: false }));
+    expect(heardInProgram(1)).toBe(true);
   });
 });

@@ -54,7 +54,7 @@ vi.mock('../lib/strom.js', async (importOriginal) => {
     flows = {
       // Fire the test hook mid-snapshot, then resolve with a flow that has no
       // mixer block so the rest of the audio-sync path is a no-op.
-      get: vi.fn(async () => { hooks.onFlowsGet?.(); return { flow: { id: 'flow-abc', blocks: [] } }; }),
+      get: vi.fn(async () => { const hook = hooks.onFlowsGet; hooks.onFlowsGet = null; hook?.(); return { flow: { id: 'flow-abc', blocks: [] } }; }),
       getBlockProperties: vi.fn().mockResolvedValue({ properties: {} }),
       updateBlockProperties: vi.fn().mockResolvedValue({}),
     };

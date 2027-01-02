@@ -3,12 +3,12 @@
  *
  * A passive subscriber (e.g. a tally logger) must be able to follow a
  * production without side effects: the first operator connect after
- * (re)activation runs the audio-mixer reset, and a watcher arriving first must
- * not trigger it. Watchers must also not send commands, not count as
+ * (re)activation reads the mixer into the server's state, and a watcher arriving
+ * first must not do that for it. Watchers must also not send commands, not count as
  * operators, and not keep a production alive against the idle watchdog.
  *
  * Uses the real controller plugin over a live socket (the connect handler is
- * where first-connect init lives). CouchDB is mocked; a throwaway HTTP server
+ * where the first-connect read lives). CouchDB is mocked; a throwaway HTTP server
  * stands in for Strom and records every write.
  */
 
@@ -86,16 +86,13 @@ const AUDIO_BLOCK = 'b-audio-mixer-0';
 const MIXER_BLOCK = 'b-video-mixer-0';
 
 const writes: Array<{ method: string; url: string }> = [];
+let propertyReads = 0;
 // ch1 starts off program at half level; ch2 is routed to main. Writes merge in.
 const INITIAL_AUDIO_PROPS = { ch1_fader: 0.5, ch2_fader: 1.0, main_fader: 1.0, main_mute: true, ch1_to_main: false, ch2_to_main: true };
 let audioProps: Record<string, unknown> = { ...INITIAL_AUDIO_PROPS };
 // Set to hold back the next flow fetch, leaving a connect mid-sync until released.
 let holdNextFlowGet = false;
 let releaseFlowGet: (() => void) | null = null;
-// For the next audio-property write: apply it but hold the reply, or fail it.
-let holdNextPatchReply = false;
-let releasePatchReply: (() => void) | null = null;
-let failNextPatch = false;
 
 const stromServer: Server = createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -121,22 +118,12 @@ const stromServer: Server = createServer((req, res) => {
       return;
     }
     if (url === `/api/flows/${FLOW}/blocks/${AUDIO_BLOCK}/properties`) {
-      if (req.method !== 'GET' && failNextPatch) {
-        failNextPatch = false;
-        res.statusCode = 500;
-        res.end(JSON.stringify({ error: 'boom' }));
-        return;
-      }
       if (req.method !== 'GET') {
         const body = JSON.parse(Buffer.concat(chunks).toString() || '{}') as { properties?: Record<string, unknown> };
         Object.assign(audioProps, body.properties ?? {});
       }
+      if (req.method === 'GET') propertyReads++;
       const reply = JSON.stringify({ block_id: AUDIO_BLOCK, properties: { ...audioProps }, rejected: {} });
-      if (req.method !== 'GET' && holdNextPatchReply) {
-        holdNextPatchReply = false;
-        releasePatchReply = () => res.end(reply);
-        return;
-      }
       res.end(reply);
       return;
     }
@@ -178,9 +165,7 @@ let app: FastifyInstance;
 async function startApp(): Promise<void> {
   writes.length = 0;
   audioProps = { ...INITIAL_AUDIO_PROPS };
-  holdNextPatchReply = false;
-  releasePatchReply = null;
-  failNextPatch = false;
+  propertyReads = 0;
   notifySubscriberJoin.mockClear();
   app = await buildServer();
   await app.listen({ port: 0, host: '127.0.0.1' });
@@ -226,7 +211,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1000): Promise<void
   }
 }
 
-const audioInitWrites = () =>
+const audioWrites = () =>
   writes.filter((w) => w.method === 'PATCH' && w.url === `/api/flows/${FLOW}/blocks/${AUDIO_BLOCK}/properties`);
 
 afterEach(async () => {
@@ -234,33 +219,27 @@ afterEach(async () => {
 });
 
 describe('watch-only controller connection', () => {
-  it('does not run first-connect audio init; the first operator connect does', async () => {
+  it('leaves the mixer read to the first operator, and writes no audio', async () => {
     const id = 'prod-watch-init';
     productionDocs.set(id, makeProductionDoc(id));
     await startApp();
 
     const watcher = await connect(id, '?mode=watch');
     expect(watcher.messages.map((m) => m.type)).toEqual(expect.arrayContaining(['HELLO', 'TALLY', 'PIP_STATE', 'SNAPSHOT_END']));
-    expect(audioInitWrites()).toHaveLength(0);
     // With no registry yet, mute state is read from Strom's routing.
     const muteOf = (ch: string) => watcher.messages.find((m) => m.type === 'AUDIO_STATE' && m.elementId === ch && m.property === 'mute');
     expect(muteOf('ch1')).toMatchObject({ value: true });
     expect(muteOf('ch2')).toMatchObject({ value: false });
     expect(muteOf('main')).toMatchObject({ value: true });
-
-    // A second watcher still does not init.
-    const watcher2 = await connect(id, '?mode=watch');
-    expect(audioInitWrites()).toHaveLength(0);
+    // One read per watcher, for its snapshot; none for the registry.
+    expect(propertyReads).toBe(1);
 
     const operator = await connect(id);
-    expect(audioInitWrites()).toHaveLength(1);
-    // The init leaves main muted, and the operator is told so.
-    expect(audioProps.main_mute).toBe(true);
-    const operatorMainMute = operator.messages.find((m) => m.type === 'AUDIO_STATE' && m.elementId === 'main' && m.property === 'mute');
-    expect(operatorMainMute).toMatchObject({ value: true });
+    expect(propertyReads).toBe(3);
+    expect(audioWrites()).toHaveLength(0);
+    expect(audioProps).toEqual(INITIAL_AUDIO_PROPS);
 
     watcher.ws.close();
-    watcher2.ws.close();
     operator.ws.close();
   });
 
@@ -341,7 +320,7 @@ describe('watch-only controller connection', () => {
     const client = await connect(id, '?mode=wacth');
     expect(await client.closed).toBe(1008);
     expect(client.messages).toEqual([expect.objectContaining({ type: 'ERROR', error: expect.stringMatching(/unknown controller mode/i) })]);
-    expect(audioInitWrites()).toHaveLength(0);
+    expect(audioWrites()).toHaveLength(0);
     expect(getSubscriberCount(id)).toBe(0);
   });
 
@@ -364,8 +343,8 @@ describe('watch-only controller connection', () => {
       expect.objectContaining({ type: 'ERROR', error: expect.stringMatching(/ambiguous controller mode query key/i) }),
     ]);
 
-    // Neither confusable key ran first-connect audio init or counted as an operator.
-    expect(audioInitWrites()).toHaveLength(0);
+    // Neither confusable key opened a connection that writes or counts as an operator.
+    expect(audioWrites()).toHaveLength(0);
     expect(getSubscriberCount(id)).toBe(0);
   });
 
@@ -375,17 +354,17 @@ describe('watch-only controller connection', () => {
     await startApp();
 
     // An unrelated param must be ignored: the connection proceeds as an operator
-    // (first-connect audio init runs) and is counted.
+    // (the mixer is read) and is counted.
     const operator = await connect(id, '?cb=123');
     expect(operator.messages.map((m) => m.type)).toEqual(expect.arrayContaining(['HELLO', 'SNAPSHOT_END']));
-    expect(audioInitWrites()).toHaveLength(1);
+    expect(propertyReads).toBe(2);
     expect(getSubscriberCount(id)).toBe(1);
     expect(notifySubscriberJoin).toHaveBeenCalledWith(id);
 
     operator.ws.close();
   });
 
-  it('does not re-init on reactivation when only watchers are connected, but keeps their meters', async () => {
+  it('does not read the mixer on reactivation when only watchers are connected, but keeps their meters', async () => {
     const id = 'prod-watch-reinit';
     // Connects before the production has a flow, so the connect itself holds no relay refs.
     productionDocs.set(id, makeProductionDoc(id, { stromFlowId: undefined }));
@@ -396,7 +375,7 @@ describe('watch-only controller connection', () => {
 
     productionDocs.set(id, makeProductionDoc(id, { clipPlayerBlockIds: { clip1: 'b-clip-0' } }));
     await reinitConnectedControllers(id);
-    expect(audioInitWrites()).toHaveLength(0);
+    expect(audioWrites()).toHaveLength(0);
     expect(relayRefs(id)).toEqual({ meter: 1, clip: 0 });
 
     watcher.ws.close();
@@ -411,7 +390,7 @@ describe('watch-only controller connection', () => {
     const watcher = await connect(id, '?mode=watch');
     await waitFor(() => relayRefs(id).meter === 1);
     expect(relayRefs(id)).toEqual({ meter: 1, clip: 0 });
-    expect(audioInitWrites()).toHaveLength(0);
+    expect(audioWrites()).toHaveLength(0);
 
     watcher.ws.close();
     await waitFor(() => relayRefs(id).meter === 0);
@@ -529,70 +508,12 @@ describe('watch-only controller connection', () => {
     expect(relayRefs(id)).toEqual({ meter: 0, clip: 0 });
   });
 
-  it('tells a watcher that connected first about the operator connect\'s audio reset', async () => {
-    const id = 'prod-watch-reset-broadcast';
-    productionDocs.set(id, makeProductionDoc(id));
-    await startApp();
-
-    const watcher = await connect(id, '?mode=watch');
-    const latest = (ch: string, property: string) =>
-      [...watcher.messages].reverse().find((m) => m.type === 'AUDIO_STATE' && m.elementId === ch && m.property === property)?.value;
-    expect({ mute: latest('ch1', 'mute'), volume: latest('ch1', 'volume') }).toEqual({ mute: true, volume: 0.5 });
-
-    const operator = await connect(id);
-    await waitFor(() => latest('ch1', 'mute') === false);
-    expect({ mute: latest('ch1', 'mute'), volume: latest('ch1', 'volume') }).toEqual({ mute: false, volume: 1.0 });
-    expect(latest('main', 'volume')).toBe(1.0);
-    expect(latest('main', 'mute')).toBe(true);
-
-    watcher.ws.close();
-    operator.ws.close();
-  });
-
-  it('reports a fader moved during the first operator\'s init write at its new level', async () => {
-    const id = 'prod-watch-reset-race';
-    productionDocs.set(id, makeProductionDoc(id));
-    await startApp();
-
-    holdNextPatchReply = true;
-    const first = open(id);
-    await waitFor(() => releasePatchReply !== null);
-    const second = await connect(id);
-    second.ws.send(JSON.stringify({ type: 'AUDIO_SET', elementId: 'ch2', property: 'volume', value: 0.3 }));
-    await waitFor(() => audioProps.ch2_fader === 0.3);
-    releasePatchReply!();
-    await new Promise((r) => setTimeout(r, 150));
-
-    const latest = (m: Array<Record<string, unknown>>) =>
-      [...m].reverse().find((x) => x.type === 'AUDIO_STATE' && x.elementId === 'ch2' && x.property === 'volume')?.value;
-    expect(latest(second.messages)).toBe(0.3);
-    first.close();
-    second.ws.close();
-  });
-
-  it('does not broadcast a reset that Strom failed to apply', async () => {
-    const id = 'prod-watch-reset-failed';
-    productionDocs.set(id, makeProductionDoc(id));
-    await startApp();
-
-    const watcher = await connect(id, '?mode=watch');
-    failNextPatch = true;
-    const operator = await connect(id);
-    await new Promise((r) => setTimeout(r, 50));
-    const ch1 = watcher.messages.filter((m) => m.type === 'AUDIO_STATE' && m.elementId === 'ch1');
-    expect(ch1.map((m) => [m.property, m.value])).toEqual([['volume', 0.5], ['mute', true]]);
-
-    watcher.ws.close();
-    operator.ws.close();
-  });
-
   it('does not clear audio state when it connects on a changed flow', async () => {
     const id = 'prod-watch-flow-change';
     productionDocs.set(id, makeProductionDoc(id));
     await startApp();
 
     const operator = await connect(id);
-    expect(audioInitWrites()).toHaveLength(1);
     operator.ws.close();
 
     // The production now points at another flow; a watcher arriving first must
@@ -600,11 +521,12 @@ describe('watch-only controller connection', () => {
     productionDocs.set(id, makeProductionDoc(id, { stromFlowId: 'flow-other' }));
     const watcher = await connect(id, '?mode=watch');
     productionDocs.set(id, makeProductionDoc(id));
+    propertyReads = 0;
     const operator2 = await connect(id);
-    expect(audioInitWrites()).toHaveLength(1);
+    // Its snapshot only: the registry was kept.
+    expect(propertyReads).toBe(1);
 
     watcher.ws.close();
     operator2.ws.close();
   });
 });
-

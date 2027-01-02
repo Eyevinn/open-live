@@ -38,7 +38,11 @@ vi.mock('../lib/strom-token.js', () => ({
 vi.mock('../lib/strom.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/strom.js')>();
   class StromClient {
-    flows = { updateBlockProperties: updateBlockPropertiesMock, get: vi.fn() };
+    flows = {
+      updateBlockProperties: updateBlockPropertiesMock,
+      getBlockProperties: vi.fn().mockResolvedValue({ properties: { ch1_to_main: true, ch1_to_grp1: false } }),
+      get: vi.fn(),
+    };
     properties = { updateElement: updateElementMock };
   }
   return { ...actual, StromClient };
