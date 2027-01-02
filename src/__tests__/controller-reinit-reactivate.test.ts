@@ -1,15 +1,13 @@
 /**
  * Tests `reinitConnectedControllers` (issue #416): when a production reactivates
  * with a NEW Strom flow while a controller socket stayed open across the
- * deactivate, the activation path must re-run first-connect audio init ONCE and
- * push the fresh defaults to the connected operator(s) — instead of leaving the
- * mixer un-initialised until the next fresh connect (which would then clobber
- * any change made since reactivation).
+ * deactivate, the activation path must read the new flow's mixer ONCE and tell
+ * the connected operator(s), without writing any level or routing.
  *
- * Uses a throwaway HTTP server as Strom (serves the running flow + accepts the
- * init PATCH) with the token exchange and the relay `ws` sockets mocked, and a
- * fake subscribed socket so `getSubscriberCount` is non-zero and the broadcast
- * frames are captured.
+ * Uses a throwaway HTTP server as Strom (serves the running flow and its mixer
+ * state, and records writes) with the token exchange and the relay `ws` sockets
+ * mocked, and a fake subscribed socket so `getSubscriberCount` is non-zero and
+ * the broadcast frames are captured.
  */
 
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
@@ -48,12 +46,10 @@ vi.mock('ws', () => {
   return { WebSocket: FakeWebSocket };
 });
 
-// --- Throwaway Strom: serves the running flow, counts init PATCHes ---
-let numChannels = 2;
-// Properties the init PATCH refuses, with the current value Strom reports for each.
-let patchRejected: Record<string, { reason: string; current: unknown }> = {};
-// The new flow's main mute, returned with every write; undefined omits it.
-let stromMainMute: boolean | undefined = false;
+// --- Throwaway Strom: serves the running flow and its mixer, records writes ---
+// The mixer block's live values.
+let mixer: Record<string, unknown> = {};
+let propertyReads = 0;
 const propertyPatches: Array<Record<string, unknown>> = [];
 const pipWrites: string[] = [];
 const stromServer: Server = createServer((req, res) => {
@@ -64,19 +60,16 @@ const stromServer: Server = createServer((req, res) => {
     if (req.method !== 'GET' && url.includes('pip')) pipWrites.push(url);
     res.writeHead(200, { 'content-type': 'application/json' });
     if (req.method === 'GET' && /\/api\/flows\/[^/]+$/.test(url)) {
-      res.end(JSON.stringify({ flow: { blocks: [{ id: 'audio-mixer-1', block_definition_id: 'builtin.mixer', properties: { num_channels: numChannels } }] } }));
+      res.end(JSON.stringify({ flow: { blocks: [{ id: 'audio-mixer-1', block_definition_id: 'builtin.mixer', properties: { num_channels: 2 } }] } }));
       return;
     }
-    if (req.method === 'PATCH' && url.endsWith('/properties')) {
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
-      propertyPatches.push(body.properties ?? {});
-      const properties: Record<string, unknown> = { ...(stromMainMute === undefined ? {} : { main_mute: stromMainMute }), ...(body.properties ?? {}) };
-      const rejected: Record<string, string> = {};
-      for (const [key, { reason, current }] of Object.entries(patchRejected)) {
-        properties[key] = current;
-        rejected[key] = reason;
+    if (url.endsWith('/properties')) {
+      if (req.method === 'PATCH') {
+        propertyPatches.push((JSON.parse(Buffer.concat(chunks).toString()) as { properties: Record<string, unknown> }).properties);
+      } else {
+        propertyReads++;
       }
-      res.end(JSON.stringify({ block_id: 'audio-mixer-1', properties, rejected }));
+      res.end(JSON.stringify({ block_id: 'audio-mixer-1', properties: mixer, rejected: {} }));
       return;
     }
     res.end(JSON.stringify({ success: true }));
@@ -104,85 +97,40 @@ beforeEach(() => {
   propertyPatches.length = 0;
   pipWrites.length = 0;
   clearPipState(PROD);
-  patchRejected = {};
-  stromMainMute = false;
+  propertyReads = 0;
+  mixer = { ch1_fader: 1.0, ch2_fader: 0.4, main_fader: 0.8, main_mute: false, ch1_to_main: false, ch2_to_main: true };
   clearAudioState(PROD); // simulate deactivate having wiped the registries
   productionDocs.clear();
   productionDocs.set(PROD, activeDoc());
 });
 
 describe('reinitConnectedControllers', () => {
-  it('runs audio init once and pushes fresh defaults to the connected operator', async () => {
+  it('tells the connected operator what the new flow holds, without writing it', async () => {
     const sock = makeSocket();
     subscribe(PROD, sock as never);
     try {
       await reinitConnectedControllers(PROD);
 
-      // One init PATCH carrying the per-channel fader/mute/route defaults.
-      expect(propertyPatches).toHaveLength(1);
-      expect(propertyPatches[0]).toMatchObject({ ch1_fader: 1.0, ch1_mute: false, ch1_to_main: true, ch2_fader: 1.0, main_fader: 1.0 });
-
-      // The connected socket receives the reset channel + main state and a GRP reset.
-      const audio = sock.sent.filter((m) => m.type === 'AUDIO_STATE');
-      expect(audio).toContainEqual(expect.objectContaining({ type: 'AUDIO_STATE', elementId: 'ch1', property: 'volume', value: 1.0 }));
-      expect(audio).toContainEqual(expect.objectContaining({ type: 'AUDIO_STATE', elementId: 'ch1', property: 'mute', value: false }));
-      expect(audio).toContainEqual(expect.objectContaining({ type: 'AUDIO_STATE', elementId: 'main', property: 'volume', value: 1.0 }));
+      expect(propertyPatches).toHaveLength(0);
+      for (const [elementId, property, value] of [
+        ['ch1', 'volume', 1.0], ['ch1', 'mute', true], ['ch2', 'volume', 0.4], ['ch2', 'mute', false],
+        ['main', 'volume', 0.8], ['main', 'mute', false],
+      ]) {
+        expect(sock.sent).toContainEqual(expect.objectContaining({ type: 'AUDIO_STATE', elementId, property, value }));
+      }
       expect(sock.sent.some((m) => m.type === 'GRP_STATE_RESET')).toBe(true);
     } finally {
       unsubscribe(PROD, sock as never);
     }
   });
 
-  it('reports a channel Strom refused to route to main as muted, and skips a refused fader', async () => {
-    patchRejected = {
-      ch1_to_main: { reason: 'guarded', current: false },
-      ch2_fader: { reason: 'out of range', current: 0.4 },
-    };
+  it('reads once: a later pass inherits the registry', async () => {
     const sock = makeSocket();
     subscribe(PROD, sock as never);
     try {
       await reinitConnectedControllers(PROD);
-
-      const audio = sock.sent.filter((m) => m.type === 'AUDIO_STATE');
-      expect(audio).toContainEqual(expect.objectContaining({ elementId: 'ch1', property: 'mute', value: true }));
-      expect(audio).toContainEqual(expect.objectContaining({ elementId: 'ch2', property: 'mute', value: false }));
-      expect(audio).not.toContainEqual(expect.objectContaining({ elementId: 'ch2', property: 'volume' }));
-      expect(audio).toContainEqual(expect.objectContaining({ elementId: 'ch1', property: 'volume', value: 1.0 }));
-    } finally {
-      unsubscribe(PROD, sock as never);
-    }
-  });
-
-  it('tells a socket that stayed open the new flow\'s main mute, without writing it', async () => {
-    const sock = makeSocket();
-    subscribe(PROD, sock as never);
-    try {
       await reinitConnectedControllers(PROD);
-
-      expect(propertyPatches[0]).not.toHaveProperty('main_mute');
-      expect(sock.sent).toContainEqual(expect.objectContaining({ type: 'AUDIO_STATE', elementId: 'main', property: 'mute', value: false }));
-
-      sock.sent.length = 0;
-      clearAudioState(PROD);
-      stromMainMute = undefined;
-      await reinitConnectedControllers(PROD);
-      // Strom did not say: nothing is reported.
-      expect(sock.sent).not.toContainEqual(expect.objectContaining({ elementId: 'main', property: 'mute' }));
-    } finally {
-      unsubscribe(PROD, sock as never);
-    }
-  });
-
-  it('does not re-init (no clobber) once the registry is warm', async () => {
-    const sock = makeSocket();
-    subscribe(PROD, sock as never);
-    try {
-      await reinitConnectedControllers(PROD); // first call inits
-      expect(propertyPatches).toHaveLength(1);
-      // A second activation pass (e.g. a later fresh connect) must not re-run init
-      // and reset channels the operator may have since changed.
-      await reinitConnectedControllers(PROD);
-      expect(propertyPatches).toHaveLength(1);
+      expect(propertyReads).toBe(1);
     } finally {
       unsubscribe(PROD, sock as never);
     }
@@ -222,6 +170,7 @@ describe('reinitConnectedControllers', () => {
 
   it('is a no-op when no controller is connected', async () => {
     await reinitConnectedControllers(PROD);
+    expect(propertyReads).toBe(0);
     expect(propertyPatches).toHaveLength(0);
   });
 });

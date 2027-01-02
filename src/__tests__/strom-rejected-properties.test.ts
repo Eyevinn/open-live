@@ -7,7 +7,7 @@
  * A throwaway Strom serves one flow with a two-channel builtin.mixer and answers
  * block-property PATCHes per `patchMode`. The real controller plugin runs on a
  * listening Fastify server and is driven over a real `ws` client, because the
- * first-connect channel reset and the reconnect restore live in the connect
+ * first-connect mixer read and the reconnect restore live in the connect
  * handler. CouchDB is mocked.
  */
 
@@ -225,7 +225,7 @@ function audioStates(frames: Frame[], elementId: string, property: 'mute' | 'vol
     .map((f) => f.value);
 }
 
-// The first-connect reset is broadcast to every socket (including the connecting
+// The first-connect read is broadcast to every socket (including the connecting
 // one), which then also gets its own restore, so the same value can arrive twice.
 // What matters is that no value other than the reported one is ever sent.
 function distinctStates(frames: Frame[], elementId: string, property: 'mute' | 'volume'): unknown[] {
@@ -248,7 +248,7 @@ beforeEach(() => {
   patchMode = { kind: 'ok' };
   patchDelayMs = () => 0;
   patchAppliesLate = () => false;
-  stromProps = { ch1_fader: 0.4, ch2_fader: 0.7, main_fader: 0.9 };
+  stromProps = { ch1_fader: 0.4, ch2_fader: 0.7, main_fader: 0.9, ch1_to_main: true, ch2_to_main: true };
   stromHolds = {};
   patches.length = 0;
   blockGetFails = false;
@@ -443,10 +443,6 @@ describe('AUDIO_SET volume when Strom refuses the fader', () => {
     a.close(); c.close();
   });
 });
-
-// ---------------------------------------------------------------------------
-// First connect: the channel reset keeps what applied, forgets refused faders
-// ---------------------------------------------------------------------------
 
 describe('AUDIO_SET races with a slow Strom', () => {
   it('a refused fader does not overwrite a newer fader value that applied', async () => {
@@ -827,31 +823,6 @@ describe('AUDIO_SET refusals settle from Strom\'s reported state', () => {
 
     a.send({ type: 'AUDIO_SET', elementId: 'ch1', property: 'volume', value: 0.9 });
     await waitFor(() => audioStates(a.frames, 'ch1', 'volume').at(-1) === 0.4);
-    a.close();
-  });
-});
-
-describe('first-connect channel reset when Strom refuses a key', () => {
-  it('reports Strom\'s level for a refused fader and unity for the rest', async () => {
-    const prod = newProduction();
-    patchMode = { kind: 'reject', keys: ['ch1_fader'] };
-    stromProps['ch1_fader'] = 0.4;
-
-    const a = await connect(prod);
-    expect(patches[0]).toMatchObject({ ch1_fader: 1, ch2_fader: 1, main_fader: 1 });
-    expect(distinctStates(a.frames, 'ch1', 'volume')).toEqual([0.4]);
-    expect(distinctStates(a.frames, 'ch2', 'volume')).toEqual([1]);
-    expect(warn.mock.calls.some((c) => c[1] instanceof StromPropertiesRejectedError)).toBe(true);
-    a.close();
-  });
-
-  it('records a channel as muted when Strom accepts the reset but reports it off program', async () => {
-    const prod = newProduction();
-    stromHolds = { ch2_to_main: false };
-
-    const a = await connect(prod);
-    expect(distinctStates(a.frames, 'ch2', 'mute')).toEqual([true]);
-    expect(distinctStates(a.frames, 'ch1', 'mute')).toEqual([false]);
     a.close();
   });
 });
