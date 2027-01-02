@@ -2974,9 +2974,9 @@ components:
           enum: [deactivated, idle, flow-lost, flow-error]
           description: >-
             Why the production reached `ended` (issue #255): an explicit
-            deactivate, the idle watchdog, the startup reconcile finding its
-            Strom flow gone, or its Strom flow stopping on its own while it was
-            `active` (`flow-error`, issue #697). Absent otherwise; cleared on
+            deactivate, the idle watchdog, its Strom flow found gone at startup
+            or while it was `active` (`flow-lost`), or its Strom flow stopping
+            on its own while it was `active` (`flow-error`, issue #697). Absent otherwise; cleared on
             the next activation. Clients must ignore unknown values.
         endedError:
           type: string

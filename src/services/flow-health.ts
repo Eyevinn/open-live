@@ -1,12 +1,20 @@
 /**
  * Flow health — ends an `active` production whose Strom flow stopped on its
- * own (issue #697).
+ * own (issue #697) or is gone from Strom.
  *
  * Strom keeps a flow that stopped on a pipeline error in its flow list, so
  * neither the startup reconcile (which only catches vanished flows) nor the
  * derived output health (`!!stromFlowId`) notices it: the production stayed
  * `active` with nothing on air. This service watches each active production's
  * flow and ends the production with `endedReason: 'flow-error'`.
+ *
+ * A Strom restart loses the flow altogether (Open Live's flows are ephemeral:
+ * Strom never saves them). Such a production ends with `endedReason:
+ * 'flow-lost'`, as in the startup reconcile. It takes two 404s from
+ * `flows.get`, {@link POLL_RECHECK_MS} apart; a flow list without the flow is
+ * what makes the poll ask. A Strom that is silent or returns any other error
+ * ends nothing. Strom loads its saved flows before it serves the API, so a
+ * starting Strom is silent, not empty.
  *
  * Signals, all on the shared Strom event socket (`strom-recorder-events.ts`),
  * which this service holds open while it tracks at least one production:
@@ -27,14 +35,16 @@
  *    recorder/TAMS block or an output ends nothing: a clip-branch error is
  *    shown per clip (#360) while the program keeps running.
  *  - `FlowStopped`, or `FlowStateChanged` to anything but "Playing": confirmed
- *    with `flows.get` (`running !== true`) before the production is ended.
+ *    with `flows.get` (`running !== true`, or 404 twice) before the production
+ *    is ended.
  *  - Fallback for a dropped socket: every {@link POLL_INTERVAL_MS} (and after
  *    every socket reconnect) `flows.list()` is read. A tracked flow that
  *    reports `running === false` there is read again with `flows.get`
  *    {@link POLL_RECHECK_MS} later and the production is ended only when that
  *    read still says `running !== true`: one list snapshot is not proof of a
  *    stop (issue #713 — Strom briefly reports a flow it just set PLAYING as
- *    not running). A flow tracked less than {@link POLL_GRACE_MS} ago is not
+ *    not running). A tracked flow absent from the list is read the same way.
+ *    A flow tracked less than {@link POLL_GRACE_MS} ago is not
  *    judged by the poll at all; the event path covers it from the start.
  *
  * Output errors (issue #701, spec output-failure-reporting.md §4, ADR-016):
@@ -102,7 +112,10 @@ export const POLL_INTERVAL_MS = 5000;
  * still list the just-started flow as not running.
  */
 export const POLL_GRACE_MS = POLL_INTERVAL_MS;
-/** Delay before a poll's `running: false` is re-read with `flows.get` (issue #713). */
+/**
+ * Delay before a poll's stopped or missing flow is re-read with `flows.get`
+ * (issue #713), and between the two 404s that show a flow is gone.
+ */
 export const POLL_RECHECK_MS = 1500;
 /** Longest `endedError` kept from a PipelineError. */
 export const MAX_ERROR_LENGTH = 500;
@@ -571,18 +584,19 @@ function scheduleFatalCheck(productionId: string, t: Tracked, delayMs: number): 
  * run); false when it is running or Strom cannot be read. Never throws.
  */
 export async function stromFlowStopped(flowId: string): Promise<boolean> {
-  return flowStopped(flowId);
+  const state = await readFlowState(flowId);
+  return state === 'stopped' || state === 'missing';
 }
 
-/** True when Strom confirms the flow is not running (a 404 counts: it cannot run). */
-async function flowStopped(flowId: string): Promise<boolean> {
+/** One `flows.get`: `missing` is a 404, `unknown` any other failure. Never throws. */
+async function readFlowState(flowId: string): Promise<'running' | 'stopped' | 'missing' | 'unknown'> {
   try {
     const { flow } = await (await stromFlows()).get(flowId);
-    return flow.running !== true;
+    return flow.running === true ? 'running' : 'stopped';
   } catch (err) {
-    if (err instanceof StromClientError && err.status === 404) return true;
+    if (err instanceof StromClientError && err.status === 404) return 'missing';
     logger().warn({ errMsg: err instanceof Error ? err.message : String(err), flowId }, '[flow-health] cannot read the flow from Strom — will check again');
-    return false;
+    return 'unknown';
   }
 }
 
@@ -599,8 +613,9 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * Confirm that the production's flow stopped and end the production with
- * `flow-error`. The stop is confirmed with `flows.get` (`running !== true`);
+ * Confirm that the production's flow stopped or is gone and end the production:
+ * `flow-lost` when Strom answers 404 twice, {@link POLL_RECHECK_MS} apart, else
+ * `flow-error`. A stop is confirmed with `flows.get` (`running !== true`);
  * after a poll that read is taken {@link POLL_RECHECK_MS} later, so a
  * transient `running: false` in one list snapshot ends nothing (issue #713).
  * `via: 'pipeline-error'` skips the read: Strom may still list the dead flow
@@ -616,7 +631,17 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
       await delay(POLL_RECHECK_MS);
       if (!stillOurs(productionId, flowId)) return;
     }
-    if (via !== 'pipeline-error' && !(await flowStopped(flowId))) return;
+    let missing = false;
+    if (via !== 'pipeline-error') {
+      let state = await readFlowState(flowId);
+      if (state === 'missing') {
+        await delay(POLL_RECHECK_MS);
+        if (!stillOurs(productionId, flowId)) return;
+        state = await readFlowState(flowId);
+      }
+      if (state !== 'stopped' && state !== 'missing') return;
+      missing = state === 'missing';
+    }
     if (!stillOurs(productionId, flowId)) return;
     if (!isDbConnected()) return;
     // Let a PipelineError still being scrubbed by value finish first (endedError, issue #701):
@@ -629,13 +654,17 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
       untrackProductionFlow(productionId);
       return;
     }
-    const endedError = t.fatalError ?? t.lastError ?? GENERIC_FLOW_ERROR;
+    // A PipelineError that showed the flow failed stays the reason, even if the flow is gone by now.
+    const trigger = missing && !t.fatalError ? 'flow-lost' : 'flow-error';
+    const endedError = trigger === 'flow-error' ? (t.fatalError ?? t.lastError ?? GENERIC_FLOW_ERROR) : undefined;
     logger().warn({ productionId, stromFlowId: flowId, via, endedError }, via === 'pipeline-error'
       ? '[flow-health] Strom flow failed (PipelineError) — ending the production'
-      : '[flow-health] Strom flow stopped on its own — ending the production');
+      : trigger === 'flow-lost'
+        ? '[flow-health] Strom no longer has the flow — ending the production'
+        : '[flow-health] Strom flow stopped on its own — ending the production');
     // runDeactivation untracks the production before it stops the flow.
     try {
-      await runDeactivation(productionId, (log ?? console) as FastifyBaseLogger, { trigger: 'flow-error', endedError });
+      await runDeactivation(productionId, (log ?? console) as FastifyBaseLogger, { trigger, endedError });
     } catch (err) {
       // The doc may still say `active`: watch it again so the next poll retries.
       logger().error({ err, productionId }, '[flow-health] Failed to end the production — will retry');
@@ -657,7 +686,7 @@ async function checkFlow(productionId: string, flowId: string, via: 'event' | 'p
 
 /**
  * Read the flow list once and re-check (then end) every tracked production
- * whose flow reports `running: false`, except flows tracked less than
+ * whose flow reports `running: false` or is not listed, except flows tracked less than
  * {@link POLL_GRACE_MS} ago (issue #713).
  */
 export async function pollOnce(): Promise<void> {
@@ -676,7 +705,8 @@ export async function pollOnce(): Promise<void> {
     const now = Date.now();
     for (const [productionId, t] of [...tracked]) {
       if (t.trackedAt !== undefined && now - t.trackedAt < POLL_GRACE_MS) continue;
-      if (byId.get(t.flowId)?.running === false) checks.push(checkFlow(productionId, t.flowId, 'poll'));
+      const flow = byId.get(t.flowId);
+      if (!flow || flow.running === false) checks.push(checkFlow(productionId, t.flowId, 'poll'));
     }
     await Promise.all(checks);
   } finally {

@@ -70,6 +70,7 @@ four places today:
 | Activation failure / abort cleanup (`src/routes/productions.ts:371,507`) | `inactive` | unchanged (`inactive`) |
 | Startup reconcile: live flow gone while doc was `active`/`activating` (`src/main.ts`) | `inactive` | **`ended`** |
 | Flow health: the Strom flow stopped on its own while the doc was `active` (`src/services/flow-health.ts`, issue #697) | stayed `active` | **`ended`** (`endedReason: 'flow-error'`) |
+| Flow health: Strom no longer has the flow while the doc was `active`, e.g. after a Strom restart | stayed `active` | **`ended`** (`endedReason: 'flow-lost'`) |
 
 Proposed rule, stated precisely:
 
@@ -96,18 +97,25 @@ every `active` production's flow over the shared Strom event socket:
   characters). It ends nothing on its own — a clip-branch error is shown per clip (#360) while
   program keeps running.
 - `FlowStopped`, or `FlowStateChanged` to anything but `Playing`: confirmed with
-  `GET /api/flows/{id}` (`running !== true`, a 404 counts), then the production is ended.
+  `GET /api/flows/{id}` (`running !== true`), then the production is ended.
 - Fallback for a dropped socket: `GET /api/flows` every 5 s (and after each socket reconnect); a
   tracked flow with `running: false` is treated the same way. Every open client hears about it
   within 10 s.
 
-Ending reuses the explicit deactivate's teardown (dead flow, recording upload, TAMS capture,
+**A flow Strom no longer has.** Open Live's flows are ephemeral, so a Strom restart loses them.
+A tracked flow that is absent from the flow list, or named by a stop event, ends the production
+with `endedReason: 'flow-lost'` and no `endedError` once `GET /api/flows/{id}` has answered 404
+twice, 1.5 s apart. No answer, or any other error, ends nothing. Strom loads its saved flows before
+it serves the API, so a starting Strom does not report them missing. The show is not restarted.
+
+Ending on an error reuses the explicit deactivate's teardown (dead flow, recording upload, TAMS capture,
 intercom, guests) with `endedReason: 'flow-error'` and `endedError` (the kept `PipelineError`
 text, or "Media pipeline stopped unexpectedly"). `PRODUCTION_DEACTIVATED` carries
-`{ endedReason: 'flow-error', error }`, followed by `PRODUCTION_STATUS` (outputs `down`).
+`{ endedReason: 'flow-error', error }`, followed by `PRODUCTION_STATUS` (outputs `down`). A
+`flow-lost` stop runs the same teardown and sends `{ endedReason: 'flow-lost' }`.
 
 Our own stops also make Strom emit `FlowStopped`, so every stop path (explicit deactivate, idle
-watchdog, production delete) stops watching the flow before it stops it, and the flow-error path
+watchdog, production delete) stops watching the flow before it stops it, and flow health
 re-checks that no deactivation is in flight and that the doc is still `active` on that flow.
 
 Startup reconcile follows the same rule: a production whose flow is listed but not running is

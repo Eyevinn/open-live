@@ -1303,6 +1303,7 @@ export type ProductionStatus = 'active' | 'inactive' | 'activating' | 'ended';
  * Machine-readable reason a production reached `ended` (issue #255, optional).
  * `flow-error`: the Strom flow stopped on its own (a pipeline error) while the
  * production was `active` (issue #697); `endedError` carries the reason.
+ * `flow-lost`: Strom no longer has the flow (e.g. it restarted).
  */
 export type EndedReason = 'deactivated' | 'idle' | 'flow-lost' | 'flow-error';
 

@@ -662,3 +662,170 @@ describe('flow-health: PipelineErrors alone can end the production (issue #699)'
     expect(trackedProductionFlow(PROD)).toBe('flow-2');
   });
 });
+
+describe('flow-health: a flow Strom no longer has ends the production as flow-lost', () => {
+  /** Poll with the flow past its grace period, running the re-check delays. */
+  async function pollPastGrace(): Promise<void> {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(Date.now() + POLL_GRACE_MS + 1);
+    const polled = pollOnce();
+    await vi.advanceTimersByTimeAsync(2 * POLL_RECHECK_MS);
+    await polled;
+    vi.useRealTimers();
+  }
+
+  async function flowsMock() {
+    const { StromClient } = await import('../lib/strom.js');
+    return new StromClient({ baseUrl: 'http://strom' }).flows as unknown as {
+      list: ReturnType<typeof vi.fn>; get: ReturnType<typeof vi.fn>;
+    };
+  }
+
+  function expectFlowLost(): void {
+    const doc = productions.get(PROD)!;
+    expect(doc.status).toBe('ended');
+    expect(doc.endedReason).toBe('flow-lost');
+    expect(doc.endedError).toBeUndefined();
+    expect(doc.stromFlowId).toBeUndefined();
+    expect(messages('PRODUCTION_DEACTIVATED')).toEqual([expect.objectContaining({ endedReason: 'flow-lost' })]);
+    expect(messages('PRODUCTION_DEACTIVATED')[0]).not.toHaveProperty('error');
+    expect(trackedProductionFlow(PROD)).toBeUndefined();
+  }
+
+  function expectUntouched(): void {
+    expect(productions.get(PROD)!.status).toBe('active');
+    expect(inserts).toEqual([]);
+    expect(messages('PRODUCTION_DEACTIVATED')).toEqual([]);
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+  }
+
+  it('the poll ends it when the flow is gone from the list and the re-read answers 404', async () => {
+    await watchActive();
+    stromFlows.delete(FLOW);
+    await pollPastGrace();
+    await vi.waitFor(() => expectFlowLost());
+    expect(messages('PRODUCTION_STATUS').length).toBeGreaterThan(0);
+  });
+
+  it('a non-fatal PipelineError seen earlier does not turn it into a flow error', async () => {
+    await watchActive();
+    emit({ type: 'PipelineError', data: { flow_id: FLOW, source: 'b-clip-0-abc:appsrc_video', error: 'not-negotiated' } });
+    stromFlows.delete(FLOW);
+    await pollPastGrace();
+    await vi.waitFor(() => expectFlowLost());
+  });
+
+  it('a stop event whose reads answer 404 ends it, only after the second read', async () => {
+    await watchActive();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    stromFlows.delete(FLOW);
+    emit({ type: 'FlowStopped', data: { flow_id: FLOW } });
+    await vi.advanceTimersByTimeAsync(POLL_RECHECK_MS - 100);
+    expectUntouched();
+    await vi.advanceTimersByTimeAsync(200);
+    vi.useRealTimers();
+    await vi.waitFor(() => expectFlowLost());
+  });
+
+  it('a flow missing once that is back on the re-read is left alone', async () => {
+    await watchActive();
+    const flows = await flowsMock();
+    flows.list.mockResolvedValueOnce({ flows: [] });
+    flows.get.mockClear();
+    await pollPastGrace();
+    expect(flows.get).toHaveBeenCalled();
+    expectUntouched();
+  });
+
+  it('one 404 followed by a running flow is left alone', async () => {
+    await watchActive();
+    const { StromClientError } = await import('../lib/strom.js');
+    const flows = await flowsMock();
+    flows.list.mockResolvedValueOnce({ flows: [] });
+    flows.get.mockRejectedValueOnce(new StromClientError(404, 'not found'));
+    await pollPastGrace();
+    expectUntouched();
+  });
+
+  it('an unreachable Strom ends nothing', async () => {
+    await watchActive();
+    const flows = await flowsMock();
+    stromFlows.delete(FLOW);
+    flows.list.mockRejectedValueOnce(new TypeError('fetch failed'));
+    flows.get.mockClear();
+    await pollPastGrace();
+    expect(flows.get).not.toHaveBeenCalled();
+    expectUntouched();
+  });
+
+  it.each([
+    ['a network error', async () => new TypeError('fetch failed')],
+    ['a 503', async () => new (await import('../lib/strom.js')).StromClientError(503, 'unavailable')],
+  ])('a re-read failing with %s ends nothing, and a later poll still ends it', async (_name, makeError) => {
+    await watchActive();
+    const flows = await flowsMock();
+    stromFlows.delete(FLOW);
+    flows.get.mockRejectedValueOnce(await makeError());
+    await pollPastGrace();
+    expectUntouched();
+    await pollPastGrace();
+    await vi.waitFor(() => expectFlowLost());
+  });
+
+  it('a flow tracked less than the grace period ago is not judged', async () => {
+    await watchActive();
+    const flows = await flowsMock();
+    stromFlows.delete(FLOW);
+    flows.get.mockClear();
+    await pollOnce();
+    expect(flows.get).not.toHaveBeenCalled();
+    expectUntouched();
+  });
+
+  const stops = {
+    deactivated: async () => {
+      const app = await buildServer();
+      await app.inject({ method: 'POST', url: `/api/v1/productions/${PROD}/deactivate` });
+      await app.close();
+    },
+    idle: () => deactivateProduction(PROD, silentLog),
+  };
+
+  // The re-check delays run in real time: the stop lands while the check is waiting in one.
+  it.each([
+    ['deactivated', 'before the first read', 100, 0],
+    ['idle', 'before the first read', 100, 0],
+    ['deactivated', 'between the two 404s', POLL_RECHECK_MS + 200, 1],
+    ['idle', 'between the two 404s', POLL_RECHECK_MS + 200, 1],
+  ] as const)('a %s stop %s keeps its own reason', async (reason, _when, waitMs, readsBefore) => {
+    await watchActive();
+    const flows = await flowsMock();
+    stromFlows.delete(FLOW);
+    flows.get.mockClear();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + POLL_GRACE_MS + 1);
+    let settled = false;
+    const polled = pollOnce().then(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, waitMs));
+    vi.useRealTimers();
+    expect(settled).toBe(false);
+    expect(flows.get).toHaveBeenCalledTimes(readsBefore);
+    await stops[reason]();
+    await polled;
+    expect(productions.get(PROD)!.endedReason).toBe(reason);
+    expect(messages('PRODUCTION_DEACTIVATED').map((m) => m['endedReason'])).toEqual([reason]);
+  });
+
+  it('a stop that fails is retried by a later poll and still ends as flow-lost', async () => {
+    await watchActive();
+    stromFlows.delete(FLOW);
+    // getDb() builds a fresh fake per call: fail the teardown's write through the shared map.
+    const set = vi.spyOn(productions, 'set').mockImplementationOnce(() => { throw new Error('db down'); });
+    await pollPastGrace();
+    set.mockRestore();
+    expect(productions.get(PROD)!.status).toBe('active');
+    expect(trackedProductionFlow(PROD)).toBe(FLOW);
+    await pollPastGrace();
+    await vi.waitFor(() => expect(productions.get(PROD)!.endedReason).toBe('flow-lost'));
+  });
+});
